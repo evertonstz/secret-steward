@@ -351,6 +351,8 @@ mod tests {
         assert_eq!(first_program(&[PathBuf::from("sh")]), None);
     }
 
+    // `id -P` is macOS's.
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_home_comes_from_the_user_database() {
         let home = login_home().unwrap();
