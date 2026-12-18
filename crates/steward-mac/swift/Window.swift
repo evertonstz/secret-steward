@@ -133,9 +133,11 @@ final class AskPanel: Panel {
 
   func end(_ result: Int64) {
     guard !done else { return }
-    hide()
-    if result <= 0 { context?.invalidate() }
+    // Taken before hide(): hiding makes the window resign key, and disarm() would invalidate an accepted touch.
+    let ctx = context
     context = nil
+    hide()
+    if result <= 0 { ctx?.invalidate() }
     finish(result)
   }
 
@@ -161,10 +163,11 @@ final class AskPanel: Panel {
 
   /// A finger resting on the sensor while another window is in front must not approve anything.
   func disarm() {
+    guard !done else { return }
     let c = context
     context = nil
     c?.invalidate()
-    if !done, !isPassword { status.stringValue = "Click this window to turn Touch ID back on" }
+    if !isPassword { status.stringValue = "Click this window to turn Touch ID back on" }
   }
 
   @objc func refuse() { end(0) }
