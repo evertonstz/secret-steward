@@ -1,6 +1,7 @@
 //! Where the secrets live: one item in the login Keychain that macOS opens only for the program that made it, which
 //! is this one, signed with the user's own key (D37, D63).
 
+#[cfg(any(target_os = "macos", test))]
 use steward_core::{
     model::{Data, STORE_VERSION},
     plug::StoreError,
