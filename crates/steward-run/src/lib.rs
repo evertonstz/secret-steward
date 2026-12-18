@@ -288,6 +288,8 @@ mod tests {
     fn shells() -> Vec<String> {
         SHELLS
             .into_iter()
+            // Only macOS's /bin/sh is bash; Linux's (dash) has no `read -d`, and the helper ships for macOS alone.
+            .filter(|s| cfg!(target_os = "macos") || *s != "/bin/sh")
             .filter(|s| Path::new(s).exists())
             .map(Into::into)
             .collect()
