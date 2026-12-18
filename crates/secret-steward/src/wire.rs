@@ -128,7 +128,6 @@ pub enum Body {
     Run(RunMessage),
     /// From `secret-steward type`: a terminal is ready for the value of this ticket.
     Typing(String),
-    Quit,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

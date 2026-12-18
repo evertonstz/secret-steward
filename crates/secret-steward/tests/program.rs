@@ -562,3 +562,26 @@ fn the_value_is_in_no_file_of_a_protected_secret() {
         }
     }
 }
+
+/// `setup` runs as the unsigned copy, which the agent does not answer, and an update replaces the agent's file.
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_ends_an_agent_that_would_not_listen_to_it() {
+    let w = World::with("open");
+    let is_running = || {
+        fs::File::open(w.path("data/agent.lock"))
+            .unwrap()
+            .try_lock()
+            .is_err()
+    };
+    assert!(is_running());
+    assert!(secret_steward::agent::end(&w.path("data")));
+    assert!(!is_running());
+    // Nothing to end is fine, and the next use starts a new one.
+    assert!(secret_steward::agent::end(&w.path("data")));
+    assert_eq!(w.call(&json!({ "op": "list" }))["ok"], true);
+    assert!(is_running());
+    // Without its lock file it cannot be found, and that is not taken for gone.
+    fs::remove_file(w.path("data/agent.lock")).unwrap();
+    assert!(!secret_steward::agent::end(&w.path("data")));
+}

@@ -9,6 +9,7 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
+    process::Command,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering},
@@ -117,6 +118,39 @@ pub fn run(host: &Arc<dyn Host>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Ends the running agent, if there is one, and waits until it is gone. Without a message: `setup` is the unsigned copy,
+/// which the agent does not answer, and after an update the agent's own file is another one, so nobody trusts it.
+/// Whoever holds the lock file is the agent. `false`: one still runs.
+pub fn end(dir: &Path) -> bool {
+    let path = dir.join("agent.lock");
+    let is_gone = || match File::open(&path) {
+        Ok(f) => f.try_lock().is_ok(),
+        // The file can be deleted under a running agent, which still answers then.
+        Err(e) => {
+            e.kind() == std::io::ErrorKind::NotFound
+                && UnixStream::connect(socket_path(dir)).is_err()
+        }
+    };
+    if is_gone() {
+        return true;
+    }
+    let holders = Command::new("/usr/sbin/lsof")
+        .args(["-t", "--"])
+        .arg(&path)
+        .output();
+    for pid in String::from_utf8_lossy(&holders.map(|o| o.stdout).unwrap_or_default()).lines() {
+        let _ = Command::new("/bin/kill").args(["-TERM", pid]).status();
+    }
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(3) {
+        if is_gone() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    false
+}
+
 /// Folders of commands whose `cwd` was never read.
 fn forget_old_folders(dir: &Path) {
     let Ok(files) = fs::read_dir(dir.join("cwd")) else {
@@ -185,10 +219,6 @@ impl Agent {
             quit(&socket_path(&self.host.data_dir()));
         }
         match message.body {
-            Body::Quit => {
-                let _ = wire::send(&mut out, &json!({ "ok": true }));
-                quit(&socket_path(&self.host.data_dir()));
-            }
             Body::Typing(ticket) => self.typed(&ticket, peer, &mut from, &mut out),
             Body::Run(run) => {
                 let _ = match self.run(run, peer) {

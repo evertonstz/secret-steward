@@ -16,7 +16,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    agent, client,
+    agent,
     host::Host,
     signing::{self, Identity, PASSPHRASE_MIN},
 };
@@ -84,8 +84,7 @@ pub fn run(host: &dyn Host, options: &Options) -> Result<()> {
         .args(["-p", "Mac password: ", "/bin/sh", "-c", &script])
         .status()?;
     ensure!(done.success(), "nothing was installed");
-    // The old agent may be an earlier version, and holds open values.
-    client::quit(host);
+    end_agent(host);
     check_installed()?;
     println!(
         "\nDone. Restart Claude Code, or run /reload-plugins in it. Then add a secret with /secret add."
@@ -93,8 +92,16 @@ pub fn run(host: &dyn Host, options: &Options) -> Result<()> {
     Ok(())
 }
 
+/// The agent may be an earlier version, and holds open values.
+fn end_agent(host: &dyn Host) {
+    if !agent::end(&host.data_dir()) {
+        println!(
+            "\nThe earlier background program is still running. Until you log out, secrets may not work."
+        );
+    }
+}
+
 pub fn uninstall(host: &dyn Host) -> Result<()> {
-    client::quit(host);
     println!(
         "Removing the program and its plugin needs your Mac password (sudo). The stored secrets stay in your Keychain."
     );
@@ -103,6 +110,8 @@ pub fn uninstall(host: &dyn Host) -> Result<()> {
         .args(["-p", "Mac password: ", "/bin/sh", "-c", &script])
         .status()?;
     ensure!(done.success(), "nothing was removed");
+    // Last: until the program is gone, a command can start a new agent.
+    end_agent(host);
     Ok(())
 }
 

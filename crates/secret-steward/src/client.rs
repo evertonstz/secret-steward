@@ -109,17 +109,3 @@ pub fn ask(host: &dyn Host, body: Body) -> Result<(Value, Line), Fail> {
     }
     Err(unavailable("it keeps restarting"))
 }
-
-/// Ends a running agent, without starting one.
-pub fn quit(host: &dyn Host) {
-    if let Some(Ok(mut stream)) = connect(host) {
-        let _ = wire::send(
-            &mut stream,
-            &Message {
-                version: VERSION.to_owned(),
-                body: Body::Quit,
-            },
-        );
-        let _ = wire::receive::<Value>(&mut BufReader::new(stream));
-    }
-}
