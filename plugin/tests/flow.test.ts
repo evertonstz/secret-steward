@@ -217,6 +217,8 @@ type World = {
   ruleSystems: string[]
   /** The session's directory, as `$.session.cwd()` answers. */
   cwd: string
+  /** The session's project root, as `$.session.root()` answers: `/cd` moves it. */
+  root: string
   engineVerdict: 'allow' | 'deny' | 'ask'
   /** The main turn ids `$.turn.abort` was asked to end. */
   aborts: string[]
@@ -312,6 +314,7 @@ function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; noKey?: boo
     links: new Map(),
     ruleSystems: [],
     cwd: ROOT,
+    root: ROOT,
     vcs: { root: ROOT, mainRoot: MAIN },
   }
   // The own dialog waits up to 300 ms for the box of its row: `checkOwn` lets that wait elapse (unless a test sets `waitForRows`),
@@ -386,6 +389,7 @@ function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; noKey?: boo
     throw new Error(`stat failed: ENOENT ${e.path}`)
   })
   on('session.cwd', () => ({ value: w.cwd }))
+  on('session.root', () => ({ value: w.root }))
   on('fs.read', (_, e) => {
     w.reads.push(e.path)
     if (e.path === w.readHang) return new Promise<never>(() => {})
@@ -629,12 +633,37 @@ test('tool.call wraps a command with single quotes and newlines whole, and the w
 
 test('tool.call names the root and the main root, and a path with a space is quoted as one argument', async ($, on) => {
   const w = world(on)
+  w.root = '/work/my repo'
   w.vcs = { root: '/work/my repo', mainRoot: null }
   await $.session.start({ ...START, cwd: '/work/my repo' })
   w.helper.secrets = [secret(GH, 'GitHub token for gh', '/work/my repo')]
   await bashCall($, `echo $${GH}`)
   const out = w.bash[0]!.command
   expect(out).toBe(wrapText(ticketOf(out), [GH], `echo $${GH}`, { root: "'/work/my repo'", main: null }))
+})
+
+test('after /cd the workspace is the new folder: its secrets run there, those of the old one ask', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await bashCall($, `echo $${GH}`)
+  expect(w.asks.length).toBe(0)
+  w.root = '/work/other'
+  w.vcs = { root: '/work/other', mainRoot: null }
+  w.askAnswer = "Don't allow"
+  expect((await bashCall($, `echo $${GH}`)).deny).toContain(GH)
+  expect(w.asks.length).toBe(1)
+  w.helper.secrets = [secret(GH, 'GitHub token for gh', '/work/other')]
+  await bashCall($, `echo $${GH}`)
+  const out = w.bash.at(-1)!.command
+  expect(out).toBe(wrapText(ticketOf(out), [GH], `echo $${GH}`, { root: '/work/other', main: null }))
+})
+
+test('a shell cd does not move the workspace', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  w.cwd = '/work/other'
+  await bashCall($, `echo $${GH}`)
+  expect(w.bash[0]!.command).toContain(` --root ${ROOT} `)
 })
 
 test('tool.call passes a command with an unknown name or no name unchanged', async ($, on) => {

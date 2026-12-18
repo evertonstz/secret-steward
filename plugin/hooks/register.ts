@@ -110,8 +110,8 @@ const TICKETS_MAX = 500
 // Module memory: lives for the session, never stored. The plugin holds no value, and no secret list either: the helper does (D63).
 let config: Config = DEFAULTS
 let isInteractive = true
-let workspace: Workspace | undefined
-let startCwd = ''
+/** The workspace of the session's project root, kept until the root changes. */
+let workspace: { folder: string; found: Workspace } | undefined
 let judged = new Map<string, Checked>()
 // The answer of each real tool.check by its tool_use_id and command (bounded): a repeated check of one call changes nothing a
 // second time, and a command rewritten under the same id is judged again.
@@ -194,10 +194,13 @@ async function withDeadline<T>($: $, ms: number, label: string, work: Promise<T>
 }
 
 async function currentWorkspace($: $): Promise<Workspace> {
-  if (workspace !== undefined) return workspace
-  const found = await $.vcs.detect({ path: startCwd }).catch(() => null)
-  workspace = found === null ? { root: startCwd, mainRoot: null } : { root: found.root, mainRoot: found.mainRoot }
-  return workspace
+  // Read each time: `/cd` or a move to a worktree changes the root in the middle of a session. A `cd` in a command does not.
+  const folder = await $.session.root()
+  if (workspace?.folder === folder) return workspace.found
+  const at = await $.vcs.detect({ path: folder }).catch(() => null)
+  const found = at === null ? { root: folder, mainRoot: null } : { root: at.root, mainRoot: at.mainRoot }
+  workspace = { folder, found }
+  return found
 }
 
 async function apiKey($: $): Promise<string | undefined> {
@@ -1444,10 +1447,7 @@ async function tell($: $, before: readonly Secret[], delta: Delta, done: string,
 
 // ---- session start ----
 
-async function start($: $, cwd: string): Promise<void> {
-  startCwd = cwd
-  workspace = undefined
-  await currentWorkspace($)
+async function start($: $): Promise<void> {
   for (const t of TOOLS) {
     try {
       await $.tool.register({ name: t.name, description: t.description, inputSchema: t.inputSchema, isDeferred: false })
@@ -1487,7 +1487,7 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     isInteractive = e.isInteractive
     try {
-      await start($, e.cwd)
+      await start($)
     } catch (error) {
       logQuietly($, `start failed: ${message(error)}`)
     }
