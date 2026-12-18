@@ -1,4 +1,6 @@
-//! Shows the real window for a made-up request, then opens a made-up key with the touch. Runs nothing.
+//! Shows the real windows with made-up content: a request, at once a value (as replacing a protected value does), then
+//! a value window to leave alone until it times out. Opens a made-up key with the touch. Runs nothing.
+//! The app used before must be in front after the second window, and must not be after the third.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
 #[cfg(target_os = "macos")]
@@ -10,7 +12,7 @@ fn main() {
         plug::{Approver as _, Lock as _},
         request::{Action, Ask},
     };
-    use steward_mac::{EnclaveLock, MacWindow, run_windows};
+    use steward_mac::{EnclaveLock, MacWindow, run_windows, type_value};
 
     extern "C" fn locked() {
         println!("the screen locked");
@@ -52,6 +54,14 @@ fn main() {
                     .is_ok_and(|k| k.expose() == b"a made-up key")
             );
         }
+        // Pauses, so that a look at the screen shows where the focus went while this program still runs.
+        let pause = || std::thread::sleep(std::time::Duration::from_secs(2));
+        let typed = type_value("A made-up value", "Type anything, then Store.", 60);
+        println!("typed: {}", typed.is_ok());
+        pause();
+        let typed = type_value("Leave this one alone", "It closes by itself.", 3);
+        println!("timed out: {}", typed.is_err());
+        pause();
         std::process::exit(0);
     });
     run_windows(locked);

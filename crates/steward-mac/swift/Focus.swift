@@ -1,0 +1,40 @@
+import AppKit
+
+/// The front place, borrowed for our windows. Hiding the last window is not enough: this app would stay the active one
+/// with nothing on screen, and the keyboard would go nowhere until the person clicks.
+/// Main thread only.
+enum Focus {
+  /// The ordinary app the person used last. Never this one, nor the macOS password box: neither is `.regular`.
+  private static var before: NSRunningApplication?
+  private static var pending: DispatchWorkItem?
+
+  static func watch() {
+    note(NSWorkspace.shared.frontmostApplication)
+    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) {
+      note($0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+    }
+  }
+
+  private static func note(_ app: NSRunningApplication?) {
+    if let app, app.activationPolicy == .regular { before = app }
+  }
+
+  static func take() {
+    pending?.cancel()
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  /// Call when no window is left. A person who moved to another app meanwhile stays there.
+  /// It waits a moment: a touch can be followed at once by the window for a value, and activation is asynchronous, so
+  /// giving back in between could send what is typed there to the other app.
+  static func giveBack() {
+    pending?.cancel()
+    let work = DispatchWorkItem {
+      guard NSApp.isActive, let app = before else { return }
+      NSApp.yieldActivation(to: app)
+      app.activate(from: .current, options: [])
+    }
+    pending = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+  }
+}

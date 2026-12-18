@@ -88,15 +88,18 @@ class Panel: NSObject, NSWindowDelegate {
     window.setContentSize(all.fittingSize)
     window.center()
     Panel.open.insert(self)
-    NSApp.activate(ignoringOtherApps: true)
+    Focus.take()
     window.makeKeyAndOrderFront(nil)
     DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { if !self.done { late() } }
   }
 
-  func hide() {
+  /// `answered`: the person closed it. When time ran out they may be between two keys of a value or of the Mac password,
+  /// and the rest must not land in the app behind: the focus is not given back.
+  func hide(answered: Bool) {
     done = true
     window.orderOut(nil)
     Panel.open.remove(self)
+    if answered, Panel.open.isEmpty { Focus.giveBack() }
   }
 }
 
@@ -136,7 +139,7 @@ final class AskPanel: Panel {
     // Taken before hide(): hiding makes the window resign key, and disarm() would invalidate an accepted touch.
     let ctx = context
     context = nil
-    hide()
+    hide(answered: result >= 0)
     if result <= 0 { ctx?.invalidate() }
     finish(result)
   }
@@ -219,7 +222,7 @@ final class TypePanel: Panel {
     guard !done else { return }
     let value = result == 1 ? Data(field.stringValue.utf8) : Data()
     field.stringValue = ""
-    hide()
+    hide(answered: result >= 0)
     finish(result, value)
   }
 
@@ -282,6 +285,7 @@ public func ssTypeValue(_ json: UnsafePointer<UInt8>, _ count: Int, _ seconds: D
 public func ssAppRun(_ locked: @escaping @convention(c) () -> Void) {
   let app = NSApplication.shared
   app.setActivationPolicy(.accessory)
+  Focus.watch()
   // Without an Edit menu a field has no Command-V.
   let edit = NSMenu(title: "Edit")
   edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
