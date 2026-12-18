@@ -6,10 +6,12 @@ use steward_core::{
     plug::StoreError,
 };
 
+#[cfg(any(target_os = "macos", test))]
 fn encode(data: &Data) -> Result<Vec<u8>, StoreError> {
     serde_json::to_vec(data).map_err(|e| StoreError(e.to_string()))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn decode(bytes: &[u8]) -> Result<Data, StoreError> {
     let data: Data =
         serde_json::from_slice(bytes).map_err(|_| StoreError("its content is damaged".into()))?;

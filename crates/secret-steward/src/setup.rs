@@ -611,6 +611,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_program_signed_twice_has_the_same_identity() {
+        // GitHub's macOS runners cannot use a code-signing identity from a keychain made in the test ("no identity
+        // found"); a real Mac can. The signing path is checked on a Mac by hand (`just test`) and by `setup` itself.
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let id = test_identity();
         let requirement = |name: &str| {
@@ -659,6 +664,11 @@ mod tests {
             Arc,
             atomic::{AtomicBool, Ordering},
         };
+        // GitHub's macOS runners cannot use a code-signing identity from a keychain made in the test ("no identity
+        // found"); a real Mac can. The signing path is checked on a Mac by hand (`just test`) and by `setup` itself.
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("program");
         fs::copy("/usr/bin/true", &program).unwrap();
