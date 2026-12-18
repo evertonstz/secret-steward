@@ -1,0 +1,54 @@
+import type { EngineInterface } from 'claude-code'
+
+import { boxLabel, type Card, type CardRow, padLabel } from './lib/card.js'
+
+const TONE_COLOR = { danger: 'error', warn: 'warning', plain: undefined, dim: undefined, rule: undefined } as const
+const LABEL_COLOR = { danger: 'error', warn: 'warning', plain: 'suggestion', dim: undefined, rule: 'error' } as const
+
+type Render = Parameters<EngineInterface['ui']['resolve']>[0]
+type Elements = ReturnType<EngineInterface['ui']['resolve']>
+
+/** One row of the card or the box: a heading, a dim line, or a text with an optional bold label (`pad` makes the label). */
+function drawRow({ Text }: Elements, r: CardRow, key: string, pad: (label: string) => string) {
+  if (r.tone === 'dim') return <Text key={key} dimColor>{r.text}</Text>
+  if (r.bold === true) return <Text key={key} color="error" weight="bold">{r.text}</Text>
+  const color = TONE_COLOR[r.tone]
+  if (r.label === undefined) return <Text key={key} color={color}>{r.text}</Text>
+  return (
+    <Text key={key} color={color}>
+      <Text weight="bold" color={LABEL_COLOR[r.tone]}>{pad(r.label)}</Text>
+      {r.text}
+    </Text>
+  )
+}
+
+/**
+ * The approval card (D31) above the engine's own dialog `inner`, which the tree holds once. The card's rows are counted
+ * by `countRows`; a tree past the terminal's rows is refused whole, so nothing here may add a row.
+ */
+export function drawCard($: EngineInterface, e: Render, card: Card, inner: unknown) {
+  const el = $.ui.resolve(e)
+  const { Box } = el
+  return (
+    <Box flexDirection="column">
+      <Box borderStyle="round" borderColor="error" paddingX={1} flexDirection="column">
+        {card.rows.map((r, i) => drawRow(el, r, String(i), padLabel))}
+      </Box>
+      {inner as never}
+    </Box>
+  )
+}
+
+/** The approval box under a call's own transcript row `inner` (held once): every row whole, in the transcript, where no row limit applies. */
+export function drawBox($: EngineInterface, e: Render, rows: readonly CardRow[], inner: unknown) {
+  const el = $.ui.resolve(e)
+  const { Box } = el
+  return (
+    <Box flexDirection="column">
+      {inner as never}
+      <Box borderStyle="round" borderColor="error" paddingX={1} flexDirection="column">
+        {rows.map((r, i) => drawRow(el, r, String(i), boxLabel))}
+      </Box>
+    </Box>
+  )
+}

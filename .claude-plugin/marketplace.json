@@ -1,0 +1,6 @@
+{
+  "name": "secret-steward",
+  "description": "secret-steward: secrets Claude can use but not read.",
+  "owner": { "name": "Everton Correia" },
+  "plugins": [{ "name": "secret-steward", "source": "./plugin" }]
+}

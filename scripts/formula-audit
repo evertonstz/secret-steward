@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# brew style + brew audit --strict on Formula/secret-steward.rb via a throwaway local tap.
+# Known, accepted audit problem: "Git should specify `revision:` when a `tag:` is specified".
+# We do not pin `revision:` because release-please cannot know the tag commit SHA before
+# tagging (CONTRIBUTING.md). Any other problem fails the script.
+# Limits: no install/test is run (the url is SSH; needs the tag and a key), `--online` is skipped.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+command -v brew >/dev/null || { echo "SKIP formula-audit: brew not installed"; exit 0; }
+dir="$(brew --repository)/Library/Taps/local/homebrew-steward-audit"
+tap=local/steward-audit
+rm -rf "$dir"; mkdir -p "$dir/Formula"
+trap 'rm -rf "$dir"' EXIT
+cp Formula/secret-steward.rb "$dir/Formula/"
+git -C "$dir" init -q
+brew trust "$tap" >/dev/null
+brew style "$tap/secret-steward"
+out="$(brew audit --strict "$tap/secret-steward" 2>&1 || true)"
+echo "$out"
+if printf '%s\n' "$out" | grep -E '^\s+\* ' | grep -v 'should specify `revision:` when a `tag:`' | grep -q .; then
+  echo "formula-audit: unexpected audit problems above" >&2
+  exit 1
+fi
+echo "formula-audit: ok (ignored known revision: problem)"

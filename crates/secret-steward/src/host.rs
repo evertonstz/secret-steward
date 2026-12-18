@@ -1,0 +1,29 @@
+use std::{fmt::Debug, os::unix::net::UnixStream, path::PathBuf, process::Command};
+
+use steward_core::{Fail, Secret, model::Session, service::Ports};
+
+/// The other side of a socket, once it is known to be this same signed program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Peer {
+    pub pid: u32,
+    /// The Claude Code session that started it, if one did.
+    pub session: Option<Session>,
+}
+
+/// What the program needs from the machine. One real (`mac.rs`), one fake for tests (`examples/fake-steward.rs`).
+pub trait Host: Send + Sync + Debug + 'static {
+    fn ports(&self) -> Ports;
+    /// `None`: the other side is not this program, so nothing is sent or answered.
+    fn peer(&self, socket: &UnixStream) -> Option<Peer>;
+    fn is_alive(&self, session: Session) -> bool;
+    fn is_signed(&self) -> bool;
+    /// Asks for a value in a window, with hidden typing.
+    fn type_value(&self, title: &str, subtitle: &str, seconds: u32) -> Result<Secret, Fail>;
+    /// Whether a store is kept already, found without reading it. When that cannot be told: `true`.
+    fn store_exists(&self) -> bool;
+    fn data_dir(&self) -> PathBuf;
+    /// This program, to start it again.
+    fn program(&self) -> std::io::Result<Command>;
+    /// Runs the windows on the main thread and never returns. Calls `locked` when the screen locks.
+    fn main_loop(&self, locked: extern "C" fn());
+}

@@ -1,0 +1,778 @@
+//! Signs the program with the user's own key and installs it, with its plugin, where only an administrator can write
+//! (D37, D49, D53).
+
+use std::{
+    env,
+    fs::{self, OpenOptions},
+    io::{self, IsTerminal as _, Write as _},
+    os::unix::fs::OpenOptionsExt as _,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use anyhow::{Context as _, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest as _, Sha256};
+
+use crate::{
+    agent, client,
+    host::Host,
+    signing::{self, Identity, PASSPHRASE_MIN},
+};
+
+pub const INSTALLED: &str = "/Library/Application Support/secret-steward";
+const CLAUDE: &str = "/Library/Application Support/ClaudeCode";
+const DROP_IN: &str = "managed-settings.d/50-secret-steward.json";
+const IDENTIFIER: &str = "sh.secret-steward.helper";
+const PLUGIN_ID: &str = "secret-steward@secret-steward";
+
+#[derive(Debug, clap::Args)]
+pub struct Options {
+    /// Choose a new passphrase. Every stored secret must be typed again
+    #[arg(long)]
+    new_passphrase: bool,
+    /// The folder with `plugin/` and `.claude-plugin/marketplace.json`, when not installed by Homebrew
+    #[arg(long, hide = true)]
+    share: Option<PathBuf>,
+}
+
+/// What is kept between setups. Neither part helps to guess the passphrase faster than the signed program itself does.
+#[derive(Debug, Serialize, Deserialize)]
+struct Signing {
+    salt: String,
+    certificate: String,
+}
+
+pub fn run(host: &dyn Host, options: &Options) -> Result<()> {
+    ensure!(
+        io::stdin().is_terminal(),
+        "run this in a terminal: it asks for your passphrase"
+    );
+    let program = env::current_exe()?.canonicalize()?;
+    let share = share_dir(&program, options.share.as_deref())?;
+    println!(
+        "secret-steward {}\n\nThis signs the program with a key made from your passphrase, then installs it and\nits Claude Code plugin in a folder that only an administrator can change:\n  {INSTALLED}\n",
+        agent::VERSION
+    );
+    let identity = ask_identity(host, options.new_passphrase)?;
+    let stage = tempfile::Builder::new()
+        .prefix("secret-steward-")
+        .tempdir()?;
+    scrub_on_signal(stage.path())?;
+    let signed = stage.path().join("secret-steward");
+    fs::copy(&program, &signed)?;
+    sign(&signed, &identity, stage.path())?;
+    println!("Signed.");
+
+    let mut files = vec![(signed, "bin/secret-steward".to_owned(), true)];
+    collect(&share.join("plugin"), "marketplace/plugin", &mut files)?;
+    files.push((
+        share.join(".claude-plugin/marketplace.json"),
+        "marketplace/.claude-plugin/marketplace.json".to_owned(),
+        false,
+    ));
+    let settings = stage.path().join("settings.json");
+    fs::write(
+        &settings,
+        managed_settings(has_other_policy(Path::new(CLAUDE))),
+    )?;
+    let script = install_script(&files, &settings)?;
+
+    println!("\nInstalling needs your Mac password (sudo).");
+    let done = Command::new("/usr/bin/sudo")
+        .args(["-p", "Mac password: ", "/bin/sh", "-c", &script])
+        .status()?;
+    ensure!(done.success(), "nothing was installed");
+    // The old agent may be an earlier version, and holds open values.
+    client::quit(host);
+    check_installed()?;
+    println!(
+        "\nDone. Restart Claude Code, or run /reload-plugins in it. Then add a secret with /secret add."
+    );
+    Ok(())
+}
+
+pub fn uninstall(host: &dyn Host) -> Result<()> {
+    client::quit(host);
+    println!(
+        "Removing the program and its plugin needs your Mac password (sudo). The stored secrets stay in your Keychain."
+    );
+    let script = format!("rm -f '{CLAUDE}/{DROP_IN}' && rm -r '{INSTALLED}'");
+    let done = Command::new("/usr/bin/sudo")
+        .args(["-p", "Mac password: ", "/bin/sh", "-c", &script])
+        .status()?;
+    ensure!(done.success(), "nothing was removed");
+    Ok(())
+}
+
+/// Homebrew puts the plugin in `share/secret-steward` beside `bin`.
+fn share_dir(program: &Path, given: Option<&Path>) -> Result<PathBuf> {
+    let dir = match given {
+        Some(d) => d.canonicalize()?,
+        None => program
+            .parent()
+            .and_then(Path::parent)
+            .map(|p| p.join("share/secret-steward"))
+            .context("the program has no folder")?,
+    };
+    ensure!(
+        dir.join("plugin/.claude-plugin/plugin.json").is_file(),
+        "the plugin was not found in {}; install with Homebrew",
+        dir.display()
+    );
+    Ok(dir)
+}
+
+fn ask_identity(host: &dyn Host, is_new: bool) -> Result<Identity> {
+    let dir = host.data_dir();
+    agent::private_dir(&dir)?;
+    let file = dir.join("signing.json");
+    let known: Option<Signing> = if is_new {
+        None
+    } else {
+        fs::read(&file)
+            .ok()
+            .map(|b| serde_json::from_slice(&b))
+            .transpose()?
+    };
+    if let Some(known) = known {
+        let salt = unhex(&known.salt).context("signing.json is damaged")?;
+        for _ in 0..3 {
+            let pass = zeroize::Zeroizing::new(rpassword::prompt_password("Passphrase: ")?);
+            println!("Working...");
+            match signing::identity(&pass, &salt) {
+                Ok(id) if id.fingerprint() == known.certificate => return Ok(id),
+                _ => println!("That is not the passphrase of the last setup."),
+            }
+        }
+        bail!(
+            "the passphrase did not match. If it is lost, run: secret-steward setup --new-passphrase (every secret must be typed again)"
+        );
+    }
+    confirm_new_store(host.store_exists(), |prompt| {
+        let mut line = String::new();
+        print!("{prompt}");
+        io::stdout().flush()?;
+        io::stdin().read_line(&mut line)?;
+        Ok(line)
+    })?;
+    println!(
+        "Choose a passphrase of at least {PASSPHRASE_MIN} characters, best four or more random words.\nIt is not stored anywhere. Keep it in your password manager: you type it again after every update,\nand without it every secret must be typed again.\n"
+    );
+    let pass = loop {
+        let one = zeroize::Zeroizing::new(rpassword::prompt_password("New passphrase: ")?);
+        if one.chars().count() < PASSPHRASE_MIN {
+            println!("That is too short.");
+            continue;
+        }
+        let two = zeroize::Zeroizing::new(rpassword::prompt_password("Again: ")?);
+        if one == two {
+            break one;
+        }
+        println!("The two are different.");
+    };
+    println!("Working...");
+    let mut salt = [0; 16];
+    getrandom::fill(&mut salt).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let identity = signing::identity(&pass, &salt)?;
+    write_private(
+        &file,
+        &serde_json::to_vec(&Signing {
+            salt: hex(&salt),
+            certificate: identity.fingerprint(),
+        })?,
+    )?;
+    Ok(identity)
+}
+
+/// A new passphrase makes a new signing key, and the Keychain item of the old one opens only for the old key: whatever
+/// is stored becomes unreadable. When an item is there already, the person must type `yes` first. Reached also when
+/// `signing.json` was lost, which looks like a first setup.
+fn confirm_new_store(
+    store_exists: bool,
+    mut ask: impl FnMut(&str) -> io::Result<String>,
+) -> Result<()> {
+    if !store_exists {
+        return Ok(());
+    }
+    println!(
+        "Secrets are stored already (or the Keychain would not say). A new passphrase makes a new key, and the\nstored secrets can no longer be read with it: every one must be typed again.\nIf you only lost the file signing.json or the passphrase, stop here and look for them first.\n"
+    );
+    let answer = ask("Type yes to replace the old store, anything else to stop: ")?;
+    ensure!(answer.trim() == "yes", "nothing was changed");
+    Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|c| {
+            std::str::from_utf8(c)
+                .ok()
+                .and_then(|c| u8::from_str_radix(c, 16).ok())
+        })
+        .collect()
+}
+
+fn write_private(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(file)?
+        .write_all(bytes)
+}
+
+fn tool(program: &str, args: &[&str]) -> Result<()> {
+    let out = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "{program} failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(())
+}
+
+/// Runs `program` with `input` on its standard input and returns what it printed.
+fn feed(program: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // A program that stopped reading closes the pipe; its exit status tells why.
+    let _ = child
+        .stdin
+        .take()
+        .context("no pipe to the program")?
+        .write_all(input);
+    let out = child.wait_with_output()?;
+    ensure!(
+        out.status.success() && out.stderr.is_empty(),
+        "{program} failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(out.stdout)
+}
+
+/// Takes away the throwaway keychain, which holds the key. Never fails: it also runs when something else already did.
+fn scrub_keychain(dir: &Path) {
+    let keychain = dir.join(KEYCHAIN);
+    if let Some(k) = keychain.to_str() {
+        let _ = tool("/usr/bin/security", &["delete-keychain", k]);
+    }
+    let _ = fs::remove_file(&keychain);
+}
+
+/// Everything signing leaves behind: the keychain, then the folder it is in.
+fn scrub(dir: &Path) {
+    scrub_keychain(dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Ends the program on Ctrl-C or a termination, after `scrub` of `dir`. Setup holds the key of the user's signing
+/// identity for a while, and a program that is killed runs no destructors.
+fn scrub_on_signal(dir: &Path) -> Result<()> {
+    use signal_hook::{
+        consts::{SIGINT, SIGTERM},
+        iterator::Signals,
+    };
+    let dir = dir.to_owned();
+    let mut signals = Signals::new([SIGINT, SIGTERM])?;
+    std::thread::spawn(move || {
+        if let Some(signal) = signals.forever().next() {
+            scrub(&dir);
+            std::process::exit(128 + signal);
+        }
+    });
+    Ok(())
+}
+
+const KEYCHAIN: &str = "signing.keychain-db";
+
+/// The command `security -i` reads for the partition list. Its password is typed on standard input and never in an
+/// argument list, where `ps` shows it to every program of the user.
+fn partition_list_command(keychain: &str, password: &str) -> Result<String> {
+    ensure!(
+        !keychain.contains(['"', '\\', '\n']),
+        "the temporary folder has an unusual name"
+    );
+    Ok(format!(
+        "set-key-partition-list -S apple-tool:,apple: -s -k {password} \"{keychain}\"\n"
+    ))
+}
+
+/// Signs with a keychain that exists only for this moment and is never in the user's keychain list.
+///
+/// The key goes from memory into the keychain through the Security framework: no file holds it, and no password is in
+/// any argument list. Whatever happens, the keychain is gone when this returns; an interrupt does the same through
+/// `scrub_on_signal`.
+#[cfg(target_os = "macos")]
+fn sign(program: &Path, identity: &Identity, dir: &Path) -> Result<()> {
+    let result = sign_with_keychain(program, identity, dir);
+    scrub_keychain(dir);
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn sign_with_keychain(program: &Path, identity: &Identity, dir: &Path) -> Result<()> {
+    use security_framework::os::macos::{
+        import_export::ImportOptions,
+        keychain::{CreateOptions, SecKeychain},
+    };
+    let keychain = dir.join(KEYCHAIN);
+    let k = keychain
+        .to_str()
+        .context("the temporary folder has an unusual name")?;
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let password = zeroize::Zeroizing::new(hex(&random));
+    // A prompt from the Keychain is an error here, never a window.
+    let _quiet = SecKeychain::disable_user_interaction()?;
+    let created = CreateOptions::new().password(&password).create(&keychain)?;
+    // Without an access list on the key: only this folder's keychain holds it, and `codesign` must not be asked about it.
+    ImportOptions::new()
+        .filename("key.pem")
+        .no_access_control(true)
+        .keychain(&created)
+        .import(identity.key_pem.as_bytes())?;
+    ImportOptions::new()
+        .filename("certificate.pem")
+        .keychain(&created)
+        .import(identity.certificate_pem.as_bytes())?;
+    drop(created);
+    let command = zeroize::Zeroizing::new(partition_list_command(k, &password)?);
+    feed("/usr/bin/security", &["-i"], command.as_bytes())?;
+    let sha1 = sha1_of(&identity.certificate_pem)?;
+    let p = program.to_string_lossy();
+    tool(
+        "/usr/bin/codesign",
+        &[
+            "--force",
+            "--options",
+            "runtime",
+            "--timestamp=none",
+            "--identifier",
+            IDENTIFIER,
+            "--keychain",
+            k,
+            "--sign",
+            &sha1,
+            &p,
+        ],
+    )?;
+    tool("/usr/bin/codesign", &["--verify", "--strict", &p])
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sign(_: &Path, _: &Identity, _: &Path) -> Result<()> {
+    bail!("only macOS can sign the program")
+}
+
+/// `codesign` finds a certificate by its SHA-1. The certificate is public; it still goes by a pipe, not a file.
+fn sha1_of(certificate_pem: &str) -> Result<String> {
+    let out = feed(
+        "/usr/bin/openssl",
+        &["x509", "-noout", "-fingerprint", "-sha1"],
+        certificate_pem.as_bytes(),
+    )?;
+    let text = String::from_utf8_lossy(&out);
+    let sha1: String = text
+        .split('=')
+        .nth(1)
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .collect();
+    ensure!(sha1.len() == 40, "the certificate could not be read");
+    Ok(sha1)
+}
+
+/// Every file below `from`, with where it goes. Links and hidden build files are left out.
+fn collect(from: &Path, to: &str, files: &mut Vec<(PathBuf, String, bool)>) -> Result<()> {
+    let mut entries = fs::read_dir(from)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for e in entries {
+        let name = e
+            .file_name()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("a plugin file has an unusual name"))?;
+        let kind = e.file_type()?;
+        if matches!(
+            name.as_str(),
+            "tests" | "types" | "node_modules" | "tsconfig.json" | ".gitignore"
+        ) {
+            continue;
+        }
+        if kind.is_dir() {
+            collect(&e.path(), &format!("{to}/{name}"), files)?;
+        } else if kind.is_file() {
+            files.push((e.path(), format!("{to}/{name}"), false));
+        }
+    }
+    Ok(())
+}
+
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn sha256(file: &Path) -> Result<String> {
+    Ok(hex(&Sha256::digest(
+        fs::read(file).with_context(|| file.display().to_string())?,
+    )))
+}
+
+/// What runs as root. It copies into a new folder only root can write, checks every file there against the hashes
+/// computed here, and only then swaps the folder in: a file changed in between stops the install.
+fn install_script(files: &[(PathBuf, String, bool)], settings: &Path) -> Result<String> {
+    let new = format!("{INSTALLED}.new");
+    let mut s = format!(
+        "set -eu; umask 022; export PATH=/usr/bin:/bin:/usr/sbin:/sbin; rm -rf {0}; mkdir {0}; cd {0}\n",
+        quote(&new)
+    );
+    let mut sums = String::new();
+    let mut add = |from: &Path, to: &str, mode: &str| -> Result<()> {
+        let dir = Path::new(to)
+            .parent()
+            .and_then(Path::to_str)
+            .unwrap_or_default();
+        s.push_str(&format!(
+            "mkdir -p {}; cp {} {}; chmod {mode} {}\n",
+            quote(&format!("./{dir}")),
+            quote(&from.to_string_lossy()),
+            quote(to),
+            quote(to)
+        ));
+        sums.push_str(&format!("{}  {to}\n", sha256(from)?));
+        Ok(())
+    };
+    for (from, to, is_program) in files {
+        add(from, to, if *is_program { "755" } else { "644" })?;
+    }
+    add(settings, "managed-settings.json", "644")?;
+    let claude = quote(CLAUDE);
+    let drop_in = quote(&format!("{CLAUDE}/{DROP_IN}"));
+    s.push_str(&format!(
+        "shasum -a 256 -c - >/dev/null <<'SUMS'\n{sums}SUMS\n"
+    ));
+    s.push_str(&format!(
+        "chown -R root:wheel .; cd /; rm -rf {0}; mv {1} {0}\n",
+        quote(INSTALLED),
+        quote(&new)
+    ));
+    s.push_str(&format!("mkdir -p {claude}/managed-settings.d; cp {} {drop_in}; chown root:wheel {drop_in}; chmod 644 {drop_in}\n", quote(&format!("{INSTALLED}/managed-settings.json"))));
+    Ok(s)
+}
+
+/// Whether Claude Code already has managed settings from somebody else. Its built-in guard is on then, and stays on.
+fn has_other_policy(claude: &Path) -> bool {
+    let ours = claude.join(DROP_IN);
+    let drop_ins = fs::read_dir(claude.join("managed-settings.d"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|f| f.path() != ours);
+    drop_ins
+        || claude.join("managed-settings.json").exists()
+        || claude.join("managed-mcp.json").exists()
+}
+
+/// Makes Claude Code load the plugin from the protected folder, before every plugin of the user.
+fn managed_settings(keep_guard: bool) -> String {
+    // Naming any plugin here replaces the default list, which holds only the guard. Without other managed settings the
+    // guard is off today; turning it on would switch off parts of the user's own plugins.
+    let first = if keep_guard {
+        json!([PLUGIN_ID, "sec-default@builtin"])
+    } else {
+        json!([PLUGIN_ID])
+    };
+    let settings = json!({
+        "extraKnownMarketplaces": { "secret-steward": { "source": { "source": "directory", "path": format!("{INSTALLED}/marketplace") } } },
+        "enabledPlugins": { PLUGIN_ID: true },
+        "prependPlugins": first,
+    });
+    format!("{settings:#}\n")
+}
+
+fn check_installed() -> Result<()> {
+    let out = Command::new(format!("{INSTALLED}/bin/secret-steward"))
+        .arg("status")
+        .output()?;
+    let status: serde_json::Value =
+        serde_json::from_slice(&out.stdout).context("the installed program does not answer")?;
+    ensure!(
+        status["signed"] == true,
+        "the installed program does not count as signed"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_script_checks_every_file_before_it_swaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, settings) = (dir.path().join("it's"), dir.path().join("s.json"));
+        fs::write(&a, "x").unwrap();
+        fs::write(&settings, "{}").unwrap();
+        let s =
+            install_script(&[(a.clone(), "bin/secret-steward".into(), true)], &settings).unwrap();
+        let sum = format!("{}  bin/secret-steward", sha256(&a).unwrap());
+        assert!(s.contains(&sum));
+        assert!(s.contains("it'\\''s"));
+        let (check, swap) = (s.find("shasum").unwrap(), s.find("mv '").unwrap());
+        assert!(check < swap);
+        assert!(
+            Command::new("/bin/sh")
+                .args(["-n", "-c", &s])
+                .status()
+                .unwrap()
+                .success(),
+            "the script does not parse"
+        );
+    }
+
+    #[test]
+    fn only_the_plugin_itself_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        for f in [
+            "hooks/a.ts",
+            "tests/b.ts",
+            ".claude-plugin/plugin.json",
+            ".claude-plugin/types/c.ts",
+            "tsconfig.json",
+        ] {
+            let f = dir.path().join(f);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, "").unwrap();
+        }
+        let mut files = Vec::new();
+        collect(dir.path(), "p", &mut files).unwrap();
+        assert_eq!(
+            files.iter().map(|f| f.1.as_str()).collect::<Vec<_>>(),
+            ["p/.claude-plugin/plugin.json", "p/hooks/a.ts"]
+        );
+    }
+
+    #[test]
+    fn the_guard_stays_where_it_was_on() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!has_other_policy(dir.path()));
+        fs::create_dir(dir.path().join("managed-settings.d")).unwrap();
+        fs::write(dir.path().join(DROP_IN), "{}").unwrap();
+        assert!(!has_other_policy(dir.path()), "our own file does not count");
+        fs::write(dir.path().join("managed-settings.json"), "{}").unwrap();
+        assert!(has_other_policy(dir.path()));
+        assert!(managed_settings(true).contains("sec-default@builtin"));
+        assert!(!managed_settings(false).contains("sec-default"));
+    }
+
+    fn test_identity() -> Identity {
+        signing::identity("correct horse battery staple", b"salt-for-a-test!").unwrap()
+    }
+
+    /// Every file below `dir`, with its bytes.
+    fn files_below(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for e in fs::read_dir(dir).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                files_below(&e.path(), out);
+            } else {
+                out.push((e.path(), fs::read(e.path()).unwrap()));
+            }
+        }
+    }
+
+    fn holds_a_key(dir: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        files_below(dir, &mut files);
+        files
+            .into_iter()
+            .filter(|(p, b)| {
+                p.extension().is_some_and(|e| e == "pem")
+                    || b.windows(11).any(|w| w == b"PRIVATE KEY")
+            })
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_signed_twice_has_the_same_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = test_identity();
+        let requirement = |name: &str| {
+            let work = dir.path().join(name);
+            fs::create_dir(&work).unwrap();
+            let p = work.join("program");
+            fs::copy("/usr/bin/true", &p).unwrap();
+            sign(&p, &id, &work).unwrap();
+            let out = Command::new("/usr/bin/codesign")
+                .args(["-d", "-r-"])
+                .arg(&p)
+                .output()
+                .unwrap();
+            let details = Command::new("/usr/bin/codesign")
+                .args(["-dvv"])
+                .arg(&p)
+                .output()
+                .unwrap();
+            let details = String::from_utf8_lossy(&details.stderr).into_owned();
+            assert!(
+                details.contains("Identifier=sh.secret-steward.helper"),
+                "{details}"
+            );
+            assert!(details.contains("flags=0x10000(runtime)"), "{details}");
+            assert_eq!(
+                holds_a_key(&work),
+                Vec::<PathBuf>::new(),
+                "the key stayed on disk"
+            );
+            assert!(!work.join(KEYCHAIN).exists(), "the keychain stayed");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let one = requirement("one");
+        assert!(
+            one.contains("identifier \"sh.secret-steward.helper\" and certificate leaf"),
+            "{one}"
+        );
+        assert_eq!(one, requirement("two"));
+    }
+
+    /// No program of the user may see the key or a password in an argument list while signing runs.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_argument_list_holds_a_password_or_a_key_file() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("program");
+        fs::copy("/usr/bin/true", &program).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let watcher = {
+            let done = Arc::clone(&done);
+            std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                while !done.load(Ordering::SeqCst) {
+                    let ps = Command::new("/bin/ps")
+                        .args(["-axww", "-o", "args="])
+                        .output()
+                        .unwrap();
+                    seen.extend(
+                        String::from_utf8_lossy(&ps.stdout)
+                            .lines()
+                            .filter(|l| {
+                                l.starts_with("/usr/bin/security")
+                                    || l.starts_with("/usr/bin/codesign")
+                            })
+                            .map(str::to_owned),
+                    );
+                }
+                seen
+            })
+        };
+        sign(&program, &test_identity(), dir.path()).unwrap();
+        done.store(true, Ordering::SeqCst);
+        for line in watcher.join().unwrap() {
+            // A password is 32 hex digits; a key lives in a file ending in .pem.
+            assert!(
+                !line
+                    .split_whitespace()
+                    .any(|w| w.len() == 32 && w.chars().all(|c| c.is_ascii_hexdigit())),
+                "{line}"
+            );
+            assert!(
+                !line.contains(".pem") && !line.contains(" -p ") && !line.contains(" -k "),
+                "{line}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_signing_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("program");
+        fs::copy("/usr/bin/true", &program).unwrap();
+        let mut id = test_identity();
+        id.key_pem = zeroize::Zeroizing::new(
+            "-----BEGIN EC PRIVATE KEY-----\nbm9wZQ==\n-----END EC PRIVATE KEY-----\n".into(),
+        );
+        assert!(sign(&program, &id, dir.path()).is_err());
+        assert!(!dir.path().join(KEYCHAIN).exists());
+        assert_eq!(holds_a_key(dir.path()), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn the_partition_list_password_is_typed_on_standard_input() {
+        let c = partition_list_command("/tmp/x/signing.keychain-db", "00ff").unwrap();
+        assert!(c.starts_with("set-key-partition-list ") && c.ends_with("\"\n"));
+        assert!(c.contains(" -k 00ff "));
+        assert!(partition_list_command("/tmp/a\"b", "00ff").is_err());
+    }
+
+    /// The program ends on SIGTERM and takes the material with it. Run as its own process: it exits.
+    #[test]
+    fn an_interrupt_removes_the_signing_folder() {
+        if let Some(dir) = env::var_os("SS_SCRUB_CHILD") {
+            let dir = PathBuf::from(dir);
+            scrub_on_signal(&dir).unwrap();
+            fs::write(dir.join("key.pem"), "secret").unwrap();
+            println!("ready");
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            return;
+        }
+        for (signal, code) in [("-INT", 130), ("-TERM", 143)] {
+            let dir = tempfile::tempdir().unwrap();
+            let work = dir.path().join("stage");
+            fs::create_dir(&work).unwrap();
+            let mut child = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "setup::tests::an_interrupt_removes_the_signing_folder",
+                    "--nocapture",
+                ])
+                .env("SS_SCRUB_CHILD", &work)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut ready = io::BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            while !line.contains("ready") {
+                line.clear();
+                assert_ne!(io::BufRead::read_line(&mut ready, &mut line).unwrap(), 0);
+            }
+            assert!(work.join("key.pem").exists());
+            Command::new("/bin/kill")
+                .args([signal, &child.id().to_string()])
+                .status()
+                .unwrap();
+            assert_eq!(child.wait().unwrap().code(), Some(code), "{signal}");
+            assert!(!work.exists(), "the folder survived {signal}");
+        }
+    }
+
+    #[test]
+    fn a_new_passphrase_over_an_old_store_needs_a_yes() {
+        let answer = |reply: &'static str| move |_: &str| Ok(reply.to_owned());
+        assert!(confirm_new_store(false, |_| unreachable!("nothing to confirm")).is_ok());
+        assert!(confirm_new_store(true, answer("yes\n")).is_ok());
+        for no in ["", "y\n", "no\n", "yes please\n", "YES\n"] {
+            assert!(confirm_new_store(true, answer(no)).is_err(), "{no:?}");
+        }
+    }
+}

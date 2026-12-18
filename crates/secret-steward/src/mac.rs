@@ -1,0 +1,95 @@
+use std::{
+    env, io,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::Command,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use steward_core::{
+    Code, Fail, Secret,
+    model::Session,
+    plug::{Clock, Random, StoreError},
+    service::Ports,
+};
+use steward_mac::{EnclaveLock, MacWindow, NoValue};
+use steward_store::KeychainStore;
+
+use crate::host::{Host, Peer};
+
+#[derive(Debug)]
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+}
+
+#[derive(Debug)]
+struct SystemRandom;
+
+impl Random for SystemRandom {
+    fn fill(&self, out: &mut [u8]) -> Result<(), StoreError> {
+        getrandom::fill(out).map_err(|e| StoreError(e.to_string()))
+    }
+}
+
+#[derive(Debug)]
+pub struct MacHost;
+
+impl Host for MacHost {
+    fn ports(&self) -> Ports {
+        Ports {
+            clock: Arc::new(SystemClock),
+            random: Arc::new(SystemRandom),
+            store: Arc::new(KeychainStore),
+            approver: Arc::new(MacWindow),
+            locks: vec![Arc::new(EnclaveLock)],
+        }
+    }
+
+    fn peer(&self, socket: &UnixStream) -> Option<Peer> {
+        let pid = steward_mac::trusted_peer(socket)?;
+        Some(Peer {
+            pid,
+            session: steward_mac::session_of(pid),
+        })
+    }
+
+    fn is_alive(&self, session: Session) -> bool {
+        steward_mac::is_alive(session)
+    }
+
+    fn is_signed(&self) -> bool {
+        steward_mac::is_signed()
+    }
+
+    fn type_value(&self, title: &str, subtitle: &str, seconds: u32) -> Result<Secret, Fail> {
+        steward_mac::type_value(title, subtitle, seconds).map_err(|e| match e {
+            NoValue::Cancelled => Fail::new(Code::Declined, "The person cancelled."),
+            NoValue::Timeout => Fail::new(Code::Timeout, "Nobody typed a value in time."),
+            NoValue::Unavailable => Fail::new(Code::Unavailable, "No window can be shown now."),
+        })
+    }
+
+    fn store_exists(&self) -> bool {
+        steward_store::exists().unwrap_or(true)
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        let home = env::home_dir().unwrap_or_else(|| PathBuf::from("/var/empty"));
+        home.join("Library/Application Support/secret-steward")
+    }
+
+    fn program(&self) -> io::Result<Command> {
+        env::current_exe().map(Command::new)
+    }
+
+    fn main_loop(&self, locked: extern "C" fn()) {
+        steward_mac::run_windows(locked);
+    }
+}

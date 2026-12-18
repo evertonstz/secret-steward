@@ -1,0 +1,36 @@
+# Which part may use which. The build reads this file (crates/secret-steward/tests/architecture.rs).
+# Changing it needs the maintainer's OK (D50).
+#
+# `uses`: our own crates it may depend on. `dev`: only in its tests.
+# `unsafe`: may hold unsafe code. `forbidden`: text that must not appear in its sources.
+
+[parts.steward-core]
+uses = []
+dev = []
+forbidden = [
+  "std::fs", "std::net", "std::env", "std::process", "std::thread", "std::io", "std::os",
+  "SystemTime", "Instant::now", "println!", "eprintln!", "getrandom", "extern \"C\"",
+]
+
+[parts.steward-store]
+uses = ["steward-core"]
+dev = []
+
+[parts.steward-run]
+uses = ["steward-core"]
+dev = []
+
+[parts.steward-mac]
+uses = ["steward-core"]
+dev = ["steward-testkit"]
+unsafe = true
+
+[parts.secret-steward]
+uses = ["steward-core", "steward-store", "steward-run", "steward-mac"]
+dev = ["steward-testkit"]
+
+# Fakes and the shared tests every plug must pass. No shipped part may depend on it outside its tests.
+[parts.steward-testkit]
+uses = ["steward-core"]
+dev = []
+shipped = false

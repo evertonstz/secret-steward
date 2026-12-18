@@ -1,0 +1,81 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0" # bumped by release-please (release-please-config.json)
+edition = "2024"
+rust-version = "1.95"
+license = "UNLICENSED"
+publish = false
+repository = "https://github.com/evertonstz/secret-steward"
+
+[workspace.dependencies]
+steward-core = { path = "crates/steward-core" }
+steward-store = { path = "crates/steward-store" }
+steward-run = { path = "crates/steward-run" }
+steward-mac = { path = "crates/steward-mac" }
+steward-testkit = { path = "crates/steward-testkit" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4.6", features = ["derive"] }
+sha2 = { version = "0.11", features = ["oid"] }
+# Seals each value with its own random key (pure code, lives in the core).
+chacha20poly1305 = "0.11"
+# Overwrites secret bytes when they are dropped.
+zeroize = { version = "1", features = ["serde"] }
+base64 = "0.22"
+getrandom = "0.3"
+# The store is one generic password item in the login keychain; this crate is the safe wrapper around it.
+security-framework = "3"
+# Passphrase to signing key, and the self-signed certificate around it. Deterministic: ECDSA here is RFC 6979.
+argon2 = "0.6"
+p256 = { version = "0.14", features = ["ecdsa", "pem"] }
+sec1 = { version = "0.8", features = ["pem"] }
+x509-cert = { version = "0.3", features = ["builder", "pem"] }
+# Cleans up the signing material when setup is interrupted (a safe wrapper: this program holds no unsafe code).
+signal-hook = "0.4"
+# Reads a passphrase or a value from a terminal without showing it.
+rpassword = "7"
+tempfile = "3"
+# dev
+toml = "0.9"
+proptest = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Matters of taste that would only add noise here.
+doc_markdown = "allow"
+format_collect = "allow"
+format_push_string = "allow"
+type_complexity = "allow"
+match_same_arms = "allow"
+too_many_lines = "allow"
+assigning_clones = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "warn"
+dbg_macro = "deny"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+# The key derivation is slow on purpose, and unbearably so without optimisation.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true

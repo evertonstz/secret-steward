@@ -1,0 +1,12 @@
+node_modules/
+*.log
+eval/
+target/
+.claude/settings.local.json
+CLAUDE.local.md
+.env*
+.claude/worktrees/
+
+# The global gitignore excludes agent files; this repo tracks its own rules.
+!AGENTS.md
+!CLAUDE.md

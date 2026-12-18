@@ -1,0 +1,317 @@
+//! Who may use a secret where, and what counts as loosening it.
+
+use crate::{
+    Fail,
+    model::{Grant, GrantKind, Meta, RuleKind, Workspace},
+};
+
+pub const DESCRIPTION_MAX: usize = 160;
+pub const RULE_MAX: usize = 240;
+pub const RULES_MAX: usize = 8;
+pub const PROGRAMS_MAX: usize = 8;
+pub const VALUE_MAX: usize = 64 * 1024;
+
+fn trim(path: &str) -> &str {
+    if path.len() > 1 {
+        path.trim_end_matches('/')
+    } else {
+        path
+    }
+}
+
+/// True when `path` is `key` or inside it; `/a/foo` does not cover `/a/foobar`.
+pub fn covers(key: &str, path: &str) -> bool {
+    let (key, path) = (trim(key), trim(path));
+    path == key
+        || path
+            .strip_prefix(key)
+            .is_some_and(|rest| key == "/" || rest.starts_with('/'))
+}
+
+pub fn reaches(grant: &Grant, ws: &Workspace) -> bool {
+    match grant.kind {
+        GrantKind::Path => covers(&grant.key, &ws.root),
+        GrantKind::Repo => ws.main_root.as_deref() == Some(grant.key.as_str()),
+    }
+}
+
+/// A secret is usable where it was added, and where a grant of its own reaches (D5, D6).
+pub fn is_usable(secret: &Meta, grants: &[Grant], ws: &Workspace) -> bool {
+    covers(&secret.home, &ws.root)
+        || grants
+            .iter()
+            .any(|g| g.name == secret.name && reaches(g, ws))
+}
+
+/// The ways `new` protects less than `old`, each as a phrase for the window. Empty: the change is only stricter or neutral.
+pub fn loosened(old: &Meta, new: &Meta) -> Vec<String> {
+    let mut out = Vec::new();
+    if new.level < old.level {
+        out.push(format!(
+            "Protection goes from \"{}\" to \"{}\".",
+            old.level.words(),
+            new.level.words()
+        ));
+    }
+    for rule in &old.rules {
+        match new.rules.iter().find(|r| r.id == rule.id) {
+            None => out.push(format!("Rule {} is deleted: \"{}\"", rule.id, rule.text)),
+            Some(r) if r.text != rule.text => out.push(format!(
+                "Rule {} changes from \"{}\" to \"{}\"",
+                rule.id, rule.text, r.text
+            )),
+            Some(r) if rule.kind == RuleKind::Block && r.kind == RuleKind::Ask => {
+                out.push(format!(
+                    "Rule {} asks instead of refusing: \"{}\"",
+                    rule.id, rule.text
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    if !old.programs.is_empty() {
+        if new.programs.is_empty() {
+            out.push(format!(
+                "Any program may use it, not only {}.",
+                old.programs.join(", ")
+            ));
+        } else {
+            let added: Vec<&str> = new
+                .programs
+                .iter()
+                .filter(|p| !old.programs.contains(p))
+                .map(String::as_str)
+                .collect();
+            if !added.is_empty() {
+                out.push(format!(
+                    "These programs may use it too: {}.",
+                    added.join(", ")
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn one_line(what: &str, text: &str, max: usize) -> Result<(), Fail> {
+    if text.trim().is_empty() {
+        return Err(Fail::invalid(format!("The {what} is empty.")));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(Fail::invalid(format!("The {what} must be one line.")));
+    }
+    if text.chars().count() > max {
+        return Err(Fail::invalid(format!(
+            "The {what} is longer than {max} characters."
+        )));
+    }
+    Ok(())
+}
+
+/// `BASE_xxxxxx`: the shape the plugin looks for in a command.
+fn check_name(name: &str, base: &str) -> Result<(), Fail> {
+    let base_ok = (2..=41).contains(&base.len())
+        && base.starts_with(|c: char| c.is_ascii_uppercase())
+        && base
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    let suffix = name
+        .strip_prefix(base)
+        .and_then(|r| r.strip_prefix('_'))
+        .unwrap_or_default();
+    if base_ok
+        && suffix.len() == 6
+        && suffix
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    {
+        Ok(())
+    } else {
+        Err(Fail::invalid("The secret's name is not valid."))
+    }
+}
+
+pub fn check(meta: &Meta) -> Result<(), Fail> {
+    check_name(&meta.name, &meta.base)?;
+    one_line("description", &meta.description, DESCRIPTION_MAX)?;
+    if !meta.home.starts_with('/') {
+        return Err(Fail::invalid("The folder must be an absolute path."));
+    }
+    if meta.rules.len() > RULES_MAX {
+        return Err(Fail::invalid(format!(
+            "A secret has at most {RULES_MAX} rules."
+        )));
+    }
+    for r in &meta.rules {
+        one_line("rule", &r.text, RULE_MAX)?;
+    }
+    if meta.programs.len() > PROGRAMS_MAX {
+        return Err(Fail::invalid(format!(
+            "A secret lists at most {PROGRAMS_MAX} programs."
+        )));
+    }
+    for p in &meta.programs {
+        one_line("program", p, 1024)?;
+        if p.trim() != p || (p.contains('/') && !p.starts_with('/')) {
+            return Err(Fail::invalid(
+                "A program is a bare name such as psql, or an absolute path.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn check_value(value: &[u8]) -> Result<(), Fail> {
+    if value.is_empty() {
+        return Err(Fail::invalid("The value is empty."));
+    }
+    if value.len() > VALUE_MAX {
+        return Err(Fail::invalid("The value is too long."));
+    }
+    if value.contains(&0) || std::str::from_utf8(value).is_err() {
+        return Err(Fail::invalid("The value must be plain text."));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Level, Rule, Who};
+
+    fn meta() -> Meta {
+        let rule = |id, kind| Rule {
+            id,
+            kind,
+            text: format!("rule {id}"),
+            by: Who::Person,
+            at: 0,
+        };
+        Meta {
+            name: "DB_a1b2c3".into(),
+            base: "DB".into(),
+            description: "d".into(),
+            home: "/a/foo".into(),
+            created_at: 0,
+            by: Who::Person,
+            described_by: Who::Person,
+            level: Level::Session,
+            rules: vec![rule(1, RuleKind::Block), rule(2, RuleKind::Ask)],
+            programs: vec!["psql".into()],
+        }
+    }
+    fn at(root: &str, main: Option<&str>) -> Workspace {
+        Workspace {
+            root: root.into(),
+            main_root: main.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn where_a_secret_is_usable() {
+        let m = meta();
+        assert!(is_usable(&m, &[], &at("/a/foo/sub", None)));
+        assert!(!is_usable(&m, &[], &at("/a/foobar", None)));
+        let g = |key: &str, kind, name: &str| Grant {
+            name: name.into(),
+            key: key.into(),
+            kind,
+            at: 0,
+        };
+        assert!(is_usable(
+            &m,
+            &[g("/b", GrantKind::Path, "DB_a1b2c3")],
+            &at("/b/c", None)
+        ));
+        assert!(!is_usable(
+            &m,
+            &[g("/b", GrantKind::Path, "OTHER_a1b2c3")],
+            &at("/b/c", None)
+        ));
+        assert!(is_usable(
+            &m,
+            &[g("/r", GrantKind::Repo, "DB_a1b2c3")],
+            &at("/wt", Some("/r"))
+        ));
+        assert!(!is_usable(
+            &m,
+            &[g("/r", GrantKind::Repo, "DB_a1b2c3")],
+            &at("/r", None)
+        ));
+    }
+
+    type Edit = fn(&mut Meta);
+
+    #[test]
+    fn looser_changes_are_named() {
+        let cases: [(Edit, usize); 12] = [
+            (|m| m.level = Level::Open, 1),
+            (|m| m.level = Level::Always, 0),
+            (|m| m.rules.clear(), 2),
+            (|m| m.rules[0].kind = RuleKind::Ask, 1),
+            (|m| m.rules[1].kind = RuleKind::Block, 0),
+            (|m| m.rules[0].text = "x".into(), 1),
+            (
+                |m| {
+                    m.rules.push(Rule {
+                        id: 3,
+                        kind: RuleKind::Ask,
+                        text: "n".into(),
+                        by: Who::Agent,
+                        at: 0,
+                    });
+                },
+                0,
+            ),
+            (|m| m.programs.clear(), 1),
+            (|m| m.programs.push("sh".into()), 1),
+            (|m| m.programs = vec!["curl".into()], 1),
+            (|m| m.description = "x".into(), 0),
+            (|_| {}, 0),
+        ];
+        for (i, (edit, n)) in cases.into_iter().enumerate() {
+            let mut new = meta();
+            edit(&mut new);
+            assert_eq!(loosened(&meta(), &new).len(), n, "case {i}");
+        }
+        let mut free = meta();
+        free.programs.clear();
+        assert!(
+            loosened(&free, &meta()).is_empty(),
+            "a first program list is stricter"
+        );
+    }
+
+    #[test]
+    fn bad_fields_are_refused() {
+        assert!(check(&meta()).is_ok());
+        let bad: [Edit; 8] = [
+            |m| m.name = "DB_A1B2C3".into(),
+            |m| m.name = "OTHER_a1b2c3".into(),
+            |m| m.description = "a\nb".into(),
+            |m| m.description = "x".repeat(161),
+            |m| m.home = "rel".into(),
+            |m| m.programs = vec!["./psql".into()],
+            |m| m.programs = vec![" psql".into()],
+            |m| {
+                m.rules = (0..9)
+                    .map(|id| Rule {
+                        id,
+                        kind: RuleKind::Ask,
+                        text: "t".into(),
+                        by: Who::Agent,
+                        at: 0,
+                    })
+                    .collect();
+            },
+        ];
+        for (i, edit) in bad.into_iter().enumerate() {
+            let mut m = meta();
+            edit(&mut m);
+            assert!(check(&m).is_err(), "case {i}");
+        }
+        assert!(check_value(b"").is_err());
+        assert!(check_value(b"a\0b").is_err());
+        assert!(check_value("pässword".as_bytes()).is_ok());
+    }
+}

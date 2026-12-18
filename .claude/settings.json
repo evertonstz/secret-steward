@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": ["Bash(just ci)", "Bash(just test)", "Bash(just lint)", "Bash(just fmt)", "Bash(just layers)", "Bash(just check-docs)", "Bash(just plugin)", "Bash(just --list)", "Bash(cargo build *)", "Bash(cargo test *)", "Bash(cargo clippy *)", "Bash(cargo fmt *)", "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)"],
+    "deny": ["Bash(git push --force*)", "Bash(git push -f *)", "Bash(cargo publish*)", "Read(./.env*)"],
+    "ask": ["Edit(./architecture.toml)", "Write(./architecture.toml)", "Bash(gh pr merge*)"]
+  },
+  "hooks": {
+    "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard-git.sh" }] }]
+  }
+}

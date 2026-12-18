@@ -1,0 +1,39 @@
+# secret-steward
+
+Keeps secrets that Claude Code can use but not read. A signed Mac program (Rust, with a small Swift part) stores them, asks the person in its own window, runs the command and masks the output. A Claude Code plugin names the secret and checks the command. Private repository (D57).
+
+## Never broken
+1. The core touches no files, network, clock or screen.
+2. Plugs never use each other. `architecture.toml` says what may use what; the build checks it. Changing that file needs the maintainer's OK: ask first.
+3. Only the core creates an `Approval`.
+4. What is shown is what runs: one fixed request text.
+5. An approval works once, for one secret, for a short time.
+6. Any error means no. There is no fallback to weaker storage (D56).
+7. A transport is never trusted.
+8. A value is never printed, logged, stored in the clear or put in an argument list. Tests look for a known fake value.
+9. The AI checks warn or block. They never approve.
+10. Unsafe code lives in `steward-mac` only.
+
+Each has a check; `ARCHITECTURE.md` says which. A failing check is never skipped, weakened or worked around.
+
+## Map
+- `crates/`: the program's parts, listed in `ARCHITECTURE.md`.
+- `plugin/`: the Claude Code plugin. Rules: `.claude/rules/plugin.md`.
+- `docs/protocol.md`: how plugin, program and agent talk, and the request text. `docs/threat-model.md`: what is protected and what is not.
+- `bench/`: benchmark of the AI checks. It costs money; never part of the gate.
+- `Formula/`: the Homebrew formula. `CONTRIBUTING.md`: setup, releases, installing.
+
+## Work
+- Load the `develop` skill before the first edit, also for one line. Adding an approver, transport or lock: the `add-plug` skill.
+- `just ci` is the gate and must pass before every push. `just --list` shows the rest.
+- Work and commit on `main`. Conventional commits; scopes: `core`, `store`, `run`, `mac`, `cli`, `plugin`, `testkit`, `formula`, `docs`, `ci`. Never `--no-verify`, never force-push `main`.
+- A breaking change to `docs/protocol.md` raises the protocol number on both sides in one commit.
+- Comments carry invariants and reasons, not narration.
+
+## Secrets and privacy
+- Tests and examples use made-up values only. Never read, list or name a real stored secret.
+- Running the installed program against the real store is the maintainer's to do. `just try-window` uses a made-up key.
+- No personal names, employer or client data, or vault content in the repository, except the maintainer's name in package metadata.
+
+## Decisions
+Cited as `(Dn)`. They live in the maintainer's vault, note `01-Projects/secret-input/Decisions.md`, read through the `obsidian-vault` MCP. Never invent a number. If the MCP is down, say so.
