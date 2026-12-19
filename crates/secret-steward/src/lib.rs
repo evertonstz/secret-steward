@@ -11,6 +11,7 @@ pub mod host;
 pub mod mac;
 pub mod setup;
 pub mod signing;
+pub mod typing;
 pub mod update;
 pub mod wire;
 pub mod workspace;

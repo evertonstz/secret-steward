@@ -19,6 +19,7 @@ use crate::{
     agent,
     host::Host,
     signing::{self, Identity, PASSPHRASE_MIN},
+    typing,
 };
 
 pub const INSTALLED: &str = "/Library/Application Support/secret-steward";
@@ -149,7 +150,7 @@ fn ask_identity(host: &dyn Host, is_new: bool) -> Result<Identity> {
     if let Some(known) = known {
         let salt = unhex(&known.salt).context("signing.json is damaged")?;
         for _ in 0..3 {
-            let pass = zeroize::Zeroizing::new(rpassword::prompt_password("Passphrase: ")?);
+            let pass = typing::read("Passphrase: ")?;
             println!("Working...");
             match signing::identity(&pass, &salt) {
                 Ok(id) if id.fingerprint() == known.certificate => return Ok(id),
@@ -171,12 +172,12 @@ fn ask_identity(host: &dyn Host, is_new: bool) -> Result<Identity> {
         "Choose a passphrase of at least {PASSPHRASE_MIN} characters, best four or more random words.\nIt is not stored anywhere. Keep it in your password manager: you type it again after every update,\nand without it every secret must be typed again.\n"
     );
     let pass = loop {
-        let one = zeroize::Zeroizing::new(rpassword::prompt_password("New passphrase: ")?);
+        let one = typing::read("New passphrase: ")?;
         if one.chars().count() < PASSPHRASE_MIN {
             println!("That is too short.");
             continue;
         }
-        let two = zeroize::Zeroizing::new(rpassword::prompt_password("Again: ")?);
+        let two = typing::read("Again: ")?;
         if one == two {
             break one;
         }

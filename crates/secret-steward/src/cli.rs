@@ -15,7 +15,7 @@ use steward_run::Output;
 use crate::{
     agent, client,
     host::Host,
-    setup, update,
+    setup, typing, update,
     wire::{self, Allowed, Body, Call, RunMessage},
 };
 
@@ -264,12 +264,14 @@ fn type_here(host: &dyn Host, ticket: String) -> ExitCode {
     }
     let show = |k: &str| steward_core::request::visible(info[k].as_str().unwrap_or_default());
     println!(
-        "\n  \x1b[1m{}\x1b[0m\n  \x1b[2m{}\x1b[0m\n\n  Typing is hidden. Paste works. Enter stores it, Ctrl-C cancels.\n",
+        "\n  \x1b[1m{}\x1b[0m\n  \x1b[2m{}\x1b[0m\n\n  Paste works. Enter stores it, Ctrl-C cancels.\n",
         show("title"),
         show("subtitle")
     );
-    let value = rpassword::prompt_password("  Value: ")
-        .map_or_else(|_| Secret::new(Vec::new()), |v| Secret::new(v.into_bytes()));
+    let value = typing::read("  Value: ").map_or_else(
+        |_| Secret::new(Vec::new()),
+        |mut v| Secret::new(std::mem::take(&mut *v).into_bytes()),
+    );
     let sent = wire::send(
         &mut line.out,
         &zeroize::Zeroizing::new(B64.encode(value.expose())),

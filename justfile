@@ -44,3 +44,7 @@ ci: lint test deny plugin check-docs actionlint
 # Opens the real window with a fake secret and a fake command. Needs a finger or the Mac password.
 try-window:
     cargo run -q -p steward-mac --example window
+
+# Shows the prompt for a value in this terminal. Type something made up
+try-typing:
+    cargo run -q -p secret-steward --example typing
