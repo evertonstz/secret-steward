@@ -30,6 +30,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     host::{Host, Peer},
+    update,
     wire::{self, Allowed, Body, Call, Message, PROTOCOL, RunMessage},
     workspace,
 };
@@ -272,12 +273,10 @@ impl Agent {
         let (s, session) = (&self.service, peer.session);
         let secret = |view| json!({ "secret": view });
         Ok(match call {
-            Call::Status => {
-                json!({ "version": VERSION, "protocol": PROTOCOL, "signed": self.host.is_signed() })
-            }
+            Call::Status => local_status(self.host.as_ref()),
             Call::List => {
                 let (secrets, grants) = s.list(|p| !matches!(fs::metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound))?;
-                json!({ "secrets": secrets, "grants": grants })
+                json!({ "secrets": secrets, "grants": grants, "update": update::ready(self.host.as_ref(), VERSION) })
             }
             Call::Add {
                 name,
@@ -491,9 +490,9 @@ fn may_type(peer: Peer, requester: u32) -> bool {
     peer.session.is_none() && peer.pid != requester
 }
 
-/// Used by `status` when no agent can answer.
+/// The answer of `status`, which needs no agent.
 pub fn local_status(host: &dyn Host) -> Value {
-    json!({ "ok": true, "version": VERSION, "protocol": PROTOCOL, "signed": host.is_signed() })
+    json!({ "ok": true, "version": VERSION, "protocol": PROTOCOL, "signed": host.is_signed(), "update": update::ready(host, VERSION) })
 }
 
 #[cfg(test)]

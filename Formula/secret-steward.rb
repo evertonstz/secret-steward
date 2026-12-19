@@ -22,11 +22,13 @@ class SecretSteward < Formula
         secret-steward setup
       It asks for your passphrase and your Mac password, signs the program and
       installs it with its Claude Code plugin. Until then the earlier version stays.
+      `secret-steward status` shows which version is installed.
     EOS
   end
 
   test do
     assert_match version.to_s, shell_output("#{bin}/secret-steward --version")
-    assert_match "\"signed\":false", shell_output("#{bin}/secret-steward status")
+    # Not `status`: that one is about the program `setup` installed.
+    assert_match "\"signed\":false", pipe_output("#{bin}/secret-steward call", '{"op":"status"}')
   end
 end

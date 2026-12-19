@@ -7,7 +7,7 @@ import { afterHaiku, afterJev } from './lib/decide.js'
 import { checkDescription } from './lib/describe.js'
 import { allowDialog, type Dialog, GRANT_REPO, grantDialog, KEEP_RULES, levelDialog, NO_RULES, removeDialog, requestDialog, revokeDialog, ruleAddDialog, ruleKindDialog, ruleRemoveDialog, updateDialog, type Who } from './lib/dialogs.js'
 import { DIGEST_SYSTEM, digestBlock, digestLines, digestRow, type Digest, digestPrompt, parseDigest } from './lib/digest.js'
-import { type Answer, HELPER, isTicket, KEYCHAIN_READ, listingOf, type Listing, mentionsHelper, parseAnswer, type Request, secretOf, statusOk, unwrapCommand, usedAsVariable, wrapCommand } from './lib/helper.js'
+import { type Answer, HELPER, isTicket, KEYCHAIN_READ, listingOf, type Listing, mentionsHelper, parseAnswer, type Request, secretOf, statusOk, unwrapCommand, updateOf, usedAsVariable, wrapCommand } from './lib/helper.js'
 import { HAIKU_SYSTEM_V2, haikuPrompt, JEV_QUESTIONS_V2, jevState, type Label, parseHaiku, parseJev } from './lib/judges.js'
 import { listRows, listText } from './lib/list.js'
 import { appendLog, type LogEntry, logLine, type RuleLog } from './lib/log.js'
@@ -70,10 +70,11 @@ import {
   TOOLS,
   toolFull,
   unknownSecret,
+  updateTip,
   usedLine,
   warningLines,
 } from './lib/text.js'
-import { drawBox, drawCard, drawList } from './card.js'
+import { drawBox, drawCard, drawList, drawTip } from './card.js'
 import { boxQuestion, boxRows, type Card, type CardRow, cardFor, cleanCommand, cleanWords, commandView, deniedReason, fullQuestion, type Said, shortQuestion, WORDS_MAX } from './lib/card.js'
 
 type $ = EngineInterface
@@ -93,6 +94,8 @@ const USED_ROW_EVERY_MS = 10_000
 const CACHE_MAX = 200
 /** A call to the helper that waits for nobody: status, list, warn, mask. */
 const CALL_MS = 20_000
+/** The question at session start, which must not hold the session up. */
+const START_MS = 3_000
 /** Remove, set_value, grant and every looser change open the helper's approval window at any level: they wait as long as a typed value does. */
 const windowMs = (): number => config.promptTimeoutSec * 1000 + TYPING_MARGIN_MS
 /** Added to the prompt timeout for a call that opens the helper's window: typing, or the approval that may come first. */
@@ -143,6 +146,11 @@ let waitBoxes = new Set<string>()
 let tickets = new Map<string, Ticketed>()
 // The model's commands this plugin is asking Claude Code's own rules about right now: its own hook passes those through (no recursion).
 let probing = new Map<string, number>()
+// A downloaded version that waits for setup, as the helper last told; the one this session was shown; and the last answer of
+// `/secret`, under which it is drawn.
+let update: string | undefined
+let updateShown: string | undefined
+let lastAnswer: string | undefined
 // Whether `status` showed a signed helper of protocol 1; reset when the helper stops answering.
 let helperVerified = false
 // Names the helper listed earlier in this session: with the helper down, these are still known secrets.
@@ -240,18 +248,31 @@ const failureText = (a: Answer): string => (a.ok ? '' : isDown(a) ? HELPER_SETUP
 
 type Live = ({ ok: true } & Listing) | { ok: false; text: string }
 
+/** Asks the helper who it is. False: it cannot be used. */
+async function verifyHelper($: $, timeoutMs: number = CALL_MS): Promise<boolean> {
+  const status = await call($, { op: 'status' }, timeoutMs)
+  if (!status.ok || !statusOk(status)) return false
+  update = updateOf(status)
+  helperVerified = true
+  return true
+}
+
+/** One line in the chat, for the person alone, once per session and version. */
+function tellUpdate($: $): void {
+  if (!isInteractive || update === undefined || update === updateShown) return
+  updateShown = update
+  $.ui.log(updateTip(update))
+}
+
 /** The secrets and grants as the helper has them now, after checking that it is signed and speaks protocol 1 (once; again after a failure). */
 async function listing($: $): Promise<Live> {
-  if (!helperVerified) {
-    const status = await call($, { op: 'status' })
-    if (!status.ok || !statusOk(status)) return { ok: false, text: HELPER_SETUP }
-    helperVerified = true
-  }
+  if (!helperVerified && !(await verifyHelper($))) return { ok: false, text: HELPER_SETUP }
   const a = await call($, { op: 'list' })
   if (!a.ok) {
     if (isDown(a)) helperVerified = false
     return { ok: false, text: HELPER_SETUP }
   }
+  update = updateOf(a)
   const l = listingOf(a)
   for (const s of l.secrets) seen.add(s.name)
   return { ok: true, ...l }
@@ -1471,6 +1492,9 @@ export const register: Register = (on, options) => {
   waitBoxes = new Set()
   tickets = new Map()
   helperVerified = false
+  update = undefined
+  updateShown = undefined
+  lastAnswer = undefined
   seen = new Set()
   probing = new Map()
 
@@ -1481,6 +1505,8 @@ export const register: Register = (on, options) => {
     } catch (error) {
       logQuietly($, `start failed: ${message(error)}`)
     }
+    // The quick question only: `list` may open the store, and nobody asked for a secret yet.
+    if (isInteractive && (await verifyHelper($, START_MS))) tellUpdate($)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -1503,7 +1529,10 @@ export const register: Register = (on, options) => {
   on('prompt.submit', async ($, e, next) => {
     try {
       const l = await listing($)
-      if (l.ok) await staleNotes($, usable(l.secrets, l.grants, await currentWorkspace($)), false)
+      if (l.ok) {
+        tellUpdate($)
+        await staleNotes($, usable(l.secrets, l.grants, await currentWorkspace($)), false)
+      }
     } catch (error) {
       logQuietly($, `stale check failed: ${message(error)}`)
     }
@@ -1585,7 +1614,8 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'secret' }, async ($, e) => {
     try {
-      return { text: await runSecretCommand($, e.args, e.origin?.kind === 'composer') }
+      lastAnswer = await runSecretCommand($, e.args, e.origin?.kind === 'composer')
+      return { text: lastAnswer }
     } catch (error) {
       logQuietly($, `command failed: ${message(error)}`)
       return { text: 'secret-steward: the command failed and the change may be partial. Run /secret list to see the current state; the log has the error.' }
@@ -1632,11 +1662,13 @@ export const register: Register = (on, options) => {
     return tree
   }).catch(($, e, next) => next(e))
 
-  // Colours for the person only: the row's stored text, which the model reads, is untouched.
-  on('ui.render', { component: 'CommandOutput' }, ($, e, next) => {
+  // Colours and the reminder of an update are for the person only: the row's stored text, which the model reads, is untouched.
+  on('ui.render', { component: 'CommandOutput' }, async ($, e, next) => {
     if (e.props.command !== 'secret' || e.props.isErrored) return next(e)
-    const rows = listRows(e.props.text.replace(/^secret-steward: /, ''))
-    return rows === undefined ? next(e) : drawList($, e, rows)
+    const text = e.props.text.replace(/^secret-steward: /, '')
+    const rows = listRows(text)
+    const row = rows === undefined ? await next(e) : drawList($, e, rows)
+    return update === undefined || text !== lastAnswer?.replace(/^secret-steward: /, '') ? row : drawTip($, e, updateTip(update), row)
   }).catch(($, e, next) => next(e))
 
   // A folded group has no row for the waiting call: unfold it so the box shows.

@@ -38,6 +38,7 @@ sec1 = { version = "0.8", features = ["pem"] }
 x509-cert = { version = "0.3", features = ["builder", "pem"] }
 # Cleans up the signing material when setup is interrupted (a safe wrapper: this program holds no unsafe code).
 signal-hook = "0.4"
+libc = "0.2"
 # Reads a passphrase or a value from a terminal without showing it.
 rpassword = "7"
 tempfile = "3"

@@ -874,6 +874,7 @@ dependencies = [
  "base64",
  "clap",
  "getrandom 0.3.4",
+ "libc",
  "p256",
  "rpassword",
  "sec1",

@@ -63,6 +63,17 @@ const LIST_STYLE = {
   bad: { color: 'error' },
 } as const
 
+/** A `/secret` answer, with the reminder of an update under it. */
+export function drawTip($: EngineInterface, e: Render, tip: string, inner: unknown) {
+  const { Box, Text } = $.ui.resolve(e)
+  return (
+    <Box flexDirection="column">
+      {inner as never}
+      <Box paddingLeft={5} marginTop={1}><Text color="warning">{tip}</Text></Box>
+    </Box>
+  )
+}
+
 /** The answer of `/secret list` in colour. A long line wraps under its own start, not under the edge. */
 export function drawList($: EngineInterface, e: Render, rows: readonly ListRow[]) {
   const { Box, Text } = $.ui.resolve(e)

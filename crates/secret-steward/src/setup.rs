@@ -85,7 +85,8 @@ pub fn run(host: &dyn Host, options: &Options) -> Result<()> {
         .status()?;
     ensure!(done.success(), "nothing was installed");
     end_agent(host);
-    check_installed()?;
+    check_installed(host)?;
+    permit_store(host);
     println!(
         "\nDone. Restart Claude Code, or run /reload-plugins in it. Then add a secret with /secret add."
     );
@@ -514,18 +515,64 @@ fn managed_settings(keep_guard: bool) -> String {
     format!("{settings:#}\n")
 }
 
-fn check_installed() -> Result<()> {
-    let out = Command::new(format!("{INSTALLED}/bin/secret-steward"))
-        .arg("status")
-        .output()?;
-    let status: serde_json::Value =
-        serde_json::from_slice(&out.stdout).context("the installed program does not answer")?;
+/// One request without fields to a program of ours. `None`: it is missing or gave no answer.
+pub fn ask(mut program: Command, op: &str) -> Option<serde_json::Value> {
+    let mut child = program
+        .arg("call")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // A program that ends early answers for itself below.
+    let _ = child
+        .stdin
+        .take()?
+        .write_all(json!({ "op": op }).to_string().as_bytes());
+    let out = child.wait_with_output().ok()?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+fn check_installed(host: &dyn Host) -> Result<()> {
+    let status =
+        ask(host.installed(), "status").context("the installed program does not answer")?;
     ensure!(
         status["signed"] == true,
         "the installed program does not count as signed"
     );
     Ok(())
 }
+
+/// Whether this program can read the store. macOS may ask the person first, and this waits for the answer.
+pub fn reads_store(program: Command) -> bool {
+    ask(program, "list").is_some_and(|a| a["ok"] == true)
+}
+
+/// macOS gives access to the store per build, as the program has no Apple team. Asked here, while the person types
+/// passwords anyway, and not in the middle of their work. Nothing proves who raised a box, so the text promises nothing
+/// about it: it says when to expect one, and to refuse any other.
+fn permit_store(host: &dyn Host) {
+    if !host.store_exists() {
+        return;
+    }
+    println!("{STORE_BOX}");
+    println!(
+        "{}",
+        if reads_store(host.installed()) {
+            "Your secrets are ready. From now until the next update, choose Deny (Negar) if such a box appears."
+        } else {
+            "Your secrets could not be opened. They are still stored. Run secret-steward setup again."
+        }
+    );
+}
+
+const STORE_BOX: &str = r#"
+The new version now opens your stored secrets for the first time. For that, macOS may
+show ONE box, now: "secret-steward wants to access key "secret-steward" in your keychain".
+Type your Mac password and choose Always Allow (Permitir Sempre).
+
+Another program can use the same name. If a second box appears, choose Deny (Negar).
+Waiting..."#;
 
 #[cfg(test)]
 mod tests {

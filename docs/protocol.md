@@ -45,8 +45,8 @@ Request: `{"op": string, ...fields}`.
 
 | op | Fields | Answer |
 |---|---|---|
-| `status` | | `version`, `protocol`, `signed` |
-| `list` | | `secrets: Secret[]`, `grants: Grant[]`. Grants of folders that no longer exist are dropped first |
+| `status` | | `version`, `protocol`, `signed`, `update` |
+| `list` | | `secrets: Secret[]`, `grants: Grant[]`, `update`. Grants of folders that no longer exist are dropped first |
 | `add` | `name, base, description, home, by, level, programs, rules: {kind,text}[], timeoutSec` | `secret`. Blocks while the person types the value |
 | `set_value` | `name, by, timeoutSec` | `secret`. For a `session` or `always` secret the helper asks for a touch first, and only after it asks for the value. Blocks while the person types the value |
 | `edit` | `name, by`, any of `description, level, programs` | `secret` |
@@ -59,6 +59,8 @@ Request: `{"op": string, ...fields}`.
 | `warn` | `ticket, warnings: string[]` | Marks the AI checks of that run as done and adds their warnings to the window. At most 5 are shown, 2000 characters in all, each marked as coming from the plugin; a note says when some were left out |
 | `lock_add`, `lock_remove` | `name, lock` | `secret`. Takes a touch at every level. This release has one lock, `mac` |
 | `mask` | `names, text` | `text`, `complete`. Replaces values with `[secret:NAME]`. `complete` is false when a named secret is locked now, and then `text` is empty |
+
+**`update`** is a newer version, such as `0.2.0`, that Homebrew downloaded and `secret-steward setup` has not installed yet, else null. It comes from a folder that any program of the user can write, so only a version number is passed on. Helpers before 0.1.3 leave it out.
 
 **Looser changes.** A weaker level, a removed or softened rule, a wider program list and a new grant loosen a secret; a removed secret, a new value for a `session` or `always` secret and a changed lock are changes of the same weight. For a secret of any level, `open` included, the helper asks for a touch in its own window before it makes one. It refuses a weaker level, a softer rule, a wider program list and a grant with `not_allowed` when `by` is `agent`. `by` is only what the caller says: the touch is what counts. Stricter changes need no touch. The confirmations in the chat stay the plugin's job.
 

@@ -15,7 +15,7 @@ use steward_run::Output;
 use crate::{
     agent, client,
     host::Host,
-    setup,
+    setup, update,
     wire::{self, Allowed, Body, Call, RunMessage},
 };
 
@@ -39,7 +39,7 @@ enum Cmd {
     Setup(setup::Options),
     /// Remove the installed program and plugin. The stored secrets stay
     Uninstall,
-    /// Show the version, and whether the program is signed
+    /// Show the installed version, whether it is signed, and whether an update waits for setup
     Status,
     /// One request from the plugin: JSON on stdin, JSON on stdout
     #[command(hide = true)]
@@ -78,7 +78,7 @@ pub fn main(host: Arc<dyn Host>) -> ExitCode {
         Cmd::Setup(options) => report(setup::run(h, &options)),
         Cmd::Uninstall => report(setup::uninstall(h)),
         Cmd::Status => {
-            println!("{}", agent::local_status(h));
+            print!("{}", status(h));
             ExitCode::SUCCESS
         }
         Cmd::Call => {
@@ -131,6 +131,24 @@ fn report(result: anyhow::Result<()>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// For the person: about the installed program, also when Homebrew's copy is asked. That copy is never signed and
+/// only runs `setup`.
+fn status(host: &dyn Host) -> String {
+    let Some(installed) = setup::ask(host.installed(), "status") else {
+        return "Not installed yet. Run: secret-steward setup\n".into();
+    };
+    let version = installed["version"].as_str().unwrap_or("unknown");
+    let signed = if installed["signed"] == true {
+        "signed"
+    } else {
+        "not signed"
+    };
+    let update = update::ready(host, version).map_or_else(String::new, |v| {
+        format!("Update ready: {v}. Run: secret-steward setup\n")
+    });
+    format!("Installed: {version}, {signed}\n{update}")
 }
 
 fn detach(host: &dyn Host) -> ExitCode {

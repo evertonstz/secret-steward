@@ -24,6 +24,10 @@ pub trait Host: Send + Sync + Debug + 'static {
     fn data_dir(&self) -> PathBuf;
     /// This program, to start it again.
     fn program(&self) -> std::io::Result<Command>;
+    /// The program that `setup` installed, to ask it something. It may not be there.
+    fn installed(&self) -> Command;
+    /// Where Homebrew may have put the manifest of the plugin, with the version it downloaded.
+    fn downloaded(&self) -> Vec<PathBuf>;
     /// Runs the windows on the main thread and never returns. Calls `locked` when the screen locks.
     fn main_loop(&self, locked: extern "C" fn());
 }

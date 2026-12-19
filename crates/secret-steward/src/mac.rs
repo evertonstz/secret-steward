@@ -89,6 +89,20 @@ impl Host for MacHost {
         env::current_exe().map(Command::new)
     }
 
+    fn installed(&self) -> Command {
+        Command::new(format!("{}/bin/secret-steward", crate::setup::INSTALLED))
+    }
+
+    fn downloaded(&self) -> Vec<PathBuf> {
+        ["/opt/homebrew", "/usr/local"]
+            .map(|prefix| {
+                PathBuf::from(prefix).join(
+                    "opt/secret-steward/share/secret-steward/plugin/.claude-plugin/plugin.json",
+                )
+            })
+            .into()
+    }
+
     fn main_loop(&self, locked: extern "C" fn()) {
         steward_mac::run_windows(locked);
     }

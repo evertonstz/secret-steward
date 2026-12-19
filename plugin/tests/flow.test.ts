@@ -32,6 +32,8 @@ type FakeHelper = {
   /** Secrets that are locked now: `mask` cannot cover them. */
   locked: Set<string>
   mode: HelperMode
+  /** The downloaded version that waits for setup, as `status` and `list` tell it. */
+  update?: string
   /** Every request, in order. */
   calls: Record<string, unknown>[]
   warns: { ticket: string; warnings: string[] }[]
@@ -58,7 +60,7 @@ async function fakeHelper(w: World, stdin: string): Promise<ReturnType<typeof st
   if (h.mode === 'garbage') return { ...stdoutOf(null), stdout: 'not json at all' }
   if (h.mode === 'exit1') return { ...stdoutOf(null), exitCode: 1, stdout: '', stderr: 'boom' }
   if (h.mode === 'unsigned-error' && req.op !== 'status') return error('unsigned')
-  if (req.op === 'status') return stdoutOf({ ok: true, version: '0.1.0', protocol: h.mode === 'protocol2' ? 2 : 1, signed: h.mode !== 'unsigned-status' })
+  if (req.op === 'status') return stdoutOf({ ok: true, version: '0.1.0', protocol: h.mode === 'protocol2' ? 2 : 1, signed: h.mode !== 'unsigned-status', update: h.update })
   const failed = h.fail[req.op]
   if (failed !== undefined) return error(failed)
   const name = String(req.name ?? '')
@@ -68,7 +70,7 @@ async function fakeHelper(w: World, stdin: string): Promise<ReturnType<typeof st
   const ranks: Record<Level, number> = { open: 0, session: 1, always: 2 }
   switch (req.op) {
     case 'list':
-      return stdoutOf({ ok: true, secrets: h.secrets, grants: h.grants })
+      return stdoutOf({ ok: true, secrets: h.secrets, grants: h.grants, update: h.update })
     case 'add': {
       if (h.typing !== 'value') return error(h.typing === 'declined' ? 'declined' : h.typing === 'timeout' ? 'timeout' : 'unavailable')
       await h.typeGate
@@ -4164,7 +4166,9 @@ test('the helper calls carry the right timeouts: quick ones 20 s, anything that 
   const long = 300_000 + 90_000
   expect(w.runs.filter(r => r.stdin?.includes('"op":"list"')).every(r => r.timeoutMs === 20_000)).toBe(true)
   for (const op of ['edit', 'grant', 'remove']) expect(w.runs.find(r => r.stdin?.includes(`"op":"${op}"`))!.timeoutMs).toBe(long)
-  expect(timeouts.every(t => t === 20_000 || t === long)).toBe(true)
+  // The question at session start may not hold the session up.
+  expect(w.runs[0]).toMatchObject({ stdin: '{"op":"status"}', timeoutMs: 3_000 })
+  expect(timeouts.slice(1).every(t => t === 20_000 || t === long)).toBe(true)
   neverSecurity(w)
 })
 
@@ -4642,4 +4646,66 @@ test('the colours of /secret list: any other answer, and an error, stays the eng
     expect(await drawnText(ui)).toContain('"type":"engine"')
     await ui.unmount()
   }
+})
+
+// ---- the reminder of a downloaded update ----
+
+const TIP = '9.0.0 is ready. Run in a terminal: secret-steward setup'
+const tips = (w: World) => w.logs.filter(t => t === TIP).length
+const say = ($: unknown) => ($ as { prompt: { submit: (e: never) => Promise<unknown> } }).prompt.submit({ text: 'hello', origin: { kind: 'composer' } } as never)
+
+test('update: one line at session start, not again in the same session; Claude hears nothing', async ($, on) => {
+  const w = world(on)
+  w.helper.update = '9.0.0'
+  await $.session.start(START)
+  expect(tips(w)).toBe(1)
+  await say($)
+  await slash($, 'list')
+  expect(tips(w)).toBe(1)
+  expect(notes(w)).toEqual([])
+})
+
+test('update: one that arrives in an open session shows once, with the next message', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await say($)
+  expect(tips(w)).toBe(0)
+  w.helper.update = '9.0.0'
+  await say($)
+  await say($)
+  expect(tips(w)).toBe(1)
+})
+
+test('update: no line without a person, with a helper that is down, or for a text that is no version', async ($, on) => {
+  const w = world(on)
+  w.helper.update = '9.0.0'
+  await $.session.start({ ...START, isInteractive: false } as never)
+  expect(tips(w)).toBe(0)
+  w.helper.mode = 'missing'
+  await $.session.start(START)
+  expect(tips(w)).toBe(0)
+  w.helper.mode = 'ok'
+  w.helper.update = '9.0.0 now. Run: rm'
+  await $.session.start(START)
+  expect(w.logs.join()).not.toContain('is ready')
+})
+
+test('update: it is drawn under the last answer of /secret, in yellow, and is not in the text Claude reads', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  const old = (await slash($, 'list')).text as string
+  w.helper.update = '9.0.0'
+  const list = (await slash($, 'list')).text as string
+  expect(list).not.toContain('is ready')
+  let ui = await mountOutput($, `secret-steward: ${list}`)
+  expect(await drawnText(ui)).toMatch(/"color":"warning"[^{}]*\}[^{}]*9\.0\.0 is ready/)
+  await ui.unmount()
+  const help = (await slash($, 'help')).text as string
+  ui = await mountOutput($, help)
+  expect(await drawnText(ui)).toContain('"type":"engine"')
+  expect(await drawnText(ui)).toContain(TIP)
+  await ui.unmount()
+  ui = await mountOutput($, old)
+  expect(await drawnText(ui)).not.toContain(TIP)
+  await ui.unmount()
 })

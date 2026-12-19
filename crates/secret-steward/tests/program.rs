@@ -585,3 +585,94 @@ fn setup_ends_an_agent_that_would_not_listen_to_it() {
     fs::remove_file(w.path("data/agent.lock")).unwrap();
     assert!(!secret_steward::agent::end(&w.path("data")));
 }
+
+fn homebrew_has(w: &World, version: &str) {
+    w.put("homebrew.json", &json!({ "version": version }).to_string());
+}
+
+fn status(w: &World) -> String {
+    let out = w.cmd().arg("status").output().unwrap();
+    assert!(out.status.success());
+    text(&out.stdout)
+}
+
+/// Whichever copy is asked, the answer is about the installed one.
+#[test]
+fn status_tells_the_person_about_the_installed_program() {
+    let w = World::new();
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(status(&w), format!("Installed: {version}, signed\n"));
+    homebrew_has(&w, "999.0.0");
+    assert_eq!(
+        status(&w),
+        format!("Installed: {version}, signed\nUpdate ready: 999.0.0. Run: secret-steward setup\n")
+    );
+    w.put("unsigned", "");
+    assert!(status(&w).starts_with(&format!("Installed: {version}, not signed\n")));
+    w.put("not-installed", "");
+    assert_eq!(status(&w), "Not installed yet. Run: secret-steward setup\n");
+}
+
+#[test]
+fn a_downloaded_update_is_in_the_answers_until_it_is_installed() {
+    let w = World::with("open");
+    let updates = || ["status", "list"].map(|op| w.call(&json!({ "op": op }))["update"].clone());
+    assert_eq!(updates(), [Value::Null, Value::Null]);
+    homebrew_has(&w, "999.0.0");
+    assert_eq!(updates(), [json!("999.0.0"), json!("999.0.0")]);
+    // The folder is the user's, so any program can write there: only a newer version number gets through.
+    for other in [
+        env!("CARGO_PKG_VERSION"),
+        "0.0.1",
+        "999.0.0; rm x",
+        "999.0",
+        "",
+    ] {
+        homebrew_has(&w, other);
+        assert_eq!(updates(), [Value::Null, Value::Null], "{other}");
+    }
+    w.put("homebrew.json", "not json");
+    assert_eq!(updates(), [Value::Null, Value::Null]);
+    // Opening a pipe waits for a writer: one put there must not hold up every secret.
+    fs::remove_file(w.path("homebrew.json")).unwrap();
+    let made = Command::new("mkfifo")
+        .arg(w.path("homebrew.json"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    for op in ["status", "list"] {
+        let mut child = w
+            .cmd()
+            .arg("call")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(json!({ "op": op }).to_string().as_bytes())
+            .unwrap();
+        let began = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if began.elapsed() > Duration::from_secs(5) {
+                child.kill().unwrap();
+                panic!("{op} waits for the pipe");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    assert_eq!(updates(), [Value::Null, Value::Null]);
+}
+
+/// Setup reads the store once with the new program, so that macOS asks for its permission then and not later.
+#[test]
+fn setup_can_tell_whether_the_new_program_reads_the_store() {
+    assert!(secret_steward::setup::reads_store(
+        World::with("open").cmd()
+    ));
+    let w = World::new();
+    w.put("store.json", "damaged");
+    assert!(!secret_steward::setup::reads_store(w.cmd()));
+}

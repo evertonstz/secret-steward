@@ -148,6 +148,15 @@ impl Host for Fake {
     fn program(&self) -> io::Result<Command> {
         env::current_exe().map(Command::new)
     }
+    fn installed(&self) -> Command {
+        if read("not-installed").is_some() {
+            return Command::new(dir().join("no-such-program"));
+        }
+        Command::new(env::current_exe().unwrap())
+    }
+    fn downloaded(&self) -> Vec<PathBuf> {
+        vec![dir().join("homebrew.json")]
+    }
     fn main_loop(&self, locked: extern "C" fn()) {
         // A test folder that is gone ends the agent too.
         while dir().exists() {

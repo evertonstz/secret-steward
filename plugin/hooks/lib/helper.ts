@@ -99,6 +99,10 @@ export function listingOf(answer: Record<string, unknown>): Listing {
 /** True when a `status` answer is from a signed helper that speaks protocol 1. */
 export const statusOk = (answer: Record<string, unknown>): boolean => answer['signed'] === true && answer['protocol'] === PROTOCOL
 
+/** The downloaded version that waits for `secret-steward setup`. Only a version number counts: it is shown to the person. */
+export const updateOf = (answer: Record<string, unknown>): string | undefined =>
+  typeof answer['update'] === 'string' && /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(answer['update']) ? answer['update'] : undefined
+
 // ---- running a command ----
 
 /** `'text'` for a POSIX shell: a quote inside becomes `'\''`. */

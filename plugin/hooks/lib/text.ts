@@ -174,6 +174,9 @@ export const HELPER_SECTION = ['# Secrets', 'No secret can be used now: the secr
 export const HELPER_SETUP =
   'secret-steward: the secret helper is missing, not set up or not signed, so no secret can be used; ask the person to run `secret-steward setup` in a terminal (after `brew install secret-steward`, or `brew upgrade secret-steward` if it is already installed).'
 
+/** For the person alone (they run setup, Claude cannot): a downloaded version is not in use yet. */
+export const updateTip = (version: string): string => `${version} is ready. Run in a terminal: secret-steward setup`
+
 export const helperRefusal = (names: readonly string[]): string => `secret-steward: this command names ${names.join(', ')}, but the secret helper is missing, not set up or not signed; ask the person to run \`secret-steward setup\` in a terminal (after \`brew install secret-steward\`, or \`brew upgrade secret-steward\` if it is already installed).`
 
 /** A command that names the helper program or its path: only the plugin runs it. */
