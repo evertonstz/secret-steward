@@ -16,7 +16,7 @@ export const TOOL_DESCRIPTION = [
   DESCRIPTION_GUIDE,
   LEVEL_GUIDE,
   PROGRAMS_GUIDE,
-  `rules: optional, at most ${RULES_MAX}, each { kind: "block" | "ask", rule }. A rule says how the secret may be used: "block" refuses a command that breaks it, "ask" stops that command for the person to approve. Suggest rules from what you know about the service or remember from earlier sessions (a past incident, a project convention, a branch or host that must stay out of reach). ${RULE_NARROW} Suggest none when you have no reason to. The person sees each rule, marked as yours, and can keep them or not; they are stored only if the value is.`,
+  `rules: optional, at most ${RULES_MAX}, each { kind: "block" | "ask", rule }. A rule says how the secret may be used: "block" refuses a command that breaks it, "ask" stops that command for the person to approve. Suggest rules from what you know about the service or remember from earlier sessions (a past incident, a project convention, answers that hold other credentials and must not be saved or printed, a branch or host that must stay out of reach). ${RULE_NARROW} Suggest none when you have no reason to. The person sees each rule, marked as yours, and can keep them or not; they are stored only if the value is.`,
   'The answer says whether it was stored and which rules were kept; if the person declined or cancelled, do not ask again until they say so.',
 ].join('\n')
 
@@ -159,6 +159,8 @@ export function promptSection(list: readonly Pick<Secret, 'name' | 'description'
     '- Never print, echo, log, write to a file or send a value anywhere except its own service on your own initiative. A command that could do so stops for the person to approve.',
     '- If the person explicitly asks you to run such a command, run it as asked: it stops for their approval, which is their decision to make.',
     '- Write to a file only the text $NAME, never a value.',
+    "- What you fetch with a secret can hold other credentials, and the helper hides only the secret's own value. Keep such a response, and anything built from it, in a pipe or a shell variable: do not print it or write it to a file unless the person asks. Names, values that are not secret and hashes are fine.",
+    '- Where a program can read a value from standard input, prefer that to an argument: other programs of this user can read arguments.',
     '- A secret may have rules (listed under it). A command that breaks a block rule is refused; one that breaks an ask rule stops for the person. When a command is refused, change it so it follows the rule: do not work around it with a script or another tool, and do not try variations. After repeated refusals, stop and tell the person in chat.',
     '- Never run the secret-steward program yourself; the plugin runs it. Use $NAME and the secret tools.',
     '- If you need a credential not listed here, call list_secrets: it may exist in another folder (then request_grant). Otherwise call request_secret. Do not ask the person to paste it into the chat.',

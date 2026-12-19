@@ -23,6 +23,7 @@
 - **A short passphrase.** The public certificate is in the signed program, so a guess can be checked offline. The derivation is slow on purpose (Argon2id); use a long passphrase.
 - **A deleted or replaced store.** Another program of the user can delete the Keychain item. That loses the secrets and reveals none.
 - **Transformed output.** A value that a command reverses, splits or encrypts is not recognised.
+- **Other credentials in an answer.** The helper masks the values it holds. A password inside a response that a command fetched is not one of them: Claude is told to keep such a response in a pipe or a variable, and a block rule on the secret can refuse to save it.
 - **Short values.** A value under 4 bytes is not masked, and the base64, hex and URL forms only from 8 bytes on: shorter ones match by chance.
 - **A value in an argument list.** `psql "$DB_URL"` puts it there, where other programs of the same user can read it with `ps`. The helper does only what the approved command says.
 - **A script that changes after it was checked.** The checks read the files a command runs; nothing holds them still until it runs. `/secret allow` is tied to the scripts that could be read.

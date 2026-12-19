@@ -1900,3 +1900,10 @@ test('listRows: the rows hold the text of listText, whole and in order, with the
   expect(tone('Usable here:')).toBe('head')
   expect(listRows('Nothing changed.')).toBeUndefined()
 })
+
+test('promptSection: every session is told about other credentials in a response, also with no secret in the folder', () => {
+  const text = promptSection([])
+  expect(text).toContain('can hold other credentials')
+  expect(text).toContain('do not print it or write it to a file unless the person asks')
+  expect(text).toContain('prefer that to an argument')
+})
