@@ -54,10 +54,7 @@ impl std::fmt::Debug for Identity {
 impl Identity {
     /// Says whether two passphrases were the same, without keeping either.
     pub fn fingerprint(&self) -> String {
-        Sha256::digest(&self.certificate_der)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        crate::setup::hex(&Sha256::digest(&self.certificate_der))
     }
 }
 

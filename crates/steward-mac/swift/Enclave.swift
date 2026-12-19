@@ -59,7 +59,7 @@ enum Touches {
     var id: Int64
     repeat { id = Int64.random(in: 1...Int64.max) } while waiting[id] != nil
     waiting[id] = context
-    // An approval that opens no lock (a change of rules) leaves its touch here.
+    // For an answer that never reached a lock.
     DispatchQueue.global().asyncAfter(deadline: .now() + 30) { Touches.take(id)?.invalidate() }
     return id
   }
@@ -71,7 +71,7 @@ enum Touches {
 }
 
 @_cdecl("ss_seal")
-public func ssSeal(_ key: UnsafePointer<UInt8>, _ count: Int, _ out: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, _ outCount: UnsafeMutablePointer<Int>) -> Int32 {
+public func ssSeal(_ key: UnsafePointer<UInt8>, _ count: Int, _ out: OutBytes, _ outCount: OutCount) -> Int32 {
   guard let sealed = Enclave.seal(Data(bytes: key, count: count)) else { return 0 }
   give(sealed, out, outCount)
   return 1
@@ -79,7 +79,7 @@ public func ssSeal(_ key: UnsafePointer<UInt8>, _ count: Int, _ out: UnsafeMutab
 
 /// Uses the touch up, whether or not the lock opens.
 @_cdecl("ss_open")
-public func ssOpen(_ sealed: UnsafePointer<UInt8>, _ count: Int, _ touch: Int64, _ out: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, _ outCount: UnsafeMutablePointer<Int>) -> Int32 {
+public func ssOpen(_ sealed: UnsafePointer<UInt8>, _ count: Int, _ touch: Int64, _ out: OutBytes, _ outCount: OutCount) -> Int32 {
   guard let context = Touches.take(touch) else { return 0 }
   defer { context.invalidate() }
   guard let key = Enclave.open(Data(bytes: sealed, count: count), context) else { return 0 }

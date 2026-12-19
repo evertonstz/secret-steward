@@ -5,7 +5,7 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -25,6 +25,7 @@ fn program() -> PathBuf {
     target.join("debug/examples/fake-steward")
 }
 
+/// No agent outlives its test: the fake main loop ends when the folder is gone.
 struct World {
     dir: tempfile::TempDir,
 }
@@ -77,26 +78,7 @@ impl World {
         c
     }
     fn call(&self, request: &Value) -> Value {
-        let mut child = self
-            .cmd()
-            .arg("call")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(request.to_string().as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(out.status.success());
-        assert!(
-            !String::from_utf8_lossy(&out.stdout).contains(VALUE),
-            "an answer holds the value"
-        );
-        serde_json::from_slice(&out.stdout).unwrap()
+        answer(start_call(&mut self.cmd(), request))
     }
     fn add(&self, name: &str, level: &str, more: &Value) {
         self.put("values", &format!("{VALUE}\n"));
@@ -150,11 +132,26 @@ impl World {
     }
 }
 
-impl Drop for World {
-    fn drop(&mut self) {
-        // No agent outlives its test: the fake main loop ends when the folder is gone, which the tempdir sees to.
-        let _ = fs::remove_file(self.path("answers"));
-    }
+fn start_call(cmd: &mut Command, request: &Value) -> Child {
+    let mut child = cmd
+        .arg("call")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = child.stdin.take().unwrap();
+    to.write_all(request.to_string().as_bytes()).unwrap();
+    child
+}
+
+fn answer(child: Child) -> Value {
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert!(
+        !text(&out.stdout).contains(VALUE),
+        "an answer holds the value"
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -641,19 +638,7 @@ fn a_downloaded_update_is_in_the_answers_until_it_is_installed() {
         .unwrap();
     assert!(made.success());
     for op in ["status", "list"] {
-        let mut child = w
-            .cmd()
-            .arg("call")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(json!({ "op": op }).to_string().as_bytes())
-            .unwrap();
+        let mut child = start_call(&mut w.cmd(), &json!({ "op": op }));
         let began = Instant::now();
         while child.try_wait().unwrap().is_none() {
             if began.elapsed() > Duration::from_secs(5) {
@@ -682,22 +667,8 @@ fn setup_can_tell_whether_the_new_program_reads_the_store() {
 fn a_value_is_typed_in_the_window_also_inside_rex() {
     let w = World::new();
     w.put("values", &format!("{VALUE}\n"));
-    let mut child = w
-        .cmd()
-        .arg("call")
-        .env("REX_BLOCK", "block:made-up")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
     let add = json!({ "op": "add", "name": DB, "base": "DB_URL", "description": "a fake one", "home": w.root(), "by": "person", "level": "open" });
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(add.to_string().as_bytes())
-        .unwrap();
-    let answer: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    let answer = answer(start_call(w.cmd().env("REX_BLOCK", "block:made-up"), &add));
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(w.read("values"), "", "the window was not asked");
 }

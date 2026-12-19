@@ -21,6 +21,8 @@ pub trait Host: Send + Sync + Debug + 'static {
     fn type_value(&self, title: &str, subtitle: &str, seconds: u32) -> Result<Secret, Fail>;
     /// Whether a store is kept already, found without reading it. When that cannot be told: `true`.
     fn store_exists(&self) -> bool;
+    /// The user's home folder. Never from `HOME`, which the caller can set.
+    fn home(&self) -> PathBuf;
     fn data_dir(&self) -> PathBuf;
     /// This program, to start it again.
     fn program(&self) -> std::io::Result<Command>;

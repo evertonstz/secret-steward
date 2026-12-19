@@ -1,7 +1,7 @@
 import Foundation
 
-typealias OutBytes = UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>
-typealias OutCount = UnsafeMutablePointer<Int>
+public typealias OutBytes = UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>
+public typealias OutCount = UnsafeMutablePointer<Int>
 
 /// Hands bytes to Rust, which gives them back to `ss_free`.
 func give(_ data: Data, _ out: OutBytes, _ count: OutCount) {

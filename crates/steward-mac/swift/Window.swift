@@ -2,10 +2,17 @@ import AppKit
 
 // MARK: Small parts
 
+/// Text from a command, a folder or a plugin reads from left to right, whatever letters are in it: Hebrew or Arabic ones
+/// would turn the order around, so that what runs looks like a comment.
+let leftToRight: [NSAttributedString.Key: Any] = [.writingDirection: [NSWritingDirection.leftToRight.rawValue | NSWritingDirectionFormatType.override.rawValue]]
+
 func text(_ t: String, _ size: CGFloat = 13, _ weight: NSFont.Weight = .regular, _ color: NSColor = .labelColor, width: CGFloat? = nil) -> NSTextField {
-  let l = NSTextField(wrappingLabelWithString: t)
-  l.font = .systemFont(ofSize: size, weight: weight)
+  let font = NSFont.systemFont(ofSize: size, weight: weight)
+  let l = NSTextField(wrappingLabelWithString: "")
+  l.font = font
   l.textColor = color
+  l.baseWritingDirection = .leftToRight
+  l.attributedStringValue = NSAttributedString(string: t, attributes: leftToRight.merging([.font: font, .foregroundColor: color]) { $1 })
   l.isSelectable = false
   if let width {
     l.preferredMaxLayoutWidth = width
@@ -211,7 +218,7 @@ public func ssAsk(_ json: UnsafePointer<UInt8>, _ count: Int, _ seconds: Double)
 
 /// 1: the value is in `out`. 0: cancelled. -1: nobody answered. -2: no window can be shown.
 @_cdecl("ss_type_value")
-public func ssTypeValue(_ json: UnsafePointer<UInt8>, _ count: Int, _ seconds: Double, _ out: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, _ outCount: UnsafeMutablePointer<Int>) -> Int32 {
+public func ssTypeValue(_ json: UnsafePointer<UInt8>, _ count: Int, _ seconds: Double, _ out: OutBytes, _ outCount: OutCount) -> Int32 {
   guard let sheet: ValueSheet = sheet(json, count), !Thread.isMainThread, !Screen.problem() else { return -2 }
   let answered = DispatchSemaphore(value: 0)
   var result: Int32 = -2

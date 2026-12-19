@@ -16,6 +16,7 @@ pub mod request;
 pub mod seal;
 pub mod secret;
 pub mod service;
+pub mod sheet;
 
 pub use fail::{Code, Fail};
 pub use secret::Secret;

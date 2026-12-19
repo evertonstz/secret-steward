@@ -38,6 +38,21 @@ enum Peer {
     return r
   }()
 
+  /// The file a running program came from.
+  static func path(_ c: SecCode) -> String? {
+    var still: SecStaticCode?, url: CFURL?
+    guard SecCodeCopyStaticCode(c, [], &still) == errSecSuccess, let still, SecCodeCopyPath(still, [], &url) == errSecSuccess else { return nil }
+    return (url as URL?)?.resolvingSymlinksInPath().path
+  }
+
+  /// Only an administrator can write where this program is installed, so a copy kept from before an update is somewhere
+  /// else. It is signed like this one, and what an update closed is still open in it.
+  static let ownPath: String? = {
+    var me: SecCode?
+    guard SecCodeCopySelf([], &me) == errSecSuccess, let me else { return nil }
+    return path(me)
+  }()
+
   static func isSigned() -> Bool {
     var info: CFDictionary?, me: SecCode?
     guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCheckValidity(me, [], own) == errSecSuccess,
@@ -73,13 +88,15 @@ enum Peer {
   }
 }
 
-/// 1 when the peer is this same signed program. Fills in its process id.
+/// 1 when the peer is this same signed program, from the same file. Fills in its process id.
 @_cdecl("ss_peer")
 public func ssPeer(_ fd: Int32, _ pid: UnsafeMutablePointer<Int32>) -> Int32 {
   guard var t = Peer.token(fd), let own = Peer.own else { return 0 }
   pid.pointee = Int32(bitPattern: t.val.5)
   let data = Data(bytes: &t, count: MemoryLayout<audit_token_t>.size)
-  guard let c = Peer.code([kSecGuestAttributeAudit: data]), SecCodeCheckValidity(c, [], own) == errSecSuccess else { return 0 }
+  guard let c = Peer.code([kSecGuestAttributeAudit: data]), SecCodeCheckValidity(c, [], own) == errSecSuccess,
+    let file = Peer.path(c), file == Peer.ownPath
+  else { return 0 }
   return 1
 }
 
@@ -98,3 +115,11 @@ public func ssAlive(_ pid: Int32, _ started: UInt64) -> Int32 {
 
 @_cdecl("ss_signed")
 public func ssSigned() -> Int32 { Peer.isSigned() ? 1 : 0 }
+
+/// The home folder the system's user database names. `HOME` is the caller's to set.
+@_cdecl("ss_home")
+public func ssHome(_ out: OutBytes, _ outCount: OutCount) -> Int32 {
+  guard let user = getpwuid(getuid()), let home = user.pointee.pw_dir else { return 0 }
+  give(Data(bytes: home, count: strlen(home)), out, outCount)
+  return 1
+}

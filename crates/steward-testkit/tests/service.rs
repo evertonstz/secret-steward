@@ -1,17 +1,19 @@
 //! What may run and what may change, with fakes on every side.
 #![allow(clippy::unwrap_used)]
 
+use std::sync::Arc;
+
 use steward_core::{
     Code,
     approval::ASK_SECONDS,
-    model::{GrantKind, Level, RuleKind, Session, Who, Workspace},
+    model::{GrantKind, Level, Rule, RuleKind, Session, Who, Workspace},
     request::Action,
-    service::{Edit, FROM_PLUGIN, LEFT_OUT, NO_CHECKS},
+    service::{Edit, FROM_PLUGIN, LEFT_OUT, NO_CHECKS, Ports, Service},
 };
 use steward_testkit::{
     contract::SESSION,
     fakes::{
-        ROOT,
+        FakeLock, FakeRandom, ROOT,
         Reaction::{Broken, No, Silence, Yes, YesWith},
         TICKET, VALUE, World, meta, run, value,
     },
@@ -701,4 +703,69 @@ fn a_duplicate_or_bad_secret_is_refused() {
             .code,
         Code::Invalid
     );
+}
+
+/// Text from before hidden characters were refused must not lock the secret in its old state.
+#[test]
+fn an_old_text_with_a_hidden_character_stays_and_a_new_one_is_refused() {
+    const ODD: &str = "never print \u{26a0}\u{fe0f} it";
+    let w = World::with(Level::Session);
+    {
+        let mut data = w.store.data.lock().unwrap();
+        let meta = &mut data.secrets[0].meta;
+        meta.description = ODD.into();
+        meta.rules = (1..=2)
+            .map(|id| Rule {
+                id,
+                kind: RuleKind::Ask,
+                text: ODD.into(),
+                by: Who::Person,
+                at: 0,
+            })
+            .collect();
+    }
+    // Loaded again, as after an update.
+    let w = World {
+        service: Service::new(Ports {
+            clock: w.clock.clone(),
+            random: Arc::new(FakeRandom::default()),
+            store: w.store.clone(),
+            approver: w.approver.clone(),
+            locks: vec![Arc::new(FakeLock::new("mac"))],
+        }),
+        ..w
+    };
+    w.approver.then([Yes]);
+    w.service.rule_remove(DB, Who::Person, 1, None).unwrap();
+    assert!(
+        w.service
+            .rule_add(DB, Who::Person, RuleKind::Ask, "new \u{200b} one", None)
+            .is_err()
+    );
+    let described = |text: &str| Edit {
+        description: Some(text.into()),
+        ..Edit::default()
+    };
+    assert!(
+        w.service
+            .edit(DB, Who::Person, described("a\u{a0}b"), None)
+            .is_err()
+    );
+    w.service
+        .edit(DB, Who::Person, described("plain"), None)
+        .unwrap();
+}
+
+#[test]
+fn a_folder_that_climbs_is_refused_before_anybody_is_asked() {
+    let w = World::with(Level::Open);
+    let grant = w
+        .service
+        .grant(DB, "/work/x/../y", GrantKind::Path, Who::Person, None);
+    assert!(grant.is_err());
+    assert_eq!(w.approver.asked(), 0);
+    let mut meta = meta("OTHER_a1b2c3", Level::Open);
+    meta.home = "/work/repo/../other".into();
+    assert!(w.service.check_new(&meta).is_err());
+    assert!(!steward_core::policy::covers("/work", "/work/../other"));
 }

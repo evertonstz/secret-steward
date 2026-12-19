@@ -69,10 +69,11 @@ impl Random for Fake {
 
 impl Store for Fake {
     fn load(&self) -> Result<Data, StoreError> {
-        read("store.json").map_or_else(
-            || Ok(Data::default()),
-            |t| serde_json::from_str(&t).map_err(|e| StoreError(e.to_string())),
-        )
+        match fs::read(dir().join("store.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| StoreError(e.to_string())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Data::default()),
+            Err(e) => Err(StoreError(e.to_string())),
+        }
     }
     fn save(&self, data: &Data) -> Result<(), StoreError> {
         fs::write(dir().join("store.json"), serde_json::to_vec(data).unwrap())
@@ -117,7 +118,10 @@ impl Host for Fake {
             random: Arc::new(Fake),
             store: Arc::new(Fake),
             approver: Arc::new(Fake),
-            locks: vec![Arc::new(FakeLock("mac")), Arc::new(FakeLock("passkey"))],
+            locks: vec![
+                Arc::new(FakeLock::new("mac")),
+                Arc::new(FakeLock::new("passkey")),
+            ],
         }
     }
     fn peer(&self, _: &UnixStream) -> Option<Peer> {
@@ -141,6 +145,9 @@ impl Host for Fake {
     }
     fn store_exists(&self) -> bool {
         dir().join("store.json").exists()
+    }
+    fn home(&self) -> PathBuf {
+        dir()
     }
     fn data_dir(&self) -> PathBuf {
         dir().join("data")

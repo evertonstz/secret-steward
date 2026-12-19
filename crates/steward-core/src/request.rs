@@ -40,7 +40,6 @@ pub struct Ask {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     ask: Ask,
-    nonce: String,
     expires: u64,
     text: String,
 }
@@ -65,12 +64,7 @@ impl Request {
         }
         text.push_str("command:\n");
         text.push_str(&ask.body);
-        Self {
-            ask,
-            nonce,
-            expires,
-            text,
-        }
+        Self { ask, expires, text }
     }
 
     /// Reads a request back from its text. What runs is taken from here, never from what was asked before.
@@ -105,7 +99,7 @@ impl Request {
         let folder = field("folder")?;
         let asked_by = field("asked-by")?;
         let count: usize = field("lines")?.parse().map_err(|_| bad())?;
-        let nonce = field("nonce")?;
+        field("nonce")?;
         let expires = field("expires")?.parse().map_err(|_| bad())?;
         let warnings = lines
             .map(|l| l.strip_prefix("warning: ").map(unescape).ok_or_else(bad))
@@ -125,7 +119,6 @@ impl Request {
         };
         Ok(Self {
             ask,
-            nonce,
             expires,
             text: text.to_owned(),
         })
@@ -139,9 +132,6 @@ impl Request {
     }
     pub fn expires(&self) -> u64 {
         self.expires
-    }
-    pub fn nonce(&self) -> &str {
-        &self.nonce
     }
     /// SHA-256 of the exact text: an answer is for this and nothing else.
     pub fn hash(&self) -> [u8; 32] {
@@ -157,10 +147,43 @@ fn level_word(level: Level) -> &'static str {
     }
 }
 
-/// Characters that could hide or reorder text: controls, line separators, direction marks and zero-width ones.
-fn is_hidden(c: char) -> bool {
+/// Characters that hide, reorder text or imitate a space: controls, line separators, direction marks, zero-width ones and
+/// those drawn as nothing or as a blank (a shell does not split words at such a blank). The plugin has the same list in
+/// `plugin/hooks/lib/visible.ts`.
+pub(crate) fn is_hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{061c}' | '\u{00ad}' | '\u{180e}' | '\u{e0000}'..='\u{e007f}' | '\u{fff9}'..='\u{fffb}')
+        || (c.is_whitespace() && c != ' ')
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{600}'..='\u{605}'
+                | '\u{61c}'
+                | '\u{6dd}'
+                | '\u{70f}'
+                | '\u{890}'..='\u{891}'
+                | '\u{8e2}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{110bd}'
+                | '\u{110cd}'
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{16fe4}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d159}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
 }
 
 fn escape_into(out: &mut String, c: char) {
@@ -279,6 +302,23 @@ pub(crate) mod tests {
             visible("a\u{202e}b\u{200b}\u{1b}[2J\n\tc"),
             "a\\u{202e}b\\u{200b}\\u{1b}[2J\n\tc"
         );
+        // Drawn as a blank or as nothing, but no shell splits words there.
+        for blank in [
+            '\u{a0}',
+            '\u{3000}',
+            '\u{3164}',
+            '\u{115f}',
+            '\u{2800}',
+            '\u{fff0}',
+            '\u{1d173}',
+            '\u{1bca0}',
+            '\u{e0041}',
+        ] {
+            assert_eq!(
+                visible(&format!("git{blank}status")),
+                format!("git\\u{{{:x}}}status", u32::from(blank))
+            );
+        }
     }
 
     #[test]

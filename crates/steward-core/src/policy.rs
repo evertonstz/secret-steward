@@ -3,12 +3,14 @@
 use crate::{
     Fail,
     model::{Grant, GrantKind, Meta, RuleKind, Workspace},
+    request::is_hidden,
 };
 
 pub const DESCRIPTION_MAX: usize = 160;
 pub const RULE_MAX: usize = 240;
 pub const RULES_MAX: usize = 8;
 pub const PROGRAMS_MAX: usize = 8;
+pub const PROGRAM_MAX: usize = 1024;
 pub const VALUE_MAX: usize = 64 * 1024;
 
 fn trim(path: &str) -> &str {
@@ -19,8 +21,27 @@ fn trim(path: &str) -> &str {
     }
 }
 
-/// True when `path` is `key` or inside it; `/a/foo` does not cover `/a/foobar`.
+/// Whether a path leaves a folder it names: `/a/foo/../bar`.
+fn climbs(path: &str) -> bool {
+    path.split('/').any(|part| part == "..")
+}
+
+/// A folder a secret belongs to or is granted to.
+pub fn check_folder(path: &str) -> Result<(), Fail> {
+    if !path.starts_with('/') || path.chars().any(char::is_control) || climbs(path) {
+        return Err(Fail::invalid(
+            "The folder must be an absolute path without \"..\".",
+        ));
+    }
+    Ok(())
+}
+
+/// True when `path` is `key` or inside it; `/a/foo` does not cover `/a/foobar`. A path that climbs (`/a/foo/../bar`) is
+/// in no folder: only its text starts like one.
 pub fn covers(key: &str, path: &str) -> bool {
+    if climbs(key) || climbs(path) {
+        return false;
+    }
     let (key, path) = (trim(key), trim(path));
     path == key
         || path
@@ -131,11 +152,25 @@ fn check_name(name: &str, base: &str) -> Result<(), Fail> {
     }
 }
 
-pub fn check(meta: &Meta) -> Result<(), Fail> {
+/// A new text may not hide anything. One that was stored before this was checked stays as it is, or the secret could not
+/// be changed any more: it is shown with its hidden characters visible.
+fn hides_nothing(what: &str, text: &str, stored: bool) -> Result<(), Fail> {
+    if !stored && text.chars().any(is_hidden) {
+        return Err(Fail::invalid(format!(
+            "The {what} holds hidden characters, or blanks other than a space."
+        )));
+    }
+    Ok(())
+}
+
+/// `old`: the secret as it is stored, when this is a change.
+pub fn check(meta: &Meta, old: Option<&Meta>) -> Result<(), Fail> {
     check_name(&meta.name, &meta.base)?;
     one_line("description", &meta.description, DESCRIPTION_MAX)?;
-    if !meta.home.starts_with('/') {
-        return Err(Fail::invalid("The folder must be an absolute path."));
+    let is_old = old.is_some_and(|o| o.description == meta.description);
+    hides_nothing("description", &meta.description, is_old)?;
+    if old.is_none() {
+        check_folder(&meta.home)?;
     }
     if meta.rules.len() > RULES_MAX {
         return Err(Fail::invalid(format!(
@@ -144,6 +179,8 @@ pub fn check(meta: &Meta) -> Result<(), Fail> {
     }
     for r in &meta.rules {
         one_line("rule", &r.text, RULE_MAX)?;
+        let is_old = old.is_some_and(|o| o.rules.iter().any(|x| x.text == r.text));
+        hides_nothing("rule", &r.text, is_old)?;
     }
     if meta.programs.len() > PROGRAMS_MAX {
         return Err(Fail::invalid(format!(
@@ -151,7 +188,9 @@ pub fn check(meta: &Meta) -> Result<(), Fail> {
         )));
     }
     for p in &meta.programs {
-        one_line("program", p, 1024)?;
+        one_line("program", p, PROGRAM_MAX)?;
+        let is_old = old.is_some_and(|o| o.programs.contains(p));
+        hides_nothing("program", p, is_old)?;
         if p.trim() != p || (p.contains('/') && !p.starts_with('/')) {
             return Err(Fail::invalid(
                 "A program is a bare name such as psql, or an absolute path.",
@@ -284,7 +323,7 @@ mod tests {
 
     #[test]
     fn bad_fields_are_refused() {
-        assert!(check(&meta()).is_ok());
+        assert!(check(&meta(), None).is_ok());
         let bad: [Edit; 8] = [
             |m| m.name = "DB_A1B2C3".into(),
             |m| m.name = "OTHER_a1b2c3".into(),
@@ -308,7 +347,7 @@ mod tests {
         for (i, edit) in bad.into_iter().enumerate() {
             let mut m = meta();
             edit(&mut m);
-            assert!(check(&m).is_err(), "case {i}");
+            assert!(check(&m, None).is_err(), "case {i}");
         }
         assert!(check_value(b"").is_err());
         assert!(check_value(b"a\0b").is_err());

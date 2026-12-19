@@ -73,9 +73,21 @@ impl Store for MemoryStore {
     }
 }
 
-/// Opens only with the proof a fake approver makes for exactly this request and lock.
+/// Opens only with the proof a fake approver makes for exactly this request and lock, and once with each.
 #[derive(Debug)]
-pub struct FakeLock(pub &'static str);
+pub struct FakeLock {
+    id: &'static str,
+    used: Mutex<Vec<Vec<u8>>>,
+}
+
+impl FakeLock {
+    pub fn new(id: &'static str) -> Self {
+        Self {
+            id,
+            used: Mutex::default(),
+        }
+    }
+}
 
 /// What an approver with this lock hands over after a real yes.
 pub fn proof(lock: &str, request: &[u8; 32]) -> Vec<u8> {
@@ -84,21 +96,26 @@ pub fn proof(lock: &str, request: &[u8; 32]) -> Vec<u8> {
 
 impl Lock for FakeLock {
     fn id(&self) -> &str {
-        self.0
+        self.id
     }
     fn seal(&self, key: &Secret) -> Result<Vec<u8>, LockError> {
         Ok([
-            self.0.as_bytes(),
+            self.id.as_bytes(),
             &key.expose().iter().map(|b| b ^ 0x5a).collect::<Vec<_>>(),
         ]
         .concat())
     }
     fn open(&self, sealed: &[u8], approval: Approval) -> Result<Secret, LockError> {
-        if approval.proof() != proof(self.0, approval.request()) {
+        if approval.proof() != proof(self.id, approval.request()) {
             return Err(LockError("the proof is not for this request".into()));
         }
+        let mut used = self.used.lock().unwrap();
+        if used.iter().any(|p| p == approval.proof()) {
+            return Err(LockError("the proof was used before".into()));
+        }
+        used.push(approval.proof().to_vec());
         let body = sealed
-            .strip_prefix(self.0.as_bytes())
+            .strip_prefix(self.id.as_bytes())
             .ok_or_else(|| LockError("sealed by another lock".into()))?;
         if body.len() != 32 {
             return Err(LockError("a damaged copy".into()));
@@ -183,7 +200,10 @@ pub fn ports(clock: &Arc<FakeClock>, approver: Arc<dyn Approver>) -> (Ports, Arc
         random: Arc::new(FakeRandom::default()),
         store: store.clone(),
         approver,
-        locks: vec![Arc::new(FakeLock("mac")), Arc::new(FakeLock("passkey"))],
+        locks: vec![
+            Arc::new(FakeLock::new("mac")),
+            Arc::new(FakeLock::new("passkey")),
+        ],
     };
     (ports, store)
 }

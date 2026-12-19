@@ -1,7 +1,6 @@
 //! The side that asks the agent. It starts the agent when none is running.
 
 use std::{
-    io::BufReader,
     os::unix::net::UnixStream,
     process::Stdio,
     thread,
@@ -14,22 +13,21 @@ use steward_core::{Code, Fail};
 use crate::{
     agent::{VERSION, socket_path},
     host::Host,
-    wire::{self, Body, Message},
+    wire::{Body, Line, Message},
 };
 
 const START: Duration = Duration::from_secs(5);
-
-#[derive(Debug)]
-pub struct Line {
-    pub from: BufReader<UnixStream>,
-    pub out: UnixStream,
-}
 
 fn unavailable(why: &str) -> Fail {
     Fail::new(
         Code::Unavailable,
         format!("The helper's background program is not available: {why}."),
     )
+}
+
+#[allow(clippy::needless_pass_by_value)] // For `map_err`.
+pub fn stopped(_: std::io::Error) -> Fail {
+    Fail::internal("The helper's background program stopped without an answer.")
 }
 
 /// Never sends anything to a program that is not this one.
@@ -56,15 +54,7 @@ fn start(host: &dyn Host) -> Result<(), Fail> {
 }
 
 fn line(host: &dyn Host) -> Result<Line, Fail> {
-    let open = |stream: UnixStream| {
-        let out = stream
-            .try_clone()
-            .map_err(|e| unavailable(&e.to_string()))?;
-        Ok(Line {
-            from: BufReader::new(stream),
-            out,
-        })
-    };
+    let open = |stream| Line::new(stream).map_err(|e| unavailable(&e.to_string()));
     if let Some(stream) = connect(host) {
         return open(stream?);
     }
@@ -93,18 +83,14 @@ pub fn ask(host: &dyn Host, body: Body) -> Result<(Value, Line), Fail> {
     };
     for _ in 0..3 {
         let mut line = line(host)?;
-        if wire::send(&mut line.out, &message).is_err() {
+        if line.send(&message).is_err() {
             thread::sleep(Duration::from_millis(50));
             continue;
         }
-        match wire::receive::<Value>(&mut line.from) {
+        match line.receive::<Value>() {
             Ok(v) if v["restart"] == true => thread::sleep(Duration::from_millis(100)),
             Ok(v) => return Ok((v, line)),
-            Err(_) => {
-                return Err(Fail::internal(
-                    "The helper's background program stopped without an answer.",
-                ));
-            }
+            Err(e) => return Err(stopped(e)),
         }
     }
     Err(unavailable("it keeps restarting"))

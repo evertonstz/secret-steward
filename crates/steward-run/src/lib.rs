@@ -74,7 +74,8 @@ pub fn resolve(program: &str, path: &str, cwd: &Path) -> Option<String> {
     found.and_then(|p| p.to_str().map(str::to_owned))
 }
 
-fn quote(text: &str) -> String {
+/// One word for a shell, whatever is in it.
+pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
@@ -153,18 +154,10 @@ pub fn plain(call: &PlainCall, values: &Values, out: Output) -> Result<i32, RunE
         cmd.arg(fill(word)?);
     }
     cmd.stdin(Stdio::null());
-    for d in DROPPED {
-        cmd.env_remove(d);
-    }
     for (name, word) in &call.env {
         cmd.env(name, fill(word)?);
     }
-    let child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(RunError::Start)?;
-    finish(child, values, out)
+    finish(start(&mut cmd)?, values, out)
 }
 
 fn start(cmd: &mut Command) -> Result<Child, RunError> {

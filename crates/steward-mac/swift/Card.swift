@@ -41,8 +41,6 @@ final class CommandBox: NSBox {
   private var height: NSLayoutConstraint!
   /// Height of the whole text.
   let whole: CGFloat
-  /// Set once the window is up: laying out moves the text too, and only the person's own scrolling counts as reading.
-  private var isWatching = false
   private(set) var isUnread = false
   private var onRead: () -> Void = {}
 
@@ -58,9 +56,8 @@ final class CommandBox: NSBox {
   init(_ body: String, width: CGFloat) {
     let inner = width - 2 * CommandBox.frame
     text.frame = NSRect(x: 0, y: 0, width: inner, height: 10)
-    text.string = body
-    text.font = CommandBox.font
-    text.textColor = .labelColor
+    text.baseWritingDirection = .leftToRight
+    text.textStorage!.setAttributedString(NSAttributedString(string: body, attributes: leftToRight.merging([.font: CommandBox.font, .foregroundColor: NSColor.labelColor]) { $1 }))
     text.isEditable = false
     text.isRichText = false
     text.drawsBackground = false
@@ -106,7 +103,8 @@ final class CommandBox: NSBox {
     fade.isHidden = false
   }
 
-  /// `then` is called once, when the person reached the end.
+  /// `then` is called once, when the person reached the end. Call it once the window is up: laying out moves the text
+  /// too, and only the person's own scrolling counts as reading.
   func watch(_ then: @escaping () -> Void) {
     guard isUnread else { return }
     onRead = then
@@ -115,10 +113,9 @@ final class CommandBox: NSBox {
     window?.makeFirstResponder(text)
     scroll.contentView.postsBoundsChangedNotifications = true
     NotificationCenter.default.addObserver(self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
-    isWatching = true
   }
   @objc private func moved() {
-    guard isWatching, isUnread, scroll.contentView.bounds.maxY >= whole - 12 else { return }
+    guard isUnread, scroll.contentView.bounds.maxY >= whole - 12 else { return }
     isUnread = false
     fade.isHidden = true
     onRead()
@@ -142,6 +139,9 @@ final class AskPanel: Panel {
   private var box: CommandBox!, password: NSButton!
   private var context: LAContext?
   private var isPassword = false
+  /// Since when the whole card can be seen and has the keyboard.
+  private var seen: Date?
+  private var page: NSView!, place: Place!
   private var steady: [NSKeyValueObservation] = []
   private let more = symbol("arrow.down.circle", 40, .light, "There is more below")
 
@@ -160,6 +160,7 @@ final class AskPanel: Panel {
     let title = text("", 15, .regular, width: inner - 46)
     let name = NSMutableAttributedString(string: sheet.lead + " ", attributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor])
     name.append(NSAttributedString(string: sheet.secret, attributes: [.font: NSFont.systemFont(ofSize: 15, weight: .bold), .foregroundColor: NSColor.labelColor]))
+    name.addAttributes(leftToRight, range: NSRange(location: 0, length: name.length))
     title.attributedStringValue = name
     let key = symbol("key.fill", 20, .medium, nil)
     key.contentTintColor = .controlAccentColor
@@ -177,25 +178,28 @@ final class AskPanel: Panel {
     rows += [line(inner), foot(inner)]
 
     let page = self.page(rows, width)
+    self.page = page
+    self.place = place
     // The box takes what the rest leaves of three quarters of the screen.
     let room = place.screen.height * 0.75 - place.strip - (page.fittingSize.height - box.fittingSize.height)
     box.limit(to: max(room.rounded(.down), 120))
     page.layoutSubtreeIfNeeded()
     guard page.fittingSize.height + place.strip <= place.screen.height else { return false }
-    if box.isUnread {
-      password.isEnabled = false
-      status.stringValue = "Scroll to the end first"
-      center(more)
-    }
+    password.isEnabled = false
+    if box.isUnread { center(more) }
+    status.stringValue = waiting
     show(page, right: sheet.level, bar: bar(), width: width, place: place, seconds) { self.end(-1) }
+    // Over other programs that live in the notch.
+    window.level = .screenSaver
+    NotificationCenter.default.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
     // After the first layout, which is not the person scrolling.
-    DispatchQueue.main.async {
-      self.box.watch {
-        self.password.isEnabled = true
+    DispatchQueue.main.async { [self] in
+      box.watch { [weak self] in
+        guard let self else { return }
         self.more.removeFromSuperview()
-        self.status.stringValue = self.sheet.hint
-        if self.window.isKeyWindow { self.arm() }
+        self.status.stringValue = self.waiting
       }
+      watch()
     }
     return true
   }
@@ -279,6 +283,39 @@ final class AskPanel: Panel {
     finish(result)
   }
   private func accepted(_ ctx: LAContext) { end(Touches.keep(ctx)) }
+  /// The card was made for the screen it was shown on: on another size a part of it could be out of sight.
+  /// macOS also tells of changes that move nothing, such as brighter colours.
+  @objc private func screenChanged() {
+    if window.screen.map(Place.of) != place { end(-2) }
+  }
+
+  /// How long the card must have been in plain sight before a finger counts: one that still rests on the sensor from
+  /// another question must not answer this one. Longer than the card takes to unfold.
+  private static let settle = 1.0
+  private var waiting: String { box.isUnread ? "Scroll to the end first" : "One moment…" }
+
+  private var isSettled: Bool { seen.map { Date().timeIntervalSince($0) >= AskPanel.settle } ?? false }
+  /// The strip holds the level.
+  private var isCovered: Bool { Cover.isOver(page, above: place.strip) }
+
+  /// Looks again until the card closes, at random intervals: another window could flash between looks of an even beat.
+  private func watch() {
+    guard !done else { return }
+    if !isPassword { check() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + Double.random(in: 0.05...0.2)) { [weak self] in self?.watch() }
+  }
+
+  /// The only place that turns Touch ID and the password on.
+  private func check() {
+    guard window.isKeyWindow, NSApp.isActive else { return disarm("Click here to turn Touch ID back on") }
+    guard !isCovered else { return disarm("Another window covers this one") }
+    if seen == nil {
+      seen = Date()
+      status.stringValue = waiting
+    }
+    password.isEnabled = isSettled && !box.isUnread
+    if isSettled { arm() }
+  }
   @objc private func refuse() { end(0) }
 
   private func arm() {
@@ -293,7 +330,10 @@ final class AskPanel: Panel {
     ctx.evaluateAccessControl(access, operation: .useKeyKeyExchange, localizedReason: sheet.reason) { ok, _ in
       DispatchQueue.main.async {
         guard self.context === ctx, !self.done else { return }
-        if ok { return self.accepted(ctx) }
+        if ok {
+          guard !self.isCovered else { return self.disarm("Another window covers this one") }
+          return self.accepted(ctx)
+        }
         self.steady = []
         self.status.stringValue = "Touch ID is not available here. Use your password."
       }
@@ -314,21 +354,24 @@ final class AskPanel: Panel {
   }
 
   /// A finger resting on the sensor while another window is in front must not approve anything.
-  private func disarm() {
+  private func disarm(_ why: String) {
     guard !done else { return }
     let c = context
     context = nil
+    seen = nil
     steady = []
+    password.isEnabled = false
     c?.invalidate()
-    if !isPassword, !box.isUnread { status.stringValue = "Click here to turn Touch ID back on" }
+    if !isPassword, !box.isUnread { status.stringValue = why }
   }
 
   @objc private func usePassword() {
-    guard !done, !isPassword, !box.isUnread, let access = Enclave.passwordOnly() else { return }
+    guard !done, !isPassword, !box.isUnread, isSettled, !isCovered, let access = Enclave.passwordOnly() else { return }
     isPassword = true
-    disarm()
+    disarm("")
+    // Under macOS's own box.
+    window.level = .statusBar
     status.stringValue = "Type your Mac password"
-    password.isEnabled = false
     island?.setSlim(true)
     let ctx = LAContext()
     context = ctx
@@ -338,16 +381,13 @@ final class AskPanel: Panel {
         if ok { return self.accepted(ctx) }
         self.isPassword = false
         self.context = nil
-        self.password.isEnabled = true
         self.island?.setSlim(false)
+        self.window.level = .screenSaver
         Focus.take()
         self.window.makeKeyAndOrderFront(nil)
-        // Else `windowDidBecomeKey` does it, if the person comes back.
-        if self.window.isKeyWindow, NSApp.isActive { self.arm() }
       }
     }
   }
 
-  func windowDidBecomeKey(_ n: Notification) { arm() }
-  func windowDidResignKey(_ n: Notification) { if !isPassword { disarm() } }
+  func windowDidResignKey(_ n: Notification) { if !isPassword { disarm("Click here to turn Touch ID back on") } }
 }

@@ -38,6 +38,15 @@ impl Random for SystemRandom {
     }
 }
 
+/// Nothing can be kept in a folder that is not there: without a home there are no secrets.
+fn home() -> PathBuf {
+    steward_mac::home().unwrap_or_else(|| PathBuf::from("/var/empty"))
+}
+
+fn store() -> KeychainStore {
+    KeychainStore::of_login(&home())
+}
+
 #[derive(Debug)]
 pub struct MacHost;
 
@@ -46,7 +55,7 @@ impl Host for MacHost {
         Ports {
             clock: Arc::new(SystemClock),
             random: Arc::new(SystemRandom),
-            store: Arc::new(KeychainStore),
+            store: Arc::new(store()),
             approver: Arc::new(MacWindow),
             locks: vec![Arc::new(EnclaveLock)],
         }
@@ -77,12 +86,15 @@ impl Host for MacHost {
     }
 
     fn store_exists(&self) -> bool {
-        steward_store::exists().unwrap_or(true)
+        store().exists().unwrap_or(true)
     }
 
     fn data_dir(&self) -> PathBuf {
-        let home = env::home_dir().unwrap_or_else(|| PathBuf::from("/var/empty"));
-        home.join("Library/Application Support/secret-steward")
+        home().join("Library/Application Support/secret-steward")
+    }
+
+    fn home(&self) -> PathBuf {
+        home()
     }
 
     fn program(&self) -> io::Result<Command> {

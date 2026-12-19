@@ -8,7 +8,7 @@ use steward_testkit::{
 #[test]
 fn the_fake_lock_passes() {
     for id in ["mac", "passkey"] {
-        lock_contract(&FakeLock(id), Some(&|r| proof(id, &r.hash())));
+        lock_contract(&FakeLock::new(id), Some(&|r| proof(id, &r.hash())));
     }
 }
 

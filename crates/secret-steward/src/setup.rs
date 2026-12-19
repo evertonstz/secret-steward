@@ -15,9 +15,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
+use steward_run::quote;
+
 use crate::{
     agent,
     host::Host,
+    macho,
     signing::{self, Identity, PASSPHRASE_MIN},
     typing,
 };
@@ -50,6 +53,11 @@ pub fn run(host: &dyn Host, options: &Options) -> Result<()> {
         io::stdin().is_terminal(),
         "run this in a terminal: it asks for your passphrase"
     );
+    // As root every file written here would go through folders that other programs can prepare with links.
+    ensure!(
+        !is_root()?,
+        "run this without sudo: it asks for the Mac password itself"
+    );
     let program = env::current_exe()?.canonicalize()?;
     let share = share_dir(&program, options.share.as_deref())?;
     println!(
@@ -61,30 +69,15 @@ pub fn run(host: &dyn Host, options: &Options) -> Result<()> {
         .prefix("secret-steward-")
         .tempdir()?;
     scrub_on_signal(stage.path())?;
-    let signed = stage.path().join("secret-steward");
-    fs::copy(&program, &signed)?;
-    sign(&signed, &identity, stage.path())?;
+    let files = files(&program, &share, &identity, stage.path())?;
     println!("Signed.");
-
-    let mut files = vec![(signed, "bin/secret-steward".to_owned(), true)];
-    collect(&share.join("plugin"), "marketplace/plugin", &mut files)?;
-    files.push((
-        share.join(".claude-plugin/marketplace.json"),
-        "marketplace/.claude-plugin/marketplace.json".to_owned(),
-        false,
-    ));
-    let settings = stage.path().join("settings.json");
-    fs::write(
-        &settings,
-        managed_settings(has_other_policy(Path::new(CLAUDE))),
-    )?;
-    let script = install_script(&files, &settings)?;
+    let script = install_script(
+        &files,
+        &signature_check(&sha1_of(&identity.certificate_pem)?),
+    );
 
     println!("\nInstalling needs your Mac password (sudo).");
-    let done = Command::new("/usr/bin/sudo")
-        .args(["-p", "Mac password: ", "/bin/sh", "-c", &script])
-        .status()?;
-    ensure!(done.success(), "nothing was installed");
+    ensure!(as_root(&script)?, "nothing was installed");
     end_agent(host);
     check_installed(host)?;
     permit_store(host);
@@ -92,6 +85,18 @@ pub fn run(host: &dyn Host, options: &Options) -> Result<()> {
         "\nDone. Restart Claude Code, or run /reload-plugins in it. Then add a secret with /secret add."
     );
     Ok(())
+}
+
+fn is_root() -> Result<bool> {
+    let id = Command::new("/usr/bin/id").arg("-u").output()?;
+    Ok(String::from_utf8_lossy(&id.stdout).trim() == "0")
+}
+
+fn as_root(script: &str) -> Result<bool> {
+    let done = Command::new("/usr/bin/sudo")
+        .args(["-p", "Mac password: ", "/bin/sh", "-c", script])
+        .status()?;
+    Ok(done.success())
 }
 
 /// The agent may be an earlier version, and holds open values.
@@ -108,10 +113,7 @@ pub fn uninstall(host: &dyn Host) -> Result<()> {
         "Removing the program and its plugin needs your Mac password (sudo). The stored secrets stay in your Keychain."
     );
     let script = format!("rm -f '{CLAUDE}/{DROP_IN}' && rm -r '{INSTALLED}'");
-    let done = Command::new("/usr/bin/sudo")
-        .args(["-p", "Mac password: ", "/bin/sh", "-c", &script])
-        .status()?;
-    ensure!(done.success(), "nothing was removed");
+    ensure!(as_root(&script)?, "nothing was removed");
     // Last: until the program is gone, a command can start a new agent.
     end_agent(host);
     Ok(())
@@ -215,7 +217,7 @@ fn confirm_new_store(
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -291,15 +293,15 @@ fn scrub(dir: &Path) {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// Ends the program on Ctrl-C or a termination, after `scrub` of `dir`. Setup holds the key of the user's signing
+/// Ends the program on Ctrl-C, a termination or a closed terminal, after `scrub` of `dir`. Setup holds the key of the user's signing
 /// identity for a while, and a program that is killed runs no destructors.
 fn scrub_on_signal(dir: &Path) -> Result<()> {
     use signal_hook::{
-        consts::{SIGINT, SIGTERM},
+        consts::{SIGHUP, SIGINT, SIGTERM},
         iterator::Signals,
     };
     let dir = dir.to_owned();
-    let mut signals = Signals::new([SIGINT, SIGTERM])?;
+    let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM])?;
     std::thread::spawn(move || {
         if let Some(signal) = signals.forever().next() {
             scrub(&dir);
@@ -409,15 +411,77 @@ fn sha1_of(certificate_pem: &str) -> Result<String> {
     Ok(sha1)
 }
 
+/// A file to install. Its hash is that of bytes this program held in memory, never of a file read again later: the folder
+/// it comes from belongs to the user, and so to every program of the user.
+#[derive(Debug)]
+struct Item {
+    from: PathBuf,
+    to: String,
+    is_program: bool,
+    sha256: String,
+}
+
+impl Item {
+    fn new(from: PathBuf, to: String, bytes: &[u8]) -> Self {
+        Self {
+            from,
+            to,
+            is_program: false,
+            sha256: hex(&Sha256::digest(bytes)),
+        }
+    }
+
+    fn read(from: PathBuf, to: String) -> Result<Self> {
+        let bytes = fs::read(&from).with_context(|| from.display().to_string())?;
+        Ok(Self::new(from, to, &bytes))
+    }
+}
+
+/// Signs the program and lists everything that is installed.
+fn files(program: &Path, share: &Path, identity: &Identity, stage: &Path) -> Result<Vec<Item>> {
+    let original = fs::read(program)?;
+    let to_sign = stage.join("secret-steward");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&to_sign)?;
+    file.write_all(&original)?;
+    drop(file);
+    sign(&to_sign, identity, stage)?;
+    let signed = fs::read(&to_sign)?;
+    ensure!(
+        macho::is_same_program(&original, &signed),
+        "the program changed while it was signed: another program wrote to its folder"
+    );
+    let mut items = vec![Item {
+        is_program: true,
+        ..Item::new(to_sign, PROGRAM.into(), &signed)
+    }];
+    collect(&share.join("plugin"), "marketplace/plugin", &mut items)?;
+    items.push(Item::read(
+        share.join(".claude-plugin/marketplace.json"),
+        "marketplace/.claude-plugin/marketplace.json".into(),
+    )?);
+    let settings = managed_settings(has_other_policy(Path::new(CLAUDE)));
+    let file = stage.join("settings.json");
+    fs::write(&file, &settings)?;
+    items.push(Item::new(file, SETTINGS.into(), settings.as_bytes()));
+    Ok(items)
+}
+
 /// Every file below `from`, with where it goes. Links and hidden build files are left out.
-fn collect(from: &Path, to: &str, files: &mut Vec<(PathBuf, String, bool)>) -> Result<()> {
+fn collect(from: &Path, to: &str, items: &mut Vec<Item>) -> Result<()> {
     let mut entries = fs::read_dir(from)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(fs::DirEntry::file_name);
     for e in entries {
+        // A line break in a name would end the list of hashes in the script that runs as root.
         let name = e
             .file_name()
             .into_string()
-            .map_err(|_| anyhow::anyhow!("a plugin file has an unusual name"))?;
+            .ok()
+            .filter(|n| !n.contains(char::is_control))
+            .context("a plugin file has an unusual name")?;
         let kind = e.file_type()?;
         if matches!(
             name.as_str(),
@@ -426,65 +490,67 @@ fn collect(from: &Path, to: &str, files: &mut Vec<(PathBuf, String, bool)>) -> R
             continue;
         }
         if kind.is_dir() {
-            collect(&e.path(), &format!("{to}/{name}"), files)?;
+            collect(&e.path(), &format!("{to}/{name}"), items)?;
         } else if kind.is_file() {
-            files.push((e.path(), format!("{to}/{name}"), false));
+            items.push(Item::read(e.path(), format!("{to}/{name}"))?);
         }
     }
     Ok(())
 }
 
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
+const SETTINGS: &str = "managed-settings.json";
 
-fn sha256(file: &Path) -> Result<String> {
-    Ok(hex(&Sha256::digest(
-        fs::read(file).with_context(|| file.display().to_string())?,
-    )))
-}
-
-/// What runs as root. It copies into a new folder only root can write, checks every file there against the hashes
-/// computed here, and only then swaps the folder in: a file changed in between stops the install.
-fn install_script(files: &[(PathBuf, String, bool)], settings: &Path) -> Result<String> {
-    let new = format!("{INSTALLED}.new");
+/// What runs as root. It copies into a new folder that only root can read or write, checks every copy against the hashes
+/// computed here and the program's signature, then opens the folder to readers and swaps it in. The swap is the last step:
+/// when anything fails, the earlier version stays and the copies go. One of them could be a file that only root may read,
+/// behind a link put there after the hashes were computed.
+fn install_script(items: &[Item], check: &str) -> String {
+    let new = quote(&format!("{INSTALLED}.new"));
+    let installed = quote(INSTALLED);
+    let old = quote(&format!("{INSTALLED}.old"));
     let mut s = format!(
-        "set -eu; umask 022; export PATH=/usr/bin:/bin:/usr/sbin:/sbin; rm -rf {0}; mkdir {0}; cd {0}\n",
-        quote(&new)
+        "set -eu; umask 077; export PATH=/usr/bin:/bin:/usr/sbin:/sbin; rm -rf {new}; trap 'cd /; rm -rf '{quoted} EXIT; trap 'exit 130' INT; mkdir {new}; cd {new}\n",
+        quoted = quote(&new)
     );
     let mut sums = String::new();
-    let mut add = |from: &Path, to: &str, mode: &str| -> Result<()> {
-        let dir = Path::new(to)
+    for i in items {
+        let dir = Path::new(&i.to)
             .parent()
             .and_then(Path::to_str)
             .unwrap_or_default();
+        let to = quote(&i.to);
         s.push_str(&format!(
-            "mkdir -p {}; cp {} {}; chmod {mode} {}\n",
+            "mkdir -p {}; cp {} {to}; chmod {} {to}\n",
             quote(&format!("./{dir}")),
-            quote(&from.to_string_lossy()),
-            quote(to),
-            quote(to)
+            quote(&i.from.to_string_lossy()),
+            if i.is_program { "700" } else { "600" },
         ));
-        sums.push_str(&format!("{}  {to}\n", sha256(from)?));
-        Ok(())
-    };
-    for (from, to, is_program) in files {
-        add(from, to, if *is_program { "755" } else { "644" })?;
+        sums.push_str(&format!("{}  {}\n", i.sha256, i.to));
     }
-    add(settings, "managed-settings.json", "644")?;
+    s.push_str(&format!(
+        "shasum -a 256 -c - >/dev/null <<'SUMS'\n{sums}SUMS\n{check}\n"
+    ));
     let claude = quote(CLAUDE);
     let drop_in = quote(&format!("{CLAUDE}/{DROP_IN}"));
+    s.push_str(&format!("chown -R root:wheel .; chmod -R go=u-w .\n(umask 022; mkdir -p {claude}/managed-settings.d; cp {SETTINGS} {drop_in}; chown root:wheel {drop_in}; chmod 644 {drop_in})\n"));
     s.push_str(&format!(
-        "shasum -a 256 -c - >/dev/null <<'SUMS'\n{sums}SUMS\n"
+        "cd /; rm -rf {old}; if [ -e {installed} ]; then mv {installed} {old}; fi\nmv {new} {installed} || {{ mv {old} {installed}; exit 1; }}\nrm -rf {old}\n"
     ));
-    s.push_str(&format!(
-        "chown -R root:wheel .; cd /; rm -rf {0}; mv {1} {0}\n",
-        quote(INSTALLED),
-        quote(&new)
-    ));
-    s.push_str(&format!("mkdir -p {claude}/managed-settings.d; cp {} {drop_in}; chown root:wheel {drop_in}; chmod 644 {drop_in}\n", quote(&format!("{INSTALLED}/managed-settings.json"))));
-    Ok(s)
+    s
 }
+
+/// What root checks on its own copy: signed with the user's certificate, whole, and with no entitlement. An entitlement
+/// can let other programs into its memory, and the comparison with the original leaves the signature out.
+fn signature_check(certificate_sha1: &str) -> String {
+    let requirement =
+        format!("=identifier \"{IDENTIFIER}\" and certificate leaf = H\"{certificate_sha1}\"");
+    format!(
+        "codesign --verify --strict -R {} {PROGRAM}; test -z \"$(codesign -d --entitlements - --xml {PROGRAM} 2>/dev/null)\"",
+        quote(&requirement)
+    )
+}
+
+const PROGRAM: &str = "bin/secret-steward";
 
 /// Whether Claude Code already has managed settings from somebody else. Its built-in guard is on then, and stays on.
 fn has_other_policy(claude: &Path) -> bool {
@@ -579,27 +645,71 @@ Waiting..."#;
 mod tests {
     use super::*;
 
+    /// The script with its two folders inside `root`, run without root.
+    fn run_script(items: &[Item], root: &Path) -> bool {
+        let script = install_script(items, "true")
+            .replace("/Library/Application Support", root.to_str().unwrap())
+            .replace("chown -R root:wheel .;", "")
+            .replace("chown root:wheel", "true");
+        Command::new("/bin/sh")
+            .args(["-c", &script])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
     #[test]
-    fn the_script_checks_every_file_before_it_swaps() {
+    fn the_script_installs_only_files_that_did_not_change() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         let dir = tempfile::tempdir().unwrap();
-        let (a, settings) = (dir.path().join("it's"), dir.path().join("s.json"));
-        fs::write(&a, "x").unwrap();
+        let (from, to) = (dir.path().join("it's"), dir.path().join("a folder"));
+        fs::create_dir(&from).unwrap();
+        fs::create_dir(&to).unwrap();
+        let (program, settings) = (from.join("program"), from.join("s.json"));
+        fs::write(&program, "x").unwrap();
         fs::write(&settings, "{}").unwrap();
-        let s =
-            install_script(&[(a.clone(), "bin/secret-steward".into(), true)], &settings).unwrap();
-        let sum = format!("{}  bin/secret-steward", sha256(&a).unwrap());
-        assert!(s.contains(&sum));
-        assert!(s.contains("it'\\''s"));
-        let (check, swap) = (s.find("shasum").unwrap(), s.find("mv '").unwrap());
-        assert!(check < swap);
-        assert!(
-            Command::new("/bin/sh")
-                .args(["-n", "-c", &s])
-                .status()
-                .unwrap()
-                .success(),
-            "the script does not parse"
-        );
+        let items = [
+            Item {
+                is_program: true,
+                ..Item::read(program.clone(), "bin/secret-steward".into()).unwrap()
+            },
+            Item::read(settings, SETTINGS.into()).unwrap(),
+        ];
+        assert!(run_script(&items, &to), "the first time");
+        assert!(run_script(&items, &to), "an update");
+        let installed = to.join("secret-steward/bin/secret-steward");
+        assert_eq!(fs::read_to_string(&installed).unwrap(), "x");
+        assert_eq!(mode(&installed), 0o755);
+        assert_eq!(mode(installed.parent().unwrap()), 0o755);
+        let drop_in = to.join("ClaudeCode").join(DROP_IN);
+        assert_eq!(fs::read_to_string(&drop_in).unwrap(), "{}");
+        assert_eq!(mode(&drop_in), 0o644);
+
+        // Changed after it was read, then replaced by a link to a file that only root could read.
+        let private = dir.path().join("private");
+        fs::write(&private, "not for others").unwrap();
+        for is_link in [false, true] {
+            fs::remove_file(&program).unwrap();
+            if is_link {
+                symlink(&private, &program).unwrap();
+            } else {
+                fs::write(&program, "evil").unwrap();
+            }
+            assert!(!run_script(&items, &to));
+            assert_eq!(fs::read_to_string(&installed).unwrap(), "x");
+            for left in ["secret-steward.new", "secret-steward.old"] {
+                assert!(!to.join(left).exists(), "{left} stayed");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_name_cannot_add_a_line_to_the_script() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("x\nSUMS\ntouch evil"), "").unwrap();
+        assert!(collect(dir.path(), "p", &mut Vec::new()).is_err());
     }
 
     #[test]
@@ -619,7 +729,7 @@ mod tests {
         let mut files = Vec::new();
         collect(dir.path(), "p", &mut files).unwrap();
         assert_eq!(
-            files.iter().map(|f| f.1.as_str()).collect::<Vec<_>>(),
+            files.iter().map(|f| f.to.as_str()).collect::<Vec<_>>(),
             ["p/.claude-plugin/plugin.json", "p/hooks/a.ts"]
         );
     }
@@ -705,7 +815,44 @@ mod tests {
             assert!(!work.join(KEYCHAIN).exists(), "the keychain stayed");
             String::from_utf8(out.stdout).unwrap()
         };
+        // What root checks: this signature, and neither another one nor an entitlement.
+        let check = |name: &str| {
+            let script = signature_check(&sha1_of(&id.certificate_pem).unwrap())
+                .replace(PROGRAM, &format!("{name}/program"));
+            Command::new("/bin/sh")
+                .args(["-ec", &script])
+                .current_dir(dir.path())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
         let one = requirement("one");
+        assert!(check("one"));
+        for (name, entitlement) in [("another", None), ("entitled", Some("get-task-allow"))] {
+            let work = dir.path().join(name);
+            fs::create_dir(&work).unwrap();
+            fs::copy("/usr/bin/true", work.join("program")).unwrap();
+            let mut again = Command::new("/usr/bin/codesign");
+            again.args(["--force", "--identifier", IDENTIFIER, "--sign", "-"]);
+            if let Some(e) = entitlement {
+                let file = work.join("e.plist");
+                let plist = format!(
+                    "<plist version=\"1.0\"><dict><key>com.apple.security.{e}</key><true/></dict></plist>"
+                );
+                fs::write(&file, plist).unwrap();
+                again.arg("--entitlements").arg(file);
+            }
+            assert!(
+                again
+                    .arg(work.join("program"))
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            assert!(!check(name), "{name}");
+        }
         assert!(
             one.contains("identifier \"sh.secret-steward.helper\" and certificate leaf"),
             "{one}"
@@ -803,7 +950,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_secs(60));
             return;
         }
-        for (signal, code) in [("-INT", 130), ("-TERM", 143)] {
+        for (signal, code) in [("-HUP", 129), ("-INT", 130), ("-TERM", 143)] {
             let dir = tempfile::tempdir().unwrap();
             let work = dir.path().join("stage");
             fs::create_dir(&work).unwrap();

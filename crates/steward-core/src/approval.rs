@@ -15,13 +15,14 @@ pub const ASK_SECONDS: u64 = 60;
 ///
 /// Nothing outside the core can make one:
 /// ```compile_fail
-/// let a = steward_core::approval::Approval { secret: String::new(), lock: String::new(), proof: vec![] };
+/// let a = steward_core::approval::Approval { secret: String::new(), lock: String::new(), proof: vec![], request: [0; 32] };
 /// ```
 /// and it cannot be copied:
 /// ```compile_fail
 /// fn twice(a: steward_core::approval::Approval) { drop(a.clone()); }
 /// ```
 #[derive(Debug)]
+#[must_use = "a yes proves nothing until a lock opened with it"]
 pub struct Approval {
     secret: String,
     lock: String,

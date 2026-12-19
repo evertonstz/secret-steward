@@ -2,39 +2,18 @@
 
 use std::sync::{Arc, Mutex};
 
-use base64_lite::encode;
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use steward_core::{
-    Secret,
+    Fail, Secret,
     approval::{Approval, Desk},
-    model::{Level, Session},
+    model::{GrantKind, Level, Rule, RuleKind, Session, Who},
     plug::{Answer, Approver, DeviceId, Lock, Transport, TransportError},
     remote::RemoteApprover,
     request::{Action, Ask, Request},
-    service::Service,
+    service::{Edit, Service},
 };
 
 use crate::fakes::{FakeClock, meta, ports, proof, run, value};
-
-mod base64_lite {
-    /// The testkit may depend on the core only, and this is all it needs.
-    pub fn encode(bytes: &[u8]) -> String {
-        const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        bytes
-            .chunks(3)
-            .flat_map(|c| {
-                let n =
-                    c.iter().fold(0usize, |n, b| n << 8 | usize::from(*b)) << (8 * (3 - c.len()));
-                (0..4).map(move |i| {
-                    if i > c.len() {
-                        '='
-                    } else {
-                        char::from(SET[n >> (18 - 6 * i) & 63])
-                    }
-                })
-            })
-            .collect()
-    }
-}
 
 pub const SESSION: Session = Session { pid: 7, started: 1 };
 
@@ -51,10 +30,14 @@ fn sample(secret: &str) -> Ask {
     }
 }
 
-/// An approval with any proof: what a broken or hostile approver could hand to a lock.
-pub fn approval(lock: &str, make_proof: impl Fn(&Request) -> Vec<u8>) -> Approval {
+/// An approval with any proof: what a broken or hostile approver could hand to a lock. Another `nonce`, another request.
+pub fn approval(
+    lock: &str,
+    nonce: u8,
+    mut make_proof: impl FnMut(&Request) -> Vec<u8>,
+) -> Approval {
     let mut desk = Desk::default();
-    let request = desk.issue(sample("DB_URL_a1b2c3"), [9; 16], 100);
+    let request = desk.issue(sample("DB_URL_a1b2c3"), [nonce; 16], 100);
     let answer = Answer::Yes {
         request: request.hash(),
         lock: lock.into(),
@@ -76,22 +59,33 @@ pub fn lock_contract(lock: &dyn Lock, good: Option<&dyn Fn(&Request) -> Vec<u8>>
         ("a made-up proof", vec![0xff; 40]),
     ] {
         assert!(
-            lock.open(&sealed, approval(lock.id(), |_| bad.clone()))
+            lock.open(&sealed, approval(lock.id(), 0, |_| bad.clone()))
                 .is_err(),
             "opened with {what}"
         );
     }
     let Some(good) = good else { return };
+    let mut used = Vec::new();
+    let first = approval(lock.id(), 1, |r| {
+        let proof = good(r);
+        used.clone_from(&proof);
+        proof
+    });
     assert_eq!(
-        lock.open(&sealed, approval(lock.id(), good))
+        lock.open(&sealed, first)
             .expect("a good proof opens")
             .expose(),
         key.expose()
     );
+    assert!(
+        lock.open(&sealed, approval(lock.id(), 1, |_| used.clone()))
+            .is_err(),
+        "a proof opened twice"
+    );
     let mut damaged = sealed.clone();
     damaged.truncate(3);
     assert!(
-        lock.open(&damaged, approval(lock.id(), good)).is_err(),
+        lock.open(&damaged, approval(lock.id(), 2, good)).is_err(),
         "opened a damaged copy"
     );
 }
@@ -133,8 +127,8 @@ pub fn device_says_yes(device: &str, text: &[u8]) -> Vec<u8> {
 fn reply(device: &str, hash: &[u8; 32], proof: &[u8]) -> Vec<u8> {
     format!(
         r#"{{"device":"{device}","yes":true,"request":"{}","lock":"mac","proof":"{}"}}"#,
-        encode(hash),
-        encode(proof)
+        B64.encode(hash),
+        B64.encode(proof)
     )
     .into_bytes()
 }
@@ -159,10 +153,7 @@ impl Transport for Hostile {
         let before = self.last.lock().unwrap().replace(honest.clone());
         match self.attack {
             Attack::None => Ok(honest),
-            Attack::ChangedRequest => Ok(device_says_yes(
-                &to.0,
-                text.replace("true", "true;").as_bytes(),
-            )),
+            Attack::ChangedRequest => Ok(device_says_yes(&to.0, format!("{text};").as_bytes())),
             Attack::OldAnswer => {
                 self.clock.advance(61);
                 Ok(honest)
@@ -186,23 +177,90 @@ impl Transport for Hostile {
     }
 }
 
-/// Runs "always ask" over an approver. Honest: it runs. Under attack: it does not, and the value stays shut.
+type Act = (&'static str, fn(&Service) -> Result<(), Fail>);
+
+const NAME: &str = "DB_URL_a1b2c3";
+
+/// Everything that needs a yes. A new operation that asks the person belongs here.
+const ACTS: [Act; 9] = [
+    ("run", |s| {
+        s.run(&run(&[NAME], "true"), Some(SESSION), |_| None)
+            .map(drop)
+    }),
+    ("weaken the level", |s| {
+        let edit = Edit {
+            level: Some(Level::Session),
+            ..Edit::default()
+        };
+        s.edit(NAME, Who::Person, edit, None).map(drop)
+    }),
+    ("drop the level", |s| {
+        let edit = Edit {
+            level: Some(Level::Open),
+            ..Edit::default()
+        };
+        s.edit(NAME, Who::Person, edit, None).map(drop)
+    }),
+    ("widen the programs", |s| {
+        let edit = Edit {
+            programs: Some(vec![]),
+            ..Edit::default()
+        };
+        s.edit(NAME, Who::Person, edit, None).map(drop)
+    }),
+    ("remove a rule", |s| {
+        s.rule_remove(NAME, Who::Person, 1, None).map(drop)
+    }),
+    ("grant", |s| {
+        s.grant(NAME, "/", GrantKind::Path, Who::Person, None)
+            .map(drop)
+    }),
+    ("add a lock", |s| {
+        s.set_lock(NAME, "passkey", true, None).map(drop)
+    }),
+    ("replace the value", |s| {
+        s.set_value(NAME, None, || {
+            Ok(Secret::new(b"another made-up one".to_vec()))
+        })
+        .map(drop)
+    }),
+    ("remove", |s| s.remove(NAME, None)),
+];
+
+/// Runs everything that needs a yes over an approver. Honest: it happens. Under attack: it does not, and the store
+/// keeps every byte.
 pub fn attack_contract(
     attack: Attack,
     approver: impl Fn(Arc<FakeClock>, Attack) -> Arc<dyn Approver>,
 ) {
-    let clock = FakeClock::at(1_000);
-    let (ports, _) = ports(&clock, approver(clock.clone(), attack));
-    let service = Service::new(ports);
-    service
-        .add(meta("DB_URL_a1b2c3", Level::Always), &value())
-        .unwrap();
-    let go = || service.run(&run(&["DB_URL_a1b2c3"], "true"), Some(SESSION), |_| None);
-    if attack == Attack::None || attack == Attack::RepeatedAnswer {
-        assert!(go().is_ok(), "an honest answer must run");
-    }
-    if attack != Attack::None {
-        assert!(go().is_err(), "{attack:?} ran");
+    for (what, act) in ACTS {
+        let clock = FakeClock::at(1_000);
+        let (ports, store) = ports(&clock, approver(clock.clone(), attack));
+        let service = Service::new(ports);
+        let mut secret = meta(NAME, Level::Always);
+        if what != "run" {
+            secret.programs = vec!["psql".into()];
+        }
+        secret.rules = vec![Rule {
+            id: 1,
+            kind: RuleKind::Block,
+            text: "made up".into(),
+            by: Who::Person,
+            at: 0,
+        }];
+        service.add(secret, &value()).unwrap();
+        if attack == Attack::None {
+            act(&service).unwrap_or_else(|e| panic!("{what}: an honest answer must count: {e}"));
+            continue;
+        }
+        if attack == Attack::RepeatedAnswer {
+            // An honest yes first, so there is an answer to repeat.
+            let first = service.grant(NAME, "/work/other", GrantKind::Path, Who::Person, None);
+            assert!(first.is_ok(), "an honest answer must count");
+        }
+        let before = store.data.lock().unwrap().clone();
+        assert!(act(&service).is_err(), "{attack:?}: {what} happened");
+        assert_eq!(*store.data.lock().unwrap(), before, "{attack:?}: {what}");
     }
 }
 

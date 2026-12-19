@@ -161,12 +161,15 @@ final class Island: NSView {
 }
 
 /// Where a screen lets a window come out.
-struct Place {
+struct Place: Equatable {
   let screen: NSRect, strip: CGFloat, gap: CGFloat, hasNotch: Bool
 
   /// The screen the person works on: the one with the active window.
   static func now() -> Place? {
-    guard let s = NSScreen.main ?? NSScreen.screens.first else { return nil }
+    (NSScreen.main ?? NSScreen.screens.first).map(of)
+  }
+
+  static func of(_ s: NSScreen) -> Place {
     if let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea, r.minX > l.maxX {
       return Place(screen: s.frame, strip: s.safeAreaInsets.top, gap: r.minX - l.maxX, hasNotch: true)
     }

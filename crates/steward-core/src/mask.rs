@@ -133,6 +133,15 @@ impl Masker {
     /// Masks what can be decided now. The end of the text stays back while it could be the start of a value.
     pub fn push(&mut self, more: &[u8]) -> Vec<u8> {
         self.held.extend_from_slice(more);
+        self.take(false)
+    }
+
+    /// The text held back, once nothing more comes: shorter forms inside it are masked now.
+    pub fn finish(&mut self) -> Vec<u8> {
+        self.take(true)
+    }
+
+    fn take(&mut self, is_end: bool) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.held.len());
         let mut at = 0;
         'text: while at < self.held.len() {
@@ -144,7 +153,7 @@ impl Masker {
                     continue 'text;
                 }
                 // A longer form may still complete here, so nothing shorter is decided yet.
-                if needle.starts_with(rest) {
+                if !is_end && needle.starts_with(rest) {
                     break 'text;
                 }
             }
@@ -153,26 +162,6 @@ impl Masker {
         }
         let kept = Zeroizing::new(self.held[at..].to_vec());
         self.held = kept;
-        out
-    }
-
-    /// The text held back, once nothing more comes.
-    pub fn finish(&mut self) -> Vec<u8> {
-        let held = std::mem::take(&mut self.held);
-        let mut out = Vec::new();
-        let mut at = 0;
-        // Nothing can complete any more: shorter forms inside the rest are masked now.
-        'text: while at < held.len() {
-            for (needle, instead) in &self.needles {
-                if held[at..].starts_with(needle) {
-                    out.extend_from_slice(instead);
-                    at += needle.len();
-                    continue 'text;
-                }
-            }
-            out.push(held[at]);
-            at += 1;
-        }
         out
     }
 

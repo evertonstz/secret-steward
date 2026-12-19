@@ -20,6 +20,18 @@ fn cipher(key: &Secret) -> Result<XChaCha20Poly1305, Fail> {
         .map_err(|_| Fail::internal("The secret's key is damaged."))
 }
 
+fn fresh(random: &dyn Random, count: usize) -> Result<Vec<u8>, Fail> {
+    let mut out = vec![0; count];
+    random
+        .fill(&mut out)
+        .map_err(|_| Fail::internal("No random bytes are available."))?;
+    Ok(out)
+}
+
+fn new_key(random: &dyn Random) -> Result<Secret, Fail> {
+    fresh(random, 32).map(Secret::new)
+}
+
 /// Seals `value` under a new key. The name is bound in, so a sealed value cannot be moved to another secret.
 pub fn seal(
     name: &str,
@@ -31,16 +43,8 @@ pub fn seal(
     if level != Level::Open && locks.is_empty() {
         return Err(Fail::internal("A protected secret needs a lock."));
     }
-    let fill = |out: &mut [u8]| {
-        random
-            .fill(out)
-            .map_err(|_| Fail::internal("No random bytes are available."))
-    };
-    let mut key = vec![0; 32];
-    fill(&mut key)?;
-    let key = Secret::new(key);
-    let mut sealed = vec![0; NONCE];
-    fill(&mut sealed)?;
+    let key = new_key(random)?;
+    let mut sealed = fresh(random, NONCE)?;
     let nonce = XNonce::try_from(sealed.as_slice())
         .map_err(|_| Fail::internal("The value could not be sealed."))?;
     let body = cipher(&key)?
@@ -103,6 +107,44 @@ pub fn open_unprotected(name: &str, sealed: &SealedValue) -> Result<Secret, Fail
     with_key(name, sealed, &Secret::new(decode(key)?))
 }
 
+/// Uses an approval up for a change that opens no value. The lock must open a fresh key with it: an answer alone, which a
+/// transport could forge, proves nothing. Needs no stored key, so a secret whose own key is lost can still be removed.
+///
+/// `own`: the locks of the secret. Another lock's yes does not count for it.
+pub fn prove(
+    name: &str,
+    own: &[String],
+    locks: &[&dyn Lock],
+    random: &dyn Random,
+    approval: Approval,
+) -> Result<(), Fail> {
+    if approval.secret() != name {
+        return Err(Fail::internal("The approval is for another secret."));
+    }
+    let id = approval.lock().to_owned();
+    if !own.contains(&id) {
+        return Err(Fail::internal(format!("This secret has no {id} lock.")));
+    }
+    let lock = named(locks, &id)?;
+    let key = new_key(random)?;
+    let opened = lock
+        .seal(&key)
+        .and_then(|sealed| lock.open(&sealed, approval))
+        .map_err(|e| Fail::internal(format!("The lock did not open: {e}.")))?;
+    if opened.expose() != key.expose() {
+        return Err(Fail::internal("The lock opened something else."));
+    }
+    Ok(())
+}
+
+fn named<'a>(locks: &[&'a dyn Lock], id: &str) -> Result<&'a dyn Lock, Fail> {
+    locks
+        .iter()
+        .find(|l| l.id() == id)
+        .copied()
+        .ok_or_else(|| Fail::internal(format!("There is no lock named {id}.")))
+}
+
 /// Opens a protected secret with the lock the approval is for.
 pub fn open_locked(
     name: &str,
@@ -114,10 +156,7 @@ pub fn open_locked(
         return Err(Fail::internal("The approval is for another secret."));
     }
     let id = approval.lock().to_owned();
-    let lock = locks
-        .iter()
-        .find(|l| l.id() == id)
-        .ok_or_else(|| Fail::internal(format!("There is no lock named {id}.")))?;
+    let lock = named(locks, &id)?;
     let copy = sealed
         .locked_keys
         .iter()

@@ -1,6 +1,9 @@
 //! The JSON of `docs/protocol.md`, and the few messages the program sends itself.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    os::unix::net::UnixStream,
+};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -20,6 +23,29 @@ const fn five_minutes() -> u32 {
 pub struct NewRule {
     pub kind: RuleKind,
     pub text: String,
+}
+
+/// One connection between the command and the agent.
+#[derive(Debug)]
+pub struct Line {
+    from: BufReader<UnixStream>,
+    out: UnixStream,
+}
+
+impl Line {
+    pub fn new(stream: UnixStream) -> io::Result<Self> {
+        let out = stream.try_clone()?;
+        Ok(Self {
+            from: BufReader::new(stream),
+            out,
+        })
+    }
+    pub fn send(&mut self, message: &impl Serialize) -> io::Result<()> {
+        send(&mut self.out, message)
+    }
+    pub fn receive<T: DeserializeOwned>(&mut self) -> io::Result<T> {
+        receive(&mut self.from)
+    }
 }
 
 /// What the plugin may ask for, through `secret-steward call`.
@@ -167,7 +193,7 @@ pub fn no(fail: &Fail) -> Value {
     v
 }
 
-pub fn send(to: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
+fn send(to: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
     let mut line = zeroize::Zeroizing::new(serde_json::to_vec(message)?);
     line.push(b'\n');
     to.write_all(&line)?;
@@ -175,7 +201,7 @@ pub fn send(to: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
 }
 
 /// One line. An end without a line is an error: the other side went away.
-pub fn receive<T: DeserializeOwned>(from: &mut BufReader<impl Read>) -> io::Result<T> {
+fn receive<T: DeserializeOwned>(from: &mut BufReader<impl Read>) -> io::Result<T> {
     let mut line = zeroize::Zeroizing::new(Vec::new());
     from.by_ref().take(LINE_MAX).read_until(b'\n', &mut line)?;
     if line.last() != Some(&b'\n') {

@@ -3,7 +3,6 @@
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::BufReader,
     os::unix::{
         fs::{DirBuilderExt as _, PermissionsExt as _},
         net::{UnixListener, UnixStream},
@@ -31,7 +30,7 @@ use zeroize::Zeroizing;
 use crate::{
     host::{Host, Peer},
     update,
-    wire::{self, Allowed, Body, Call, Message, PROTOCOL, RunMessage},
+    wire::{self, Allowed, Body, Call, Line, Message, PROTOCOL, RunMessage},
     workspace,
 };
 
@@ -208,32 +207,32 @@ impl Agent {
         };
         self.busy.fetch_add(1, Ordering::SeqCst);
         let _busy = Busy(self);
-        let Ok(mut out) = stream.try_clone() else {
+        let Ok(mut line) = Line::new(stream) else {
             return;
         };
-        let mut from = BufReader::new(stream);
-        let Ok(message) = wire::receive::<Message>(&mut from) else {
+        let Ok(message) = line.receive::<Message>() else {
             return;
         };
         if message.version != VERSION {
-            let _ = wire::send(&mut out, &json!({ "restart": true }));
+            let _ = line.send(&json!({ "restart": true }));
             quit(&socket_path(&self.host.data_dir()));
         }
         match message.body {
-            Body::Typing(ticket) => self.typed(&ticket, peer, &mut from, &mut out),
+            Body::Typing(ticket) => self.typed(&ticket, peer, &mut line),
             Body::Run(run) => {
                 let _ = match self.run(run, peer) {
-                    Ok(allowed) => wire::send(&mut out, &json!({ "ok": true }))
-                        .and_then(|()| wire::send(&mut out, &allowed)),
-                    Err(fail) => wire::send(&mut out, &wire::no(&fail)),
+                    Ok(allowed) => line
+                        .send(&json!({ "ok": true }))
+                        .and_then(|()| line.send(&allowed)),
+                    Err(fail) => line.send(&wire::no(&fail)),
                 };
             }
             Body::Call { call, rex } => {
-                let mut terminal = rex.then_some((&mut from, &mut out));
+                let terminal = rex.then_some(&mut line);
                 let answer = self
-                    .call(call, peer, &mut terminal)
+                    .call(call, peer, terminal)
                     .map_or_else(|f| wire::no(&f), wire::yes);
-                let _ = wire::send(&mut out, &answer);
+                let _ = line.send(&answer);
             }
         }
     }
@@ -264,12 +263,7 @@ impl Agent {
         })
     }
 
-    fn call(
-        &self,
-        call: Call,
-        peer: Peer,
-        terminal: &mut Option<(&mut BufReader<UnixStream>, &mut UnixStream)>,
-    ) -> Result<Value, Fail> {
+    fn call(&self, call: Call, peer: Peer, terminal: Option<&mut Line>) -> Result<Value, Fail> {
         let (s, session) = (&self.service, peer.session);
         let secret = |view| json!({ "secret": view });
         Ok(match call {
@@ -289,18 +283,15 @@ impl Agent {
                 rules,
                 timeout_sec,
             } => {
-                let at = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
+                // The core sets the numbers and the times.
                 let rules = rules
                     .into_iter()
-                    .zip(1..)
-                    .map(|(r, id)| Rule {
-                        id,
+                    .map(|r| Rule {
+                        id: 0,
                         kind: r.kind,
                         text: r.text,
                         by,
-                        at,
+                        at: 0,
                     })
                     .collect();
                 let meta = Meta {
@@ -308,7 +299,7 @@ impl Agent {
                     base,
                     description,
                     home,
-                    created_at: at,
+                    created_at: 0,
                     by,
                     described_by: by,
                     level,
@@ -409,15 +400,16 @@ impl Agent {
         title: &str,
         seconds: u32,
         requester: u32,
-        terminal: &mut Option<(&mut BufReader<UnixStream>, &mut UnixStream)>,
+        terminal: Option<&mut Line>,
     ) -> Result<Secret, Fail> {
+        let _one = self.service.turn();
         let seconds = seconds.clamp(10, 1800);
         let title = format!("{title} {name}");
-        if let Some((from, out)) = terminal {
+        if let Some(line) = terminal {
             let mut bytes = [0; 16];
             getrandom::fill(&mut bytes)
                 .map_err(|_| Fail::internal("No random bytes are available."))?;
-            let ticket: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let ticket = crate::setup::hex(&bytes);
             let (started, has_started) = mpsc::channel();
             let (done, result) = mpsc::channel();
             lock(&self.typing).insert(
@@ -431,8 +423,8 @@ impl Agent {
                 },
             );
             // The caller opens the terminal, which then connects with the ticket.
-            let opened = wire::send(out, &json!({ "terminal": ticket })).is_ok()
-                && wire::receive::<Value>(from).is_ok_and(|v| v["opened"] == true);
+            let opened = line.send(&json!({ "terminal": ticket })).is_ok()
+                && line.receive::<Value>().is_ok_and(|v| v["opened"] == true);
             if opened && has_started.recv_timeout(TERMINAL_WAIT).is_ok() {
                 let got = result.recv_timeout(Duration::from_secs(seconds.into()));
                 lock(&self.typing).remove(&ticket);
@@ -446,13 +438,7 @@ impl Agent {
     }
 
     /// The terminal's side of `ask_value`. A terminal that closes early is a cancel.
-    fn typed(
-        &self,
-        ticket: &str,
-        peer: Peer,
-        from: &mut BufReader<UnixStream>,
-        out: &mut UnixStream,
-    ) {
+    fn typed(&self, ticket: &str, peer: Peer, line: &mut Line) {
         let t = {
             let mut waiting = lock(&self.typing);
             // Looked at before it is taken: a refused caller cannot use up the ticket.
@@ -461,7 +447,7 @@ impl Agent {
                 .is_some_and(|t| may_type(peer, t.requester))
             {
                 drop(waiting);
-                let _ = wire::send(out, &wire::no(&Fail::invalid("This prompt is over.")));
+                let _ = line.send(&wire::no(&Fail::invalid("This prompt is over.")));
                 return;
             }
             waiting.remove(ticket)
@@ -469,16 +455,14 @@ impl Agent {
         let Some(t) = t else { return };
         let _ = t.started.send(());
         let cancelled = || Fail::new(Code::Declined, "The person cancelled.");
-        let value = wire::send(
-            out,
-            &json!({ "ok": true, "title": t.title, "subtitle": t.subtitle }),
-        )
-        .and_then(|()| wire::receive::<Zeroizing<String>>(from))
-        .ok()
-        .and_then(|v| B64.decode(v.as_bytes()).ok())
-        .filter(|v| !v.is_empty())
-        .map(Secret::new);
-        let _ = wire::send(out, &json!({ "ok": value.is_some() }));
+        let value = line
+            .send(&json!({ "ok": true, "title": t.title, "subtitle": t.subtitle }))
+            .and_then(|()| line.receive::<Zeroizing<String>>())
+            .ok()
+            .and_then(|v| B64.decode(v.as_bytes()).ok())
+            .filter(|v| !v.is_empty())
+            .map(Secret::new);
+        let _ = line.send(&json!({ "ok": value.is_some() }));
         let _ = t.done.send(value.ok_or_else(cancelled));
     }
 }

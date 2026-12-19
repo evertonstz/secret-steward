@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::Fail;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Who {
@@ -126,15 +128,16 @@ pub struct View {
 }
 
 impl Entry {
+    /// The ids of the locks that open it.
+    pub fn locks(&self) -> Vec<String> {
+        let keys = self.sealed.locked_keys.iter();
+        keys.map(|k| k.lock.clone()).collect()
+    }
+
     pub fn view(&self) -> View {
         View {
             meta: self.meta.clone(),
-            locks: self
-                .sealed
-                .locked_keys
-                .iter()
-                .map(|k| k.lock.clone())
-                .collect(),
+            locks: self.locks(),
         }
     }
 }
@@ -161,6 +164,10 @@ impl Default for Data {
 impl Data {
     pub fn find(&self, name: &str) -> Option<&Entry> {
         self.secrets.iter().find(|s| s.meta.name == name)
+    }
+
+    pub fn entry(&self, name: &str) -> Result<&Entry, Fail> {
+        self.find(name).ok_or_else(|| Fail::unknown(name))
     }
 }
 

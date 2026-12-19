@@ -53,7 +53,8 @@ pub trait Transport: Send + Sync + Debug {
 #[error("{0}")]
 pub struct LockError(pub String);
 
-/// What opens one secret. It opens only for an [`Approval`], which it uses up.
+/// What opens one secret. It opens only for an [`Approval`], which it uses up: the same proof opens nothing twice. A
+/// proof that can come from another device must be bound to the request it was made for.
 pub trait Lock: Send + Sync + Debug {
     /// Stored beside each key this lock sealed, so it never changes.
     fn id(&self) -> &str;

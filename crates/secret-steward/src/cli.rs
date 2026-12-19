@@ -9,7 +9,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
-use steward_core::{Fail, Secret, model::Workspace, plain};
+use steward_core::{Fail, Secret, model::Workspace, plain, service::is_ticket};
 use steward_run::Output;
 
 use crate::{
@@ -185,9 +185,9 @@ fn call(host: &dyn Host) -> Result<Value, Fail> {
         return Ok(answer);
     };
     let opened = open_rex(host, ticket);
-    let lost = |_| Fail::internal("The helper's background program stopped without an answer.");
-    wire::send(&mut line.out, &json!({ "opened": opened })).map_err(lost)?;
-    wire::receive(&mut line.from).map_err(lost)
+    line.send(&json!({ "opened": opened }))
+        .map_err(client::stopped)?;
+    line.receive().map_err(client::stopped)
 }
 
 /// Off for now (D66): every value is typed in the helper's window. What the terminal needs stays here, in the agent and
@@ -207,7 +207,7 @@ fn open_rex(host: &dyn Host, ticket: &str) -> bool {
     let lua = format!(
         "local r, err = rex.session.new_layer{{ focus = true, bounds = {{0.25, 0.3, 0.5, 0.3}}, layout = rex.layout.block{{ flavor = \"com.superlogical.terminal.shell\", options = {{ command = {{ {command} }}, shell = \"none\" }} }} }}\nif not r then error(err and err.message or \"no layer\") end"
     );
-    let Some(rex) = rex_program() else {
+    let Some(rex) = rex_program(host) else {
         return false;
     };
     Command::new(rex)
@@ -221,19 +221,16 @@ fn open_rex(host: &dyn Host, ticket: &str) -> bool {
 
 /// Where the Rex command line tool may be: fixed places, never a search of `PATH` or a `HOME` the caller set. A look-alike
 /// `rex` would show its own terminal and keep what the person types.
-fn rex_program() -> Option<PathBuf> {
-    first_program(&rex_places(login_home().as_deref()))
+fn rex_program(host: &dyn Host) -> Option<PathBuf> {
+    first_program(&rex_places(&host.home()))
 }
 
-fn rex_places(home: Option<&Path>) -> Vec<PathBuf> {
-    let mut places: Vec<PathBuf> = home
-        .map(|h| {
-            h.join("Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex")
-        })
-        .into_iter()
-        .collect();
-    places.extend(["/opt/homebrew/bin/rex", "/usr/local/bin/rex"].map(PathBuf::from));
-    places
+fn rex_places(home: &Path) -> Vec<PathBuf> {
+    vec![
+        home.join("Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"),
+        "/opt/homebrew/bin/rex".into(),
+        "/usr/local/bin/rex".into(),
+    ]
 }
 
 fn first_program(places: &[PathBuf]) -> Option<PathBuf> {
@@ -245,18 +242,6 @@ fn first_program(places: &[PathBuf]) -> Option<PathBuf> {
                 && fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         })
         .cloned()
-}
-
-/// The home folder the system's user database names for this user. `HOME` is the caller's to set.
-fn login_home() -> Option<PathBuf> {
-    let out = Command::new("/usr/bin/id")
-        .arg("-P")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    let line = String::from_utf8(out.stdout).ok()?;
-    let home = line.trim_end().split(':').nth(8)?;
-    home.starts_with('/').then(|| PathBuf::from(home))
 }
 
 fn type_here(host: &dyn Host, ticket: String) -> ExitCode {
@@ -276,12 +261,10 @@ fn type_here(host: &dyn Host, ticket: String) -> ExitCode {
         |_| Secret::new(Vec::new()),
         |mut v| Secret::new(std::mem::take(&mut *v).into_bytes()),
     );
-    let sent = wire::send(
-        &mut line.out,
-        &zeroize::Zeroizing::new(B64.encode(value.expose())),
-    )
-    .is_ok();
-    let stored = sent && wire::receive::<Value>(&mut line.from).is_ok_and(|v| v["ok"] == true);
+    let sent = line
+        .send(&zeroize::Zeroizing::new(B64.encode(value.expose())))
+        .is_ok();
+    let stored = sent && line.receive::<Value>().is_ok_and(|v| v["ok"] == true);
     if stored {
         ExitCode::SUCCESS
     } else {
@@ -290,8 +273,7 @@ fn type_here(host: &dyn Host, ticket: String) -> ExitCode {
 }
 
 fn folder_file(host: &dyn Host, ticket: &str) -> Option<PathBuf> {
-    let is_ticket = ticket.len() == 32 && ticket.chars().all(|c| c.is_ascii_hexdigit());
-    is_ticket.then(|| host.data_dir().join("cwd").join(ticket))
+    is_ticket(ticket).then(|| host.data_dir().join("cwd").join(ticket))
 }
 
 fn run(
@@ -319,9 +301,7 @@ fn run(
         return Err(serde_json::from_value(answer)
             .unwrap_or_else(|_| Fail::internal("The helper's answer could not be read.")));
     }
-    let allowed: Allowed = wire::receive(&mut line.from).map_err(|_| {
-        Fail::internal("The helper's background program stopped without an answer.")
-    })?;
+    let allowed: Allowed = line.receive().map_err(client::stopped)?;
     drop(line);
     let values = allowed
         .values
@@ -361,7 +341,7 @@ mod tests {
     fn rex_is_looked_for_in_fixed_places_only() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let at = rex_places(Some(home));
+        let at = rex_places(home);
         assert!(at[0].starts_with(home) && at[0].ends_with("MacOS/rex"));
         assert!(at.iter().all(|p| p.is_absolute()));
         assert_eq!(first_program(&at), None, "nothing there");
@@ -373,14 +353,5 @@ mod tests {
         assert_eq!(first_program(&at), Some(at[0].clone()));
         // A bare name is never searched for.
         assert_eq!(first_program(&[PathBuf::from("sh")]), None);
-    }
-
-    // `id -P` is macOS's.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_home_comes_from_the_user_database() {
-        let home = login_home().unwrap();
-        assert!(home.is_absolute());
-        assert!(home.is_dir());
     }
 }

@@ -10,14 +10,14 @@ repository.workspace = true
 [dependencies]
 steward-core.workspace = true
 serde_json.workspace = true
-zeroize.workspace = true
 
 [dev-dependencies]
 steward-testkit.workspace = true
 
-# The only part with unsafe code: the calls into its Swift half.
+# The only part with unsafe code: the calls into its Swift half. The rest is the workspace's table (a test compares them).
 [lints.rust]
 unsafe_code = "allow"
+missing_debug_implementations = "warn"
 unused_must_use = "deny"
 
 [lints.clippy]
@@ -37,3 +37,8 @@ assigning_clones = "allow"
 unwrap_used = "deny"
 expect_used = "deny"
 undocumented_unsafe_blocks = "deny"
+panic = "warn"
+dbg_macro = "deny"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"

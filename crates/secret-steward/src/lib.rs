@@ -9,6 +9,7 @@ pub mod client;
 pub mod host;
 #[cfg(target_os = "macos")]
 pub mod mac;
+pub mod macho;
 pub mod setup;
 pub mod signing;
 pub mod typing;
