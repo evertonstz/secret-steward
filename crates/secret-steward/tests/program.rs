@@ -676,3 +676,28 @@ fn setup_can_tell_whether_the_new_program_reads_the_store() {
     w.put("store.json", "damaged");
     assert!(!secret_steward::setup::reads_store(w.cmd()));
 }
+
+/// The agent's window asks, also when the command runs in Rex: there the caller would offer a terminal.
+#[test]
+fn a_value_is_typed_in_the_window_also_inside_rex() {
+    let w = World::new();
+    w.put("values", &format!("{VALUE}\n"));
+    let mut child = w
+        .cmd()
+        .arg("call")
+        .env("REX_BLOCK", "block:made-up")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let add = json!({ "op": "add", "name": DB, "base": "DB_URL", "description": "a fake one", "home": w.root(), "by": "person", "level": "open" });
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(add.to_string().as_bytes())
+        .unwrap();
+    let answer: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(w.read("values"), "", "the window was not asked");
+}

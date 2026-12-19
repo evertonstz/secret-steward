@@ -179,7 +179,7 @@ fn call(host: &dyn Host) -> Result<Value, Fail> {
     if matches!(call, Call::Status) {
         return Ok(agent::local_status(host));
     }
-    let rex = env::var_os("REX_BLOCK").is_some();
+    let rex = TYPES_IN_REX && env::var_os("REX_BLOCK").is_some();
     let (answer, mut line) = client::ask(host, Body::Call { call, rex })?;
     let Some(ticket) = answer["terminal"].as_str() else {
         return Ok(answer);
@@ -189,6 +189,10 @@ fn call(host: &dyn Host) -> Result<Value, Fail> {
     wire::send(&mut line.out, &json!({ "opened": opened })).map_err(lost)?;
     wire::receive(&mut line.from).map_err(lost)
 }
+
+/// Off for now (D66): every value is typed in the helper's window. What the terminal needs stays here, in the agent and
+/// in `typing`, for a setting that lets the person choose.
+const TYPES_IN_REX: bool = false;
 
 /// Opens a floating terminal in the Rex tab this command runs in (D40).
 fn open_rex(host: &dyn Host, ticket: &str) -> bool {

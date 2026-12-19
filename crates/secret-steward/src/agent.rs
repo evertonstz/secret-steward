@@ -401,7 +401,7 @@ impl Agent {
         })
     }
 
-    /// Gets a value from the person: in a Rex terminal when the caller runs in one, else in a window (D40).
+    /// Gets a value from the person: in a window, or in a Rex terminal when the caller offers one (D40, off since D66).
     fn ask_value(
         &self,
         name: &str,
