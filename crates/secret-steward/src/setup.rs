@@ -150,7 +150,7 @@ fn ask_identity(host: &dyn Host, is_new: bool) -> Result<Identity> {
     if let Some(known) = known {
         let salt = unhex(&known.salt).context("signing.json is damaged")?;
         for _ in 0..3 {
-            let pass = typing::read("Passphrase: ")?;
+            let pass = typing::read("Passphrase: ", 1)?;
             println!("Working...");
             match signing::identity(&pass, &salt) {
                 Ok(id) if id.fingerprint() == known.certificate => return Ok(id),
@@ -172,12 +172,12 @@ fn ask_identity(host: &dyn Host, is_new: bool) -> Result<Identity> {
         "Choose a passphrase of at least {PASSPHRASE_MIN} characters, best four or more random words.\nIt is not stored anywhere. Keep it in your password manager: you type it again after every update,\nand without it every secret must be typed again.\n"
     );
     let pass = loop {
-        let one = typing::read("New passphrase: ")?;
+        let one = typing::read("New passphrase: ", PASSPHRASE_MIN)?;
         if one.chars().count() < PASSPHRASE_MIN {
             println!("That is too short.");
             continue;
         }
-        let two = typing::read("Again: ")?;
+        let two = typing::read("Again: ", 1)?;
         if one == two {
             break one;
         }

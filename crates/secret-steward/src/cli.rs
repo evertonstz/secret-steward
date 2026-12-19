@@ -264,11 +264,11 @@ fn type_here(host: &dyn Host, ticket: String) -> ExitCode {
     }
     let show = |k: &str| steward_core::request::visible(info[k].as_str().unwrap_or_default());
     println!(
-        "\n  \x1b[1m{}\x1b[0m\n  \x1b[2m{}\x1b[0m\n\n  Paste works. Enter stores it, Ctrl-C cancels.\n",
+        "\n  \x1b[1;36m{}\x1b[0m\n  \x1b[2m{}\x1b[0m\n\n  Paste works. \x1b[32mEnter\x1b[0m stores it, \x1b[31mCtrl-C\x1b[0m cancels.\n",
         show("title"),
         show("subtitle")
     );
-    let value = typing::read("  Value: ").map_or_else(
+    let value = typing::read("  Value: ", 1).map_or_else(
         |_| Secret::new(Vec::new()),
         |mut v| Secret::new(std::mem::take(&mut *v).into_bytes()),
     );
