@@ -1,8 +1,7 @@
 // The two secret-leak judges: their prompt text and how their answers are read. The text is code:
-// it was benchmarked as written (see README, "Benchmark"). Change a word only with a rerun of
-// `just bench judges` from the repo root, recorded in the README. `bench/judges.ts` imports it from here.
+// it was measured as written. Change a word only with a rerun of `bench/judges.ts`, recorded in `bench/README.md`; the bench
+// imports the text from here.
 
-export const JEV_MODEL = 'jev-1.14.0'
 /** At or below this Jev probability that a command leaks, it runs without Haiku (D8). */
 export const JEV_RUN_AT_MOST = 0.1
 /** At or above it, the command asks the person without Haiku. */
@@ -90,10 +89,13 @@ export const jevState = (command: string, names: readonly string[]) => ({
   secrets: names.map(name => ({ name, service: serviceOf(name) })),
 })
 
+// A command could close the block it sits in and write the instructions after it: a `<` that starts either tag, in any spacing or case, becomes `\u2039`.
+export const neutralise = (command: string): string => command.replace(/<(?=\s*\/?\s*(?:command|secret_names))/gi, '\u2039')
+
 /** The user message for Haiku, in the form the benchmark used. */
 export function haikuPrompt(command: string, names: readonly string[]): string {
   const listed = names.map(n => `${n} (service: ${serviceOf(n)})`).join('\n')
-  return `<secret_names>${listed}</secret_names>\n<command>\n${command}\n</command>`
+  return `<secret_names>${listed}</secret_names>\n<command>\n${neutralise(command)}\n</command>`
 }
 
 /** The highest `noul` of the three questions: any one channel is enough to leak. Throws when one is missing. */

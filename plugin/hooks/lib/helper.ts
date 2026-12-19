@@ -113,8 +113,6 @@ const word = (text: string): string => (SAFE_WORD.test(text) ? text : shellQuote
 
 export type Run = { ticket: string; names: readonly string[]; root: string; main: string | null; command: string }
 
-export const isTicket = (text: string): boolean => /^[0-9a-f]{32}$/.test(text)
-
 const after = (ticket: string): string => `; ss=$?; cd -- "$(${shellQuote(HELPER)} cwd ${ticket})"; (exit $ss)`
 
 /** The Bash command that runs the model's command through the helper (docs/protocol.md, "Running a command"): the command stays whole and readable inside its quotes. */

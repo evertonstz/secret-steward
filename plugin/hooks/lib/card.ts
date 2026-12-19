@@ -1,6 +1,7 @@
 import { quoted } from './dialogs.js'
 import type { Digest } from './digest.js'
 import { abbreviation, type Briefed, type Cut, RULE_TEXT_MAX, type RuleKind, secretBrief } from './rules.js'
+import { asBlock, visible } from './visible.js'
 
 // The AskUserQuestion tree may use 12 rows on the terminal, counted at 40 columns whatever the real width; the border takes two
 // rows and, with its padding, four columns, so a Text counts at 36. Measured with the test kit: the largest card is refused at 40.
@@ -22,9 +23,6 @@ export type CardRow = { label?: string; text: string; tone: Tone; bold?: true }
 export type Card = { rows: CardRow[]; rest: string[] }
 
 export const padLabel = (label: string): string => label.padEnd(LABEL_WIDTH)
-
-/** One line: line breaks and tabs become a space, other control and format characters go. A card text is never more than one line. */
-export const flat = (text: string): string => text.replace(/[\t\n\r\v\f]/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '')
 
 const unitWidth = (code: number): number => (code < 0x80 ? 1 : 2)
 
@@ -48,7 +46,7 @@ export function cutWidth(text: string, max: number): string {
   return out
 }
 
-const rowLength = (r: CardRow): number => (r.label === undefined ? 0 : LABEL_WIDTH) + widthOf(flat(r.text))
+const rowLength = (r: CardRow): number => (r.label === undefined ? 0 : LABEL_WIDTH) + widthOf(visible(r.text))
 
 /** An upper bound of the rows the engine counts for a tree of these Texts. */
 export const countRows = (rows: readonly CardRow[]): number => rows.reduce((n, r) => n + Math.max(1, Math.ceil(rowLength(r) / ROW_WIDTH)), 0)
@@ -87,7 +85,7 @@ const ellipsis = (text: string, max: number): string => (widthOf(text) > max ? `
 
 const FROM_CLAUDE = ' (from Claude)'
 // The rule as a person must read it: quoted, on one line, marked when Claude wrote it.
-const ruleText = (r: CardRule): string => `${flat(quoted(r.text, RULE_TEXT_MAX))}${r.by === 'agent' ? FROM_CLAUDE : ''}`
+const ruleText = (r: CardRule): string => `${quoted(r.text, RULE_TEXT_MAX)}${r.by === 'agent' ? FROM_CLAUDE : ''}`
 const ruleInFull = (r: CardRule): string => `Rule ${r.id} of ${r.name} in full: ${ruleText(r)}`
 
 /** What stays in the card at one step of fitting it. `fit`: the first rule's text is cut to what the rows allow. */
@@ -116,10 +114,10 @@ function build(v: CardView, keep: Keep): Card {
   }
 
   const bottom: CardRow[] = []
-  const why = flat(v.leak?.why ?? '')
+  const why = visible(v.leak?.why ?? '')
   if (why !== '' && keep.why) bottom.push({ text: why, tone: 'plain' })
   if (v.hidden !== undefined && v.hidden > 0) bottom.push({ text: longCommand(v.hidden), tone: 'danger' })
-  const d = v.digest === undefined ? undefined : { does: flat(v.digest.does), risk: flat(v.digest.risk) }
+  const d = v.digest === undefined ? undefined : { does: visible(v.digest.does), risk: visible(v.digest.risk) }
   if (d !== undefined && (keep.does || keep.risk)) bottom.push({ text: SUMMARY_CAUTION, tone: 'dim' })
   if (d !== undefined && keep.does) bottom.push({ label: 'Does', text: d.does, tone: 'plain' })
   if (d !== undefined && keep.risk) bottom.push({ label: 'Risk', text: d.risk, tone: 'warn' })
@@ -134,7 +132,7 @@ function build(v: CardView, keep: Keep): Card {
       middle.push({ text: full, tone: 'plain' })
     } else {
       // Two quotes and the ellipsis (2 columns) take 4.
-      const inner = flat(quoted(first.text, RULE_TEXT_MAX)).slice(1, -1)
+      const inner = quoted(first.text, RULE_TEXT_MAX).slice(1, -1)
       middle.push({ text: `"${cutWidth(inner, room - 4)}…"`, tone: 'plain' })
       rest.push(ruleInFull(first))
     }
@@ -158,7 +156,7 @@ export function cardFor(v: CardView): Card {
 
 /**
  * Every cause of the flagged command, whole, for the box on the command's own row: it has no row limit, so nothing is cut or
- * moved to the question. Every text is one line (`flat`); a rule is its own words, with no quotes and no mark of who wrote it.
+ * moved to the question. Every text is one line (`visible`); a rule is its own words, with no quotes and no mark of who wrote it.
  */
 export function boxRows(v: CardView): CardRow[] {
   const rows: CardRow[] = []
@@ -166,27 +164,24 @@ export function boxRows(v: CardView): CardRow[] {
   for (const [heading, group] of [['May break', v.rules.filter(r => r.unclear !== true)], ['Could not check', v.rules.filter(r => r.unclear === true)]] as const) {
     if (group.length === 0) continue
     rows.push({ text: `${heading} ${group.length} rule${group.length === 1 ? '' : 's'}`, tone: 'danger', bold: true })
-    for (const r of group) rows.push({ label: `${r.kind === 'block' ? 'Block rule' : 'Rule'} ${r.id}${several ? ` of ${r.name}` : ''}`, text: flat(r.text), tone: 'rule' })
+    for (const r of group) rows.push({ label: `${r.kind === 'block' ? 'Block rule' : 'Rule'} ${r.id}${several ? ` of ${r.name}` : ''}`, text: visible(r.text), tone: 'rule' })
   }
   if (v.leak !== undefined) {
     rows.push({ text: exposes(v), tone: 'danger', bold: true })
-    const why = flat(v.leak.why ?? '')
+    const why = visible(v.leak.why ?? '')
     if (why !== '') rows.push({ label: 'Why', text: why, tone: 'plain' })
   }
   if (v.keychain) rows.push({ text: KEYCHAIN_HEADING, tone: 'danger', bold: true })
   if (v.couldNot !== undefined) rows.push({ text: COULD_NOT[v.couldNot], tone: 'danger', bold: true })
   if (v.hidden !== undefined && v.hidden > 0) rows.push({ text: longCommand(v.hidden), tone: 'danger' })
   if (v.digest !== undefined) {
-    rows.push({ label: 'Does', text: flat(v.digest.does), tone: 'plain' }, { label: 'Risk', text: flat(v.digest.risk), tone: 'warn' }, { text: SUMMARY_CAUTION, tone: 'dim' })
+    rows.push({ label: 'Does', text: visible(v.digest.does), tone: 'plain' }, { label: 'Risk', text: visible(v.digest.risk), tone: 'warn' }, { text: SUMMARY_CAUTION, tone: 'dim' })
   }
   return rows
 }
 
 /** A box label as drawn: up to 6 characters pad to 8 columns, a longer one gets two spaces. */
 export const boxLabel = (label: string): string => (label.length <= 6 ? label.padEnd(8) : `${label}  `)
-
-// Every line of the command starts with `| `: a command is untrusted text and could imitate the plugin's own rows.
-const asBlock = (command: string): string => command.split('\n').map(l => `| ${l}`).join('\n')
 
 export const fullQuestion = (reason: string, shown: string): string => `${reason}\n\n${asBlock(shown)}\n\n${ASK_QUESTION}`
 
@@ -207,10 +202,10 @@ export const commandView = (command: string): { shown: string; hidden: number } 
   return { shown: text, hidden }
 }
 
-// Control and format characters (bidi, zero-width, C1) could redraw the dialog or reorder its text. Newline and tab stay in a command.
-export const cleanCommand = (text: string): string => text.replace(/[\p{Cc}\p{Cf}]/gu, c => (c === '\n' || c === '\t' ? c : ''))
-
-/** The person's typed words on one line, free of control and format characters. */
+/**
+ * The person's typed words on one line, for the agent. Hiding characters go instead of being shown by their number: these words are
+ * masked again afterwards, and a number in the middle of a value would keep it from being found.
+ */
 export const cleanWords = (text: string): string =>
   text
     .replace(/[\t\n\r\v\f]/g, ' ')

@@ -1,10 +1,10 @@
-// Which local files a shell command runs or reads as code, so the rules judge can read them with the command (0.4.0).
+// Which local files a shell command runs or reads as code, so the rules judge can read them with the command.
 // Pure and conservative: a path is returned only when it is fully known from the command's own text. Anything built at
 // run time (an unknown variable, a glob, a backtick, a brace list) is skipped. Only source-like extensions are ever
 // returned: never .env, .json, keys or a file with no extension. The shell reading lives in `shell.ts`; this file is the
 // policy: which programs read or write which files, and what the judge is told about a file it is not shown.
 
-import { absolute, basename, type Ctx, type Hooks, metaIncludes, normalise, scan, U } from './shell.js'
+import { absolute, basename, type Ctx, type Hooks, metaIncludes, normalise, scan, scanSub, U } from './shell.js'
 
 export const FILE_MAX = 16000
 export const FILES_MAX = 4
@@ -14,13 +14,18 @@ export const NOT_SHOWN_MAX = 8
 export const COMMAND_MAX = 20000
 /** A file over this many bytes is not read. */
 export const FILE_BYTES_MAX = 1_000_000
+/** How many levels of `eval '...'` and `bash -c '...'` inside each other are read: each one reads the rest of the text again. */
+const CODE_DEPTH_MAX = 4
 
 export const NOT_SHOWN = '[not shown]'
 export const NOT_SHOWN_STALE = '[not shown: the command changes this file before using it; judge what the command writes to it]'
 
+/** Stands for the files that the reader saw the command run or read as code without being able to tell which. It does not see every one: not a program with no source extension run by its path, nor what `xargs` or `find -exec` start. */
+export const UNRESOLVED = 'a script this command runs (which file it is could not be read from the command)'
+
 export type RuleFile = { path: string; text: string }
-/** One referenced path: `read` (one of the first four), `over` (past the cap) or `stale` (the command changes it first). */
-export type FilePlan = { path: string; use: 'read' | 'over' | 'stale' }[]
+/** One referenced path: `read` (one of the first four), `over` (past the cap) or `stale` (the command changes it first). At most one is `unresolved`, and it comes first. */
+export type FilePlan = { path: string; use: 'read' | 'over' | 'stale' | 'unresolved' }[]
 
 const EXT = /\.(sql|sh|bash|zsh|py|js|mjs|cjs|ts|mts|cts|rb|pl|jq)$/i
 const INTERPRETER = /^(node|tsx|ts-node|bun|deno|python[0-9.]*|bash|sh|zsh|ruby|perl)$/
@@ -30,13 +35,16 @@ const INLINE_SHELL = /^-[a-zA-Z]*c$/
 const INLINE_OTHER = /^(-[a-zA-Z]*[cemEp]|--eval|--print|--command)$/
 // Programs whose -f / --file is not a script to run (a force flag, a follow flag, a tar or compose file).
 const NOT_A_SCRIPT_FLAG = new Set(['rm', 'cp', 'mv', 'ln', 'tail', 'git', 'cut', 'tar', 'curl', 'docker', 'kubectl', 'grep'])
-const GIT_REWRITES = new Set(['checkout', 'restore', 'pull', 'apply', 'stash', 'reset', 'merge', 'rebase', 'switch'])
+const GIT_REWRITES = new Set(['checkout', 'restore', 'pull', 'apply', 'stash', 'reset', 'merge', 'rebase', 'switch', 'cherry-pick', 'revert', 'am'])
+const COPIES = new Set(['cp', 'gcp', 'mv', 'gmv', 'ln', 'install', 'rsync', 'ditto', 'scp'])
+// Programs that change the files they are given.
+const CHANGES = new Set(['tee', 'sponge', 'truncate', 'ed', 'ex'])
 
 /** True when a path (a link's target, say) ends in a source extension the judge may read. */
 export const isSourcePath = (path: string): boolean => EXT.test(path)
 
 type Ref = { path: string; stale: boolean }
-type Facts = { refs: Ref[]; writes: Set<string>; dirty: string[] }
+type Facts = { refs: Ref[]; writes: Set<string>; dirty: string[]; unresolved: boolean }
 
 /** A cut file ends with a line saying how many characters are not shown. */
 export function cutFile(text: string): string {
@@ -49,13 +57,30 @@ const underAny = (p: string, dirs: Iterable<string>): boolean => {
 }
 
 function policy(facts: Facts): Hooks {
+  let depth = 0
   const read = (word: string | undefined, ctx: Ctx): void => {
     const p = absolute(word, ctx)
     if (p !== null && EXT.test(p)) facts.refs.push({ path: p, stale: underAny(p, facts.dirty) })
+    // A source file for sure, but in a folder or under a name that only the run knows.
+    else if (p === null && word !== undefined && EXT.test(word)) facts.unresolved = true
   }
   const write = (word: string | undefined, ctx: Ctx): void => {
     const p = absolute(word, ctx)
     if (p !== null) facts.writes.add(p)
+  }
+  /** A file that surely runs: one the judge cannot be shown must at least be named as missing. */
+  const script = (word: string, ctx: Ctx): void => {
+    const p = absolute(word, ctx)
+    if (p !== null && EXT.test(p)) read(word, ctx)
+    else facts.unresolved = true
+  }
+  /** Code in a word: `bash -c '...'`, `eval '...'`. It is read like the command itself; a part that is only known at run time may be any command. */
+  const code = (text: string, ctx: Ctx, inSubst: boolean): void => {
+    if (depth >= CODE_DEPTH_MAX || new RegExp(`(?:^|[;&|\\n(])\\s*${U}`).test(text)) facts.unresolved = true
+    if (depth >= CODE_DEPTH_MAX) return
+    depth++
+    scanSub(text, ctx, inSubst)
+    depth--
   }
   // Every file under a folder may be different from here on (git checkout, tar x, unzip, wget): later reads there are stale.
   const dirty = (dir: string | null | undefined): void => {
@@ -69,13 +94,38 @@ function policy(facts: Facts): Hooks {
     return undefined
   }
 
-  const interpreter = (prog: string, args: readonly string[], ctx: Ctx): void => {
-    const inline = SHELL.test(prog) ? INLINE_SHELL : INLINE_OTHER
-    const rest = (prog === 'deno' || prog === 'bun') && args[0] === 'run' ? args.slice(1) : args
-    for (const w of rest) {
-      if (!w.startsWith('-')) return read(w, ctx)
-      if (inline.test(w)) return
+  const interpreter = (prog: string, args: readonly string[], ctx: Ctx, inSubst: boolean): void => {
+    const isShell = SHELL.test(prog)
+    const inline = isShell ? INLINE_SHELL : INLINE_OTHER
+    const manages = prog === 'deno' || prog === 'bun'
+    const rest = manages && args[0] === 'run' ? args.slice(1) : args
+    for (const [i, w] of rest.entries()) {
+      if (!w.startsWith('-')) {
+        // `bun install`, `deno task x`: a word of its own, not a file.
+        if (manages && !w.includes('/') && !EXT.test(w)) return
+        script(w, ctx)
+        // After a flag this may have been the flag's value (`node -r ./a.js x.js`), and the next word the script.
+        const next = rest[i + 1]
+        if (i > 0 && next !== undefined && EXT.test(next)) read(next, ctx)
+        return
+      }
+      if (!inline.test(w)) continue
+      const text = rest[i + 1]
+      if (!isShell || text === undefined) return
+      // A new shell: a variable that is not exported is not known there.
+      const vars = ctx.vars
+      ctx.vars = new Map()
+      code(text, ctx, inSubst)
+      ctx.vars = vars
+      return
     }
+  }
+
+  const evaluate = (text: string, ctx: Ctx, inSubst: boolean): void => {
+    code(text, ctx, inSubst)
+    // It runs in this shell, so a folder or a variable it sets holds afterwards.
+    if (/\b(?:cd|pushd|popd)\b/.test(text)) ctx.cwd = null
+    if (text.includes('=')) ctx.vars.clear()
   }
 
   const gitDirty = (args: readonly string[], ctx: Ctx): void => {
@@ -91,11 +141,12 @@ function policy(facts: Facts): Hooks {
   /** Programs that change files: what is on disk now is not what the command will use. */
   const writers = (prog: string, args: readonly string[], plain: readonly string[], ctx: Ctx): void => {
     const target = valueOf(args, '-t', '--target-directory')
-    if (prog === 'tee') for (const a of plain) write(a, ctx)
-    else if (prog === 'cp' || prog === 'mv' || prog === 'ln' || prog === 'install' || prog === 'rsync') write(target ?? plain.at(-1), ctx)
+    if (CHANGES.has(prog)) for (const a of plain) write(a, ctx)
+    else if (COPIES.has(prog)) write(target ?? plain.at(-1), ctx)
+    else if (prog === 'openssl') write(valueOf(args, '-out'), ctx)
     else if (prog === 'patch') write(plain[0], ctx)
-    else if (prog === 'sed' || prog === 'perl') {
-      if (args.some(a => /^-[a-zA-Z]*i/.test(a) || (prog === 'sed' && /^--in-place(=|$)/.test(a)))) for (const a of plain) write(a, ctx)
+    else if (prog === 'sed' || prog === 'gsed' || prog === 'perl') {
+      if (args.some(a => /^-[a-zA-Z]*i/.test(a) || (prog !== 'perl' && /^--in-place(=|$)/.test(a)))) for (const a of plain) write(a, ctx)
     } else if (prog === 'wget') {
       const o = valueOf(args, '-O', '--output-document')
       if (o !== undefined) write(o, ctx)
@@ -130,8 +181,10 @@ function policy(facts: Facts): Hooks {
       if (w.startsWith('of=') && prog === 'dd') write(w.slice(3), ctx)
     }
     writers(prog, args, plain, ctx)
-    if (prog === 'source' || prog === '.') read(args[0], ctx)
-    else if (INTERPRETER.test(prog)) interpreter(prog, args, ctx)
+    if (prog === 'source' || prog === '.') {
+      if (args[0] !== undefined) script(args[0], ctx)
+    } else if (prog === 'eval') evaluate(args.join(' '), ctx, inSubst)
+    else if (INTERPRETER.test(prog)) interpreter(prog, args, ctx, inSubst)
     else if (prog === 'cat' && (pipes || inSubst)) for (const a of plain) read(a, ctx)
     // A program run by path: ./run.sh, scripts/run.sh. A bare name comes from PATH and is not a file here.
     if (name.includes('/') && EXT.test(name)) read(name, ctx)
@@ -142,20 +195,23 @@ function policy(facts: Facts): Hooks {
 /**
  * Every source file `command` runs or reads as code, in the order the command uses them, deduplicated: the first
  * `FILES_MAX` are `read`, the rest `over`, and one the command itself changes first is `stale` (what is on disk is not
- * what runs). Never throws; a command over `COMMAND_MAX` characters gives none.
+ * what runs). Never throws. A script it cannot name, a command over `COMMAND_MAX` characters and a reader that gives up
+ * add one `unresolved` entry: the judge must know that something was not shown.
  */
 export function planFiles(command: string, cwd: string, home: string): FilePlan {
-  if (command.length > COMMAND_MAX) return []
+  const unknown: FilePlan = [{ path: UNRESOLVED, use: 'unresolved' }]
+  if (command.length > COMMAND_MAX) return unknown
   try {
-    const facts: Facts = { refs: [], writes: new Set(), dirty: [] }
+    const facts: Facts = { refs: [], writes: new Set(), dirty: [], unresolved: false }
     const ctx: Ctx = { home, vars: new Map(), cwd: cwd.startsWith('/') ? normalise(cwd) : null, frames: [], orSpan: null, hooks: policy(facts) }
     scan(command, ctx, false)
     const stale = new Map<string, boolean>()
     for (const r of facts.refs) stale.set(r.path, (stale.get(r.path) ?? false) || r.stale || underAny(r.path, facts.writes))
     let shown = 0
-    return [...stale].map(([path, isStale]) => ({ path, use: isStale ? 'stale' : shown++ < FILES_MAX ? 'read' : 'over' }))
+    const found: FilePlan = [...stale].map(([path, isStale]) => ({ path, use: isStale ? 'stale' : shown++ < FILES_MAX ? 'read' : 'over' }))
+    return facts.unresolved ? [...unknown, ...found] : found
   } catch {
-    return []
+    return unknown
   }
 }
 
@@ -165,7 +221,7 @@ export const referencedFiles = (command: string, cwd: string, home: string): str
 
 /**
  * What the judge is given: each `read` path with its text when there is one, and every other referenced path (past the
- * cap, stale, or with no text) as an entry that says it was not shown, at most `NOT_SHOWN_MAX` of those. `texts` are the
+ * cap, stale, unresolved, or with no text) as an entry that says it was not shown, at most `NOT_SHOWN_MAX` of those. `texts` are the
  * texts as they are to be sent (already masked and cut).
  */
 export function assembleFiles(plan: FilePlan, texts: ReadonlyMap<string, string>): RuleFile[] {

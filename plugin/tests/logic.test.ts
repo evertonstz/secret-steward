@@ -4,14 +4,14 @@ import { parseCommand } from '../hooks/lib/command.js'
 import { resolveConfig } from '../hooks/lib/config.js'
 import { afterHaiku, afterJev } from '../hooks/lib/decide.js'
 import { checkDescription, DESCRIPTION_MAX } from '../hooks/lib/describe.js'
-import { DIGEST_LABEL, digestBlock, digestLines, digestPrompt, parseDigest } from '../hooks/lib/digest.js'
-import { HELPER, isTicket, KEYCHAIN_READ, listingOf, mentionsHelper, parseAnswer, secretOf, shellQuote, statusOk, unwrapCommand, usedAsVariable, wrapCommand } from '../hooks/lib/helper.js'
+import { cutDigest, DIGEST_LABEL, digestBlock, digestLines, digestPrompt, parseDigest } from '../hooks/lib/digest.js'
+import { HELPER, KEYCHAIN_READ, listingOf, mentionsHelper, parseAnswer, secretOf, shellQuote, statusOk, unwrapCommand, usedAsVariable, wrapCommand } from '../hooks/lib/helper.js'
 import { haikuPrompt, JEV_QUESTIONS_V2, jevState, parseHaiku, parseJev, serviceOf } from '../hooks/lib/judges.js'
 import { appendLog, LOG_MAX, type LogEntry } from '../hooks/lib/log.js'
 import { findNames, isName, mintName } from '../hooks/lib/names.js'
 import { checkPrograms, type Grant, isUsable, isWeaker, pathCovers, type Secret, stricter, usable, widensPrograms, type Workspace } from '../hooks/lib/registry.js'
 import { assembleFiles, cutFile, FILE_MAX, FILES_MAX, NOT_SHOWN, NOT_SHOWN_MAX, NOT_SHOWN_STALE, planFiles, referencedFiles, selectFiles } from '../hooks/lib/files.js'
-import { ASK_QUESTION, BOX_QUESTION, boxLabel, boxQuestion, boxRows, CARD_ROWS, type Card, cardFor, type CardView, cleanCommand, cleanWords, commandView, countRows, deniedReason, fullQuestion, shortQuestion } from '../hooks/lib/card.js'
+import { ASK_QUESTION, BOX_QUESTION, boxLabel, boxQuestion, boxRows, CARD_ROWS, type Card, cardFor, type CardView, cleanWords, commandView, countRows, deniedReason, fullQuestion, shortQuestion } from '../hooks/lib/card.js'
 import { changeNote, LIST_HINT } from '../hooks/lib/changes.js'
 import { listRows, listText } from '../hooks/lib/list.js'
 import { GRANT_FOLDER, GRANT_REPO, grantDialog, KEEP_RULES, levelDialog, NO_RULES, removeDialog, requestDialog, revokeDialog, ruleAddDialog, updateDialog } from '../hooks/lib/dialogs.js'
@@ -33,7 +33,6 @@ import {
   RULES_GUIDE,
   RULES_MAX,
   RULES_SYSTEM,
-  rulesFrom,
   rulesOf,
   rulesPrompt,
   ruleUnclear,
@@ -42,9 +41,7 @@ import {
   staleNote,
 } from '../hooks/lib/rules.js'
 
-import { askCauses, askReason, HELP, promptSection, secretLines, TOOL_DESCRIPTION, TOOLS, usedLine, warningLines } from '../hooks/lib/text.js'
-
-const FAKE = 'fake-secret-value-123456'
+import { askCauses, HELP, promptSection, secretLines, TOOL_DESCRIPTION, TOOLS, usedLine, warningLines } from '../hooks/lib/text.js'
 
 /** A rand that walks a list, then repeats its last number. */
 const walk = (...values: number[]) => {
@@ -125,7 +122,7 @@ test('pathCovers: equal, child, sibling prefix and trailing slash', () => {
   expect(pathCovers('/', '/a')).toBe(true)
 })
 
-const secret = (name: string, home: string): Secret => ({ name, base: name.slice(0, -7), description: 'd', home, createdAt: 1, by: 'agent', level: 'open', rules: [], programs: [], locks: [] })
+const secret = (name: string, home: string): Secret => ({ name, base: name.slice(0, -7), description: 'd', home, createdAt: 1, by: 'agent', describedBy: 'agent', level: 'open', rules: [], programs: [], locks: [] })
 const WS: Workspace = { root: '/w/repo-wt', mainRoot: '/w/repo' }
 
 test('isUsable: home, path grant, repo grant and none', () => {
@@ -228,7 +225,7 @@ test('parseCommand reports a missing or malformed argument', () => {
   expect(parseCommand('set bad')).toHaveProperty('error')
 })
 
-// ---- log, config, text ----
+// ---- log, options, dialogs, the prompt section and the digest ----
 
 test('appendLog keeps LOG_MAX entries and caps why', () => {
   let log: LogEntry[] = []
@@ -276,7 +273,7 @@ test('the five tools are named, described and schema-closed, and say what asks t
 })
 
 test('secretLines: usable and not usable, with the grant hint, and the empty store', () => {
-  const mk = (name: string, description: string, home: string): Secret => ({ name, base: 'X', description, home, createdAt: 0, by: 'person', level: 'open', rules: [], programs: [], locks: [] })
+  const mk = (name: string, description: string, home: string): Secret => ({ name, base: 'X', description, home, createdAt: 0, by: 'person', describedBy: 'person', level: 'open', rules: [], programs: [], locks: [] })
   const ws: Workspace = { root: '/work/a', mainRoot: null }
   const text = secretLines([mk('GH_TOKEN_x7k2p9', 'GitHub token', '/work/a'), mk('AWS_KEY_a1b2c3', 'AWS key', '/else')], [], ws)
   expect(text).toBe(
@@ -398,12 +395,11 @@ test('parseDigest gives undefined when a line is missing or empty', () => {
   expect(parseDigest('')).toBeUndefined()
 })
 
-test('parseDigest strips control characters and cuts each line to 600 characters with an ellipsis', () => {
-  const d = parseDigest(`Does: a\u0007b\u001b[31mc\tz\nRisk: ${'x'.repeat(900)}`)!
+test('parseDigest strips control characters, and cutDigest cuts each line to 600 characters with an ellipsis', () => {
+  const d = cutDigest(parseDigest(`Does: a\u0007b\u001b[31mc\tz\nRisk: ${'x'.repeat(900)}`)!)
   expect(d.does).not.toMatch(/[\u0000-\u001f\u007f]/)
   expect(d.risk.length).toBe(600)
   expect(d.risk.endsWith('\u2026')).toBe(true)
-  expect(parseDigest(`Does: ${'y'.repeat(600)}\nRisk: r`)!.does).toBe('y'.repeat(600))
 })
 
 test('digestLines joins the two lines', () => {
@@ -426,13 +422,6 @@ test('digestBlock labels the lines as model text', () => {
   expect(digestBlock({ does: 'a', risk: 'b' })).toBe(`${DIGEST_LABEL}\nDoes: a\nRisk: b`)
   expect(DIGEST_LABEL).toBe('Summary of the command by a model (may be wrong):')
   expect(DIGEST_LABEL).not.toContain('Haiku')
-})
-
-test('askReason orders the sentence, the why, then the digest block', () => {
-  expect(askReason(['N_aaaaaa'], 'Haiku: leak', 'BLOCK')).toBe(
-    'secret-steward: this command may expose N_aaaaaa (the value could be printed, saved or sent elsewhere).\nHaiku: leak\nBLOCK',
-  )
-  expect(askReason(['N_aaaaaa'], 'Haiku: leak')).toBe('secret-steward: this command may expose N_aaaaaa (the value could be printed, saved or sent elsewhere). Haiku: leak')
 })
 
 test('digestPrompt neutralises delimiters inside the command', () => {
@@ -465,16 +454,6 @@ test('parseDigest needs exactly one Does line and one Risk line', () => {
   expect(parseDigest('Does: a\nRisk: b\nRisk: c')).toBeUndefined()
   expect(parseDigest('Does: a\nDoes: z\nRisk: b')).toBeUndefined()
   expect(parseDigest('Does: a Risk: b')).toBeUndefined()
-})
-
-test('parseDigest masks before the cut, so a value across the cut leaves no prefix', () => {
-  const value = 'tok-abcdefghij-0123456789'
-  const mask = (t: string) => t.split(value).join('[x]')
-  const risk = `${'r'.repeat(130)}${value} end`
-  const d = parseDigest(`Does: ${value} here\nRisk: ${risk}`, mask)!
-  expect(d.does).toBe('[x] here')
-  expect(d.risk).not.toContain('tok-')
-  expect(d.risk.length).toBeLessThanOrEqual(140)
 })
 
 // ---- rules (D27, D28, D29) ----
@@ -521,16 +500,15 @@ test('fingerprint changes with the description, a rule text and a rule kind, and
   expect(fingerprint({ ...base, description: 'GitHub token 2' })).not.toBe(fingerprint(base))
   expect(fingerprint({ ...base, rules: [{ ...base.rules[0]!, text: 'no master' }] })).not.toBe(fingerprint(base))
   expect(fingerprint({ ...base, rules: [{ ...base.rules[0]!, kind: 'ask' as const }] })).not.toBe(fingerprint(base))
-  expect(fingerprint({ description: 'GitHub token' })).toBe(fingerprint({ description: 'GitHub token', rules: [] }))
 })
 
 test('rulesOf numbers the rules of the named secrets rule_1..n in order', () => {
   const mk = (name: string, rules: { id: number; kind: 'block' | 'ask'; text: string }[]): Secret => ({
-    name, base: 'X', description: 'd', home: '/h', createdAt: 0, by: 'person', level: 'open', programs: [], locks: [], rules: rules.map(r => ({ ...r, by: 'agent' as const, at: 1 })),
+    name, base: 'X', description: 'd', home: '/h', createdAt: 0, by: 'person', describedBy: 'person', level: 'open', programs: [], locks: [], rules: rules.map(r => ({ ...r, by: 'agent' as const, at: 1 })),
   })
   const a = mk('A_TOKEN_aaaaaa', [{ id: 1, kind: 'block', text: 'one' }, { id: 3, kind: 'ask', text: 'three' }])
   const b = mk('B_TOKEN_bbbbbb', [{ id: 1, kind: 'ask', text: 'other' }])
-  const none: Secret = { name: 'C_TOKEN_cccccc', base: 'C', description: 'd', home: '/h', createdAt: 0, by: 'person', level: 'open', rules: [], programs: [], locks: [] }
+  const none: Secret = { name: 'C_TOKEN_cccccc', base: 'C', description: 'd', home: '/h', createdAt: 0, by: 'person', describedBy: 'person', level: 'open', rules: [], programs: [], locks: [] }
   expect(rulesOf([a, b, none], ['B_TOKEN_bbbbbb', 'A_TOKEN_aaaaaa', 'C_TOKEN_cccccc'])).toEqual([
     { key: 'rule_1', name: 'B_TOKEN_bbbbbb', id: 1, kind: 'ask', text: 'other' },
     { key: 'rule_2', name: 'A_TOKEN_aaaaaa', id: 1, kind: 'block', text: 'one' },
@@ -650,9 +628,9 @@ test('refusalReason: the first reasons name the rule; the third and later tell t
 })
 
 test('staleNote and secretLines show the rules; the prompt section tells a refusal is to be followed', () => {
-  const s: Secret = { name: 'GH_TOKEN_x7k2p9', base: 'GH_TOKEN', description: 'GitHub', home: '/h', createdAt: 0, by: 'person', level: 'open', programs: [], locks: [], rules: [{ id: 2, kind: 'ask', text: 'staging only', by: 'agent', at: 1 }] }
+  const s: Secret = { name: 'GH_TOKEN_x7k2p9', base: 'GH_TOKEN', description: 'GitHub', home: '/h', createdAt: 0, by: 'person', describedBy: 'person', level: 'open', programs: [], locks: [], rules: [{ id: 2, kind: 'ask', text: 'staging only', by: 'agent', at: 1 }] }
   expect(staleNote(s)).toContain('2 (ask) "staging only"')
-  expect(staleNote({ ...s, rules: undefined })).toContain('no rules')
+  expect(staleNote({ ...s, rules: [] })).toContain('no rules')
   expect(secretLines([s], [], { root: '/h', mainRoot: null })).toBe('GH_TOKEN_x7k2p9: GitHub (usable here)\n  level: no prompt\n  rule 2 (ask): staging only')
   const section = promptSection([s])
   expect(section).toContain('  rule 2 (ask): staging only')
@@ -718,21 +696,13 @@ test('the rule error for a secret shape says a long unbroken word counts, and wh
   expect(r.error).toContain('shorten or split')
 })
 
-test('rulesFrom reads a rules field tolerantly: a non-array is none, a row without string text is dropped, an unknown kind is block', () => {
-  expect(rulesFrom({})).toEqual([])
-  expect(rulesFrom({ rules: 'oops' })).toEqual([])
-  expect(rulesFrom({ rules: null })).toEqual([])
-  const got = rulesFrom({ rules: [{ id: 3, kind: 'ask', text: 'a', by: 'agent', at: 5 }, { kind: 'block' }, null, 5, { id: 'x', text: 7 }, { text: 'b', kind: 'weird' }] })
+test('secretOf reads a rules field tolerantly: a non-array is none, a row without string text is dropped, an unknown kind is block', () => {
+  const rulesIn = (rules: unknown) => secretOf({ name: CN, rules })!.rules
+  expect(rulesIn(undefined)).toEqual([])
+  expect(rulesIn('oops')).toEqual([])
+  expect(rulesIn(null)).toEqual([])
+  const got = rulesIn([{ id: 3, kind: 'ask', text: 'a', by: 'agent', at: 5 }, { kind: 'block' }, null, 5, { id: 'x', text: 7 }, { text: 'b', kind: 'weird' }])
   expect(got.map(r => [r.id, r.kind, r.text])).toEqual([[3, 'ask', 'a'], [6, 'block', 'b']])
-  expect(fingerprint({ description: 'd', rules: 'oops' as never })).toBe(fingerprint({ description: 'd' }))
-})
-
-test('checkRule refuses control and format characters with a clear error', () => {
-  for (const bad of ['a\u200bb', 'a\u202eb', 'a\u0007b', 'a\u2028b', 'a\u2029b', 'a\u00adb', 'a\ufeffb']) {
-    const r = checkRule(bad) as { error?: string }
-    expect(r.error).toContain('control or format characters')
-  }
-  expect(checkRule('plain text, with accents: \u00e9')).toHaveProperty('text')
 })
 
 test('refusalReason does not point to /secret allow when nobody can type', () => {
@@ -745,7 +715,7 @@ test('refusalReason does not point to /secret allow when nobody can type', () =>
   expect(refusalReason(r, 1, false)).toBe(refusalReason(r, 1))
 })
 
-// ---- 0.4.0: the secret is not exported (D27/D28 follow-up) ----
+// ---- the secret is not exported ----
 
 test('the prompt section says the variable lives only in the command\'s own shell and how to pass it', () => {
   const p = promptSection([{ name: 'GH_TOKEN_x7k2p9', description: 'GitHub token for gh', rules: [], level: 'open', programs: [] }])
@@ -757,7 +727,7 @@ test('the prompt section says the variable lives only in the command\'s own shel
   expect(p).toContain('process.env or os.environ')
 })
 
-// ---- 0.4.0: referencedFiles ----
+// ---- which files a command runs ----
 
 const HOME = '/fake/user'
 const CWD = '/work/proj'
@@ -918,7 +888,7 @@ test('referencedFiles: a command with nothing to read, or one that is not text, 
   expect(refs('psql -f')).toEqual([])
 })
 
-// ---- 0.4.0: cutFile and rulesPrompt with files ----
+// ---- files in the rules prompt ----
 
 test('cutFile keeps a short file and cuts a long one at FILE_MAX with a line saying how much is not shown', () => {
   expect(FILE_MAX).toBe(16000)
@@ -990,7 +960,7 @@ test('selectFiles keeps only the available files the command references, in the 
   ])
 })
 
-// ---- 0.4.0 round 2: referencedFiles state, keywords, stale directories ----
+// ---- the reader's state, keywords and stale folders ----
 
 test('referencedFiles: a subshell keeps its own cwd and variables; reads and writes inside still count', () => {
   expect(refs('(cd /w; psql -f a.sql); psql -f b.sql')).toEqual(['/w/a.sql', '/work/proj/b.sql'])
@@ -1061,7 +1031,7 @@ test('referencedFiles: a git command that rewrites files drops the reads that co
   expect(refs('git -C /w pull && psql -f /w2/q.sql')).toEqual(['/w2/q.sql'])
 })
 
-// ---- 0.4.0 round 3 ----
+// ---- what may not have run, writers and wrappers ----
 
 test('referencedFiles: a cd or assignment is trusted only when it surely ran in this shell', () => {
   expect(refs('case $x in a) cd /z;; esac; psql -f c.sql')).toEqual([])
@@ -1313,7 +1283,7 @@ test('the full question stands alone: the reason with every cause and the digest
 })
 
 test('deniedReason: the causes, no rules and no words', () => {
-  const r = deniedReason({ causes: `this command may expose ${CN} (the value could be printed).`, secrets: [{ name: CN, description: 'GitHub token' }] })
+  const r = deniedReason({ causes: `this command may expose ${CN} (the value could be printed).`, secrets: [{ name: CN, description: 'GitHub token', rules: [] }] })
   expect(r).toBe(
     `secret-steward: the person did not approve this command, so it did not run. Why it was flagged: this command may expose ${CN} (the value could be printed). ${CN}: GitHub token. Do not run it again or do the same thing another way. Continue with the rest of the task; if you need this command, change it to follow the rules or ask the person.`,
   )
@@ -1337,7 +1307,7 @@ test('deniedReason: each named secret has its description beside every rule, wit
   ]
   const r = deniedReason({
     causes: 'c.',
-    secrets: [{ name: CN, description: 'GitHub token for gh', rules }, { name: 'OTHER_KEY_abcdef', description: 'Other key' }, { name: 'AWS_KEY_a1b2c3', description: 'AWS key.', rules: [{ id: 1, kind: 'ask' as const, text: 'read only', by: 'person' as const, at: 1 }] }],
+    secrets: [{ name: CN, description: 'GitHub token for gh', rules }, { name: 'OTHER_KEY_abcdef', description: 'Other key', rules: [] }, { name: 'AWS_KEY_a1b2c3', description: 'AWS key.', rules: [{ id: 1, kind: 'ask' as const, text: 'read only', by: 'person' as const, at: 1 }] }],
   })
   expect(r).toContain(` ${CN}: GitHub token for gh. Its rules: 1 (block) "never push to main"; 2 (ask) "staging only".`)
   expect(r).toContain(' AWS_KEY_a1b2c3: AWS key. Its rules: 1 (ask) "read only".')
@@ -1374,16 +1344,11 @@ test('commandView: a command over 24 lines is cut to 24 lines at most, its last 
   expect(commandView(lines.slice(0, 25).join('\n')).hidden).toBeGreaterThan(0)
 })
 
-test('cleanCommand removes bidi, zero-width and control characters but keeps newline and tab', () => {
-  const dirty = `echo a‮b​c\u0007d\re⁦f﻿g­h\n\tdone`
-  expect(cleanCommand(dirty)).toBe('echo abcdefgh\n\tdone')
-})
-
 test('cleanWords removes control and format characters and collapses white space', () => {
   expect(cleanWords('  use‮  staging\n\n please​  ')).toBe('use staging please')
 })
 
-// ---- review round: width, imitation, marks ----
+// ---- width, imitation and marks ----
 
 const CJK = '\u6f22'.repeat(240)
 const EMOJI = '\u{1F600}'.repeat(120)
@@ -1411,7 +1376,7 @@ test('cardFor: a newline in the leak why or the rule text is one line in the car
   const c = cardFor(view({ leak: { why: 'could not check:\n\tboom\u202E\nagain' }, rules: [cardRule(1, 'ask', 'a\nb')], digest: BIG_DIGEST }))
   for (const r of c.rows) expect(r.text).not.toMatch(/[\n\t\u202E]/)
   for (const l of c.rest) expect(l).not.toContain('\n')
-  expect([...c.rows.map(r => r.text), ...c.rest].some(t => t.endsWith('could not check:  boom again'))).toBe(true)
+  expect([...c.rows.map(r => r.text), ...c.rest].some(t => t.endsWith('could not check:  boom\\u{202e} again'))).toBe(true)
 })
 
 test('cardFor: many mixed views never count past 10 rows and never hold a newline', () => {
@@ -1470,7 +1435,7 @@ test('both questions put the command in its own `| ` block, so a command cannot 
   expect(full.endsWith('\n\nRun this command?')).toBe(true)
 })
 
-// ---- the approval box on the command's own row (0.5.1) ----
+// ---- the box on the command's own row ----
 
 const caution = { text: 'Summary by a model, may be wrong', tone: 'dim' } as const
 const OTHER = 'AWS_KEY_a1b2c3'
@@ -1559,13 +1524,13 @@ test('boxRows: eight rules of 240 characters are eight whole rows', () => {
   expect(rows.slice(1).map(r => r.text)).toEqual(rules.map(r => r.text))
 })
 
-test('boxRows: a newline, bidi or control character in a rule, the why or the digest still gives one clean line', () => {
+test('boxRows: a newline, bidi or control character in a rule, the why or the digest still gives one line with nothing hidden', () => {
   const rows = boxRows(view({ rules: [cardRule(1, 'ask', 'line one\nline\ttwo\u202E\u0007 end')], leak: { why: 'could not check:\nboom\u200B\nagain' }, digest: { does: 'does\nthis\u2066', risk: 'risk\nthat\u0000' } }))
   for (const r of rows) expect(/[\p{Cc}\p{Cf}]/u.test(`${r.label ?? ''}${r.text}`)).toBe(false)
-  expect(rows[1]!.text).toBe('line one line two end')
-  expect(rows.find(r => r.label === 'Why')!.text).toBe('could not check: boom again')
-  expect(rows.find(r => r.label === 'Does')!.text).toBe('does this')
-  expect(rows.find(r => r.label === 'Risk')!.text).toBe('risk that')
+  expect(rows[1]!.text).toBe('line one line two\\u{202e}\\u{7} end')
+  expect(rows.find(r => r.label === 'Why')!.text).toBe('could not check: boom\\u{200b} again')
+  expect(rows.find(r => r.label === 'Does')!.text).toBe('does this\\u{2066}')
+  expect(rows.find(r => r.label === 'Risk')!.text).toBe('risk that\\u{0}')
 })
 
 test('boxLabel: up to 6 characters pad to 8 columns, a longer label gets two spaces', () => {
@@ -1585,13 +1550,13 @@ test('boxQuestion: the red-box line, a blank line, and every command line behind
   expect(lines.filter(l => l.startsWith('Run this command?')).length).toBe(1)
 })
 
-// ---- 0.5.2: a whole summary, "could not check" rules, what the agent is told ----
+// ---- a whole summary, rules that could not be checked, what the agent is told ----
 
 const LONG_DIGEST = { does: 'd'.repeat(600), risk: 'r'.repeat(600) }
 const WIDE_DIGEST = { does: '漢'.repeat(600), risk: '\u{1F600}'.repeat(300) }
 
-test('parseDigest keeps 600 characters whole and cuts a longer line to 600 with an ellipsis', () => {
-  const d = parseDigest(`Does: ${'a'.repeat(600)}\nRisk: ${'b'.repeat(601)}`)!
+test('cutDigest keeps 600 characters whole and cuts a longer line to 600 with an ellipsis', () => {
+  const d = cutDigest({ does: 'a'.repeat(600), risk: 'b'.repeat(601) })
   expect(d.does).toBe('a'.repeat(600))
   expect(d.risk).toBe(`${'b'.repeat(599)}…`)
 })
@@ -1688,9 +1653,9 @@ test('askCauses: rules that may be broken read as before, unclear ones say it co
 test('secretBrief: the name, the description on one line and every rule, with no doubled end stop', () => {
   const rules = [{ id: 1, kind: 'block' as const, text: 'never push to main', by: 'person' as const, at: 1 }, { id: 2, kind: 'ask' as const, text: 'staging only', by: 'agent' as const, at: 1 }]
   expect(secretBrief({ name: CN, description: 'GitHub token for gh', rules })).toBe(`${CN}: GitHub token for gh. Its rules: 1 (block) "never push to main"; 2 (ask) "staging only".`)
-  expect(secretBrief({ name: CN, description: 'GitHub token.' })).toBe(`${CN}: GitHub token.`)
-  expect(secretBrief({ name: CN, description: 'Is it? Yes!' })).toBe(`${CN}: Is it? Yes!`)
-  expect(secretBrief({ name: CN, description: 'two\nlines‮\there  ok' })).toBe(`${CN}: two lines here ok.`)
+  expect(secretBrief({ name: CN, description: 'GitHub token.', rules: [] })).toBe(`${CN}: GitHub token.`)
+  expect(secretBrief({ name: CN, description: 'Is it? Yes!', rules: [] })).toBe(`${CN}: Is it? Yes!`)
+  expect(secretBrief({ name: CN, description: 'two\nlines‮\there  ok', rules: [] })).toBe(`${CN}: two lines here ok.`)
   const long = `${'d'.repeat(200)} ${'e'.repeat(200)}`
   const text = 'q'.repeat(240)
   expect(secretBrief({ name: CN, description: long, rules: [{ id: 1, kind: 'ask' as const, text, by: 'person' as const, at: 1 }] })).toBe(`${CN}: ${long}. Its rules: 1 (ask) "${text}".`)
@@ -1699,7 +1664,7 @@ test('secretBrief: the name, the description on one line and every rule, with no
 test('refusalReason: the second refusal adds each named secret with its description and rules; the first, third and later do not', () => {
   const r = { kind: 'rule' as const, rule: { name: CN, id: 1, text: 'no pushes to main' } }
   const rules = [{ id: 1, kind: 'block' as const, text: 'no pushes to main', by: 'person' as const, at: 1 }, { id: 2, kind: 'ask' as const, text: 'staging only', by: 'agent' as const, at: 1 }]
-  const secrets = [{ name: CN, description: 'GitHub token', rules }, { name: 'AWS_KEY_a1b2c3', description: 'AWS key' }]
+  const secrets = [{ name: CN, description: 'GitHub token', rules }, { name: 'AWS_KEY_a1b2c3', description: 'AWS key', rules: [] }]
   expect(refusalReason(r, 2, true, secrets)).toBe(`${refusalReason(r, 1)} ${CN}: GitHub token. Its rules: 1 (block) "no pushes to main"; 2 (ask) "staging only". AWS_KEY_a1b2c3: AWS key.`)
   expect(refusalReason(r, 1, true, secrets)).toBe(refusalReason(r, 1))
   expect(refusalReason(r, 3, true, secrets)).toBe(refusalReason(r, 3))
@@ -1712,11 +1677,11 @@ test('refusalReason: the second refusal adds each named secret with its descript
 test('deniedReason: a secret with no rules still gives its description, and long text is whole', () => {
   const text = 'q'.repeat(240)
   const long = 'd'.repeat(300)
-  const r = deniedReason({ causes: 'c.', secrets: [{ name: CN, description: long, rules: [{ id: 1, kind: 'ask' as const, text, by: 'person' as const, at: 1 }] }, { name: 'AWS_KEY_a1b2c3', description: 'AWS key' }] })
+  const r = deniedReason({ causes: 'c.', secrets: [{ name: CN, description: long, rules: [{ id: 1, kind: 'ask' as const, text, by: 'person' as const, at: 1 }] }, { name: 'AWS_KEY_a1b2c3', description: 'AWS key', rules: [] }] })
   expect(r).toContain(` ${CN}: ${long}. Its rules: 1 (ask) "${text}". AWS_KEY_a1b2c3: AWS key. Do not run it again`)
 })
 
-// ---- secret-steward: the helper contract (docs/protocol.md) ----
+// ---- the helper contract (docs/protocol.md) ----
 
 const TICKET = '0123456789abcdef0123456789abcdef'
 const wrapRun = (command: string, over: Partial<{ root: string; main: string | null; names: string[] }> = {}) =>
@@ -1744,9 +1709,6 @@ test('unwrapCommand accepts only the exact wrapper: nothing before or after, no 
   expect(unwrapCommand(good.replace(TICKET, 'XYZ'))).toBeUndefined()
   expect(unwrapCommand(good.replace(`cwd ${TICKET}`, `cwd ${'f'.repeat(32)}`))).toBeUndefined()
   expect(unwrapCommand('ls')).toBeUndefined()
-  expect(isTicket(TICKET)).toBe(true)
-  expect(isTicket(TICKET.toUpperCase())).toBe(false)
-  expect(isTicket('abc')).toBe(false)
 })
 
 test('parseAnswer reads one JSON answer tolerantly and turns anything else into an unavailable answer', () => {
@@ -1853,7 +1815,7 @@ test('updateDialog offers keeping or changing the level: Claude only stricter on
   expect(updateDialog({ ...base, who: 'agent', programs: { from: [], to: ['psql'] } }).question).toContain('programs any program -> psql')
 })
 
-test('warningLines: one plain line per cause, every rule in full, then the digest', () => {
+test('warningLines: one plain line per cause, then the digest, then the rules: the helper drops the last lines first', () => {
   expect(warningLines({ names: ['A_KEY_aaaaaa'], rules: [] })).toEqual([])
   const long = 'x'.repeat(240)
   const lines = warningLines({
@@ -1865,23 +1827,32 @@ test('warningLines: one plain line per cause, every rule in full, then the diges
   })
   expect(lines).toEqual([
     'May expose A_KEY_aaaaaa, B_KEY_bbbbbb: the value could be printed, saved or sent elsewhere. Jev: clear leak',
-    `May break rule 1 of A_KEY_aaaaaa: "${long}"`,
-    'Could not tell whether it follows rule 2 of B_KEY_bbbbbb: "staging only"',
     'Could not check whether this command exposes A_KEY_aaaaaa, B_KEY_bbbbbb.',
     'Could not check this command against the rules of A_KEY_aaaaaa, B_KEY_bbbbbb.',
+    'Rules to look at: 1 of A_KEY_aaaaaa; 2 of B_KEY_bbbbbb',
     'Does (model summary, may be wrong): lists',
     'Risk (model summary, may be wrong): prints',
+    `May break rule 1 of A_KEY_aaaaaa: "${long}"`,
+    'Could not tell whether it follows rule 2 of B_KEY_bbbbbb: "staging only"',
   ])
+})
+
+test('warningLines: when the rules do not all fit in the helper\'s window, one line before the digest names every one', () => {
+  const rules = [1, 2, 3].map(id => ({ name: CN, id, text: `rule text ${id}` }))
+  const lines = warningLines({ names: [CN], leak: {}, rules, digest: { does: 'a', risk: 'b' } })
+  // With more than five lines the helper shows four and a note.
+  expect(lines.slice(0, 4).join('\n')).toContain(`Rules to look at: 1, 2, 3 of ${CN}`)
+  expect(lines.slice(0, 4).some(l => l.startsWith('Risk'))).toBe(true)
+  expect(warningLines({ names: [CN], rules, digest: { does: 'a', risk: 'b' } }).join()).not.toContain('Rules to look at')
 })
 
 test('changeNote for a level and a program change; secretBrief and fingerprint carry the level and the programs', () => {
   expect(changeNote({ kind: 'updated', name: 'N_aaaaaa', description: true, value: false, level: 'always', programs: ['psql'] })).toBe(`updated N_aaaaaa (description, level: always ask and programs: psql). ${LIST_HINT}`)
   expect(changeNote({ kind: 'updated', name: 'N_aaaaaa', description: false, value: false, programs: [] })).toContain('programs: any')
-  expect(secretBrief({ name: 'N_aaaaaa', description: 'd', level: 'session', programs: ['psql', 'curl'] })).toBe('N_aaaaaa: d. Its level: once per session. Its programs: psql, curl.')
-  const s = { description: 'd', level: 'open', programs: [] as string[] }
+  expect(secretBrief({ name: 'N_aaaaaa', description: 'd', rules: [], level: 'session', programs: ['psql', 'curl'] })).toBe('N_aaaaaa: d. Its level: once per session. Its programs: psql, curl.')
+  const s = { description: 'd', rules: [], level: 'open', programs: [] as string[] }
   expect(fingerprint({ ...s, level: 'always' })).not.toBe(fingerprint(s))
   expect(fingerprint({ ...s, programs: ['psql'] })).not.toBe(fingerprint(s))
-  expect(fingerprint({ ...s })).toBe(fingerprint({ ...s }))
 })
 
 test('the tools take level and programs, and the prompt section explains levels, the wait and the program list', () => {

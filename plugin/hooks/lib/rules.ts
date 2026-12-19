@@ -1,10 +1,11 @@
 // Per-secret usage rules (D27, D28, D29): their shape, the judge prompts that check a command against them,
 // how the verdicts combine, and the texts the model and the person read. Pure: no `$`.
-// The prompts and thresholds are benchmarked as written (README, "Benchmark"): change one only with a rerun of `bench/rules.ts`.
+// The prompts and thresholds are measured as written (`bench/README.md`): change one only with a rerun of `bench/rules.ts` recorded there.
 
-import { SECRET_SHAPES } from './describe.js'
+import { lineProblem, SECRET_SHAPES } from './describe.js'
 import { type RuleFile } from './files.js'
 import { type Rule, type Secret } from './registry.js'
+import { visible } from './visible.js'
 
 export const RULES_MAX = 8
 export const RULE_TEXT_MAX = 240
@@ -35,10 +36,8 @@ export function checkRule(input: unknown): Checked {
   if (typeof input !== 'string') return { error: 'a rule must be a string.' }
   const text = input.trim()
   if (text === '') return { error: 'a rule needs text: say what must not happen, or what needs the person.' }
-  if (/[\r\n]/.test(text)) return { error: 'a rule must be one line, without a newline.' }
-  // Invisible text could hide what a dialog or a judge is shown: bidi marks, zero-width characters, line and paragraph separators.
-  if (/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text)) return { error: 'a rule must not hold control or format characters (invisible text such as a zero-width or bidi mark).' }
-  if (text.length > RULE_TEXT_MAX) return { error: `a rule is ${text.length} characters; the limit is ${RULE_TEXT_MAX}.` }
+  const problem = lineProblem('a rule', text, RULE_TEXT_MAX)
+  if (problem !== undefined) return { error: problem }
   if (SECRET_SHAPES.some(shape => shape.test(text))) return { error: 'a rule looks like it contains a secret value, or has a word of 32 or more unbroken characters (a long URL path or setting name does). Leave any value out; shorten or split a long word.' }
   return { text }
 }
@@ -69,38 +68,16 @@ export function addRule(rules: readonly Rule[] | undefined, input: { kind: RuleK
   return { rules: [...list, { id, kind: input.kind, text: input.text, by: input.by, at: input.at }] }
 }
 
-/**
- * The rules of a stored row, read tolerantly: the store is shared with other sessions and plugin versions, so a field that is
- * not a list is no rules, an entry without a string text is dropped, and an unknown kind counts as `block` (the stricter one).
- */
-export function rulesFrom(s: { rules?: unknown } | undefined): Rule[] {
-  const list = s?.rules
-  if (!Array.isArray(list)) return []
-  const out: Rule[] = []
-  for (const [i, raw] of list.entries()) {
-    const r = asRecord(raw)
-    if (typeof r['text'] !== 'string') continue
-    out.push({
-      id: typeof r['id'] === 'number' && Number.isInteger(r['id']) && r['id'] > 0 ? r['id'] : i + 1,
-      kind: r['kind'] === 'ask' ? 'ask' : 'block',
-      text: r['text'],
-      by: r['by'] === 'agent' ? 'agent' : 'person',
-      at: typeof r['at'] === 'number' ? r['at'] : 0,
-    })
-  }
-  return out
-}
-
 /** What the cache key and the stale note compare: the description, every rule in order, the level and the program list. */
-export const fingerprint = (s: { description: string; rules?: unknown; level?: string; programs?: readonly string[] }): string =>
-  JSON.stringify([s.description, rulesFrom(s).map(r => [r.id, r.kind, r.text]), s.level ?? null, s.programs ?? []])
+export const fingerprint = (s: { description: string; rules: readonly Rule[]; level?: string; programs?: readonly string[] }): string =>
+  JSON.stringify([s.description, s.rules.map(r => [r.id, r.kind, r.text]), s.level ?? null, s.programs ?? []])
 
 /** The rules of the named secrets, flat, with the stable keys the judges answer by. */
 export function rulesOf(secrets: readonly Secret[], names: readonly string[]): KeyedRule[] {
   const out: KeyedRule[] = []
   for (const name of names) {
     const s = secrets.find(x => x.name === name)
-    for (const r of rulesFrom(s)) out.push({ key: `rule_${out.length + 1}`, name, id: r.id, kind: r.kind, text: r.text })
+    for (const r of s?.rules ?? []) out.push({ key: `rule_${out.length + 1}`, name, id: r.id, kind: r.kind, text: r.text })
   }
   return out
 }
@@ -254,7 +231,7 @@ const bringToPerson = (what: string, canAllow: boolean): string =>
     ? `Tell the person in chat that ${what}; they can type /secret allow to let that one command run once.`
     : `Report in your final answer that ${what}; nobody can answer here, so do not retry.`
 
-export const ruleSentence = (r: RuleRef): string => `rule ${r.id} of ${r.name}: "${r.text}"`
+export const ruleSentence = (r: RuleRef): string => `rule ${r.id} of ${r.name}: "${visible(r.text)}"`
 
 /** One line: line breaks, tabs and runs of spaces become one space; control and format characters go. */
 const oneLine = (text: string): string => text.replace(/[\t\n\r\v\f]/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/\s+/g, ' ').trim()
@@ -263,7 +240,7 @@ const oneLine = (text: string): string => text.replace(/[\t\n\r\v\f]/g, ' ').rep
 export const LEVEL_WORDS = { open: 'no prompt', session: 'once per session', always: 'always ask' } as const
 
 /** What the agent is told about a secret it was stopped on (D33): `NAME: <description>. Its level: ... Its programs: ... Its rules: 1 (block) "..."; 2 (ask) "...".` With no rules, the description only; the end stop is not doubled. */
-export type Briefed = { name: string; description: string; rules?: unknown; level?: keyof typeof LEVEL_WORDS; programs?: readonly string[] }
+export type Briefed = { name: string; description: string; rules: readonly Rule[]; level?: keyof typeof LEVEL_WORDS; programs?: readonly string[] }
 
 export function secretBrief(s: Briefed): string {
   const description = oneLine(s.description)
@@ -302,13 +279,13 @@ export const couldNotCheckRulesReason = (names: readonly string[]): string =>
   `secret-steward: could not check this command against the rules of ${names.join(', ')}; approve only if it follows them.`
 
 /** One line per rule, indented, for a list. */
-export const ruleLines = (s: { rules?: unknown }, indent = '  '): string[] => rulesFrom(s).map(r => `${indent}rule ${r.id} (${r.kind}): ${r.text}`)
+export const ruleLines = (s: { rules: readonly Rule[] }, indent = '  '): string[] => s.rules.map(r => `${indent}rule ${r.id} (${r.kind}): ${r.text}`)
 
 type Told = Briefed
 
 /** The rules of a secret as `1 (block) "text"; 2 (ask) "text"`, empty with no rules. */
-export const ruleList = (s: { rules?: unknown }): string =>
-  rulesFrom(s)
+export const ruleList = (s: { rules: readonly Rule[] }): string =>
+  s.rules
     .map(r => `${r.id} (${r.kind}) "${r.text}"`)
     .join('; ')
 
@@ -377,6 +354,3 @@ export const abbreviate = (text: string, cut: Cut = WHOLE): string => abbreviati
 export const RULE_NARROW = 'Write a rule narrowly and name what is fine as well as what is not ("no plain SET or SET SESSION; SET LOCAL inside a transaction is fine"; "names of customers", not "name columns").'
 
 export const RULES_GUIDE = `How a secret may be used goes in a rule, not in its description. A block rule refuses a command that breaks it; an ask rule stops the command for the person to approve. ${RULE_NARROW} Rules are for the person to loosen or remove; you can only propose one (add_rule).`
-
-/** One rule as the dialogs show it. */
-export const kindWord = (k: RuleKind): string => (k === 'block' ? 'block (refuse the command)' : 'ask (stop it for approval)')

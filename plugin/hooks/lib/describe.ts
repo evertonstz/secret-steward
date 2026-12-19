@@ -1,3 +1,5 @@
+import { hides } from './visible.js'
+
 export const DESCRIPTION_MAX = 160
 
 /** What the model reads in the tool description: how to write the description of a secret (D18, D19). */
@@ -9,12 +11,21 @@ export const SECRET_SHAPES = [/gh[pousr]_[A-Za-z0-9]{16,}/, /sk-[A-Za-z0-9_-]{16
 
 export type Described = { text: string } | { error: string }
 
+/** What a description and a rule have in common: one line, nothing hidden, at most `max` characters as the helper counts them. The problem in words, or undefined. */
+export function lineProblem(what: string, text: string, max: number): string | undefined {
+  if (/[\r\n]/.test(text)) return `${what} must be one line, without a newline.`
+  // Invisible text could hide what a dialog or a judge is shown.
+  if (hides(text)) return `${what} must not hold control, invisible or blank-looking characters (such as a zero-width mark or a no-break space).`
+  const length = [...text].length
+  return length > max ? `${what} is ${length} characters; the limit is ${max}.` : undefined
+}
+
 export function checkDescription(input: unknown): Described {
   if (typeof input !== 'string') return { error: 'description must be a string.' }
   const text = input.trim()
   if (text === '') return { error: 'description is required: say what the credential is for.' }
-  if (/[\r\n]/.test(text)) return { error: 'description must be one line, without a newline.' }
-  if (text.length > DESCRIPTION_MAX) return { error: `description is ${text.length} characters; the limit is ${DESCRIPTION_MAX}.` }
+  const problem = lineProblem('description', text, DESCRIPTION_MAX)
+  if (problem !== undefined) return { error: problem }
   if (SECRET_SHAPES.some(shape => shape.test(text))) {
     return { error: 'description looks like it contains a secret value. Describe what the credential is for and leave the value out.' }
   }

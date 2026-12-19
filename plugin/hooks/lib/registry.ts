@@ -1,3 +1,5 @@
+import { hides } from './visible.js'
+
 /** Who acted: Claude asked for it (`agent`) or the person did. */
 export type Who = 'agent' | 'person'
 /** How a secret is guarded (D35): no prompt, one touch per session, a touch for every command. Ordered from the loosest. */
@@ -12,7 +14,8 @@ export type Secret = {
   home: string
   createdAt: number
   by: Who
-  describedBy?: Who
+  /** Whose words the description is: the last to write it. */
+  describedBy: Who
   level: Level
   rules: Rule[]
   /** Programs the secret may be used with; empty means any. */
@@ -20,8 +23,6 @@ export type Secret = {
   locks: string[]
 }
 
-/** Whose words the description is: the last to write it. */
-export const describedBy = (s: Secret): Who => s.describedBy ?? s.by
 export type Grant = { name: string; key: string; kind: 'path' | 'repo'; at: number }
 export type Workspace = { root: string; mainRoot: string | null }
 
@@ -58,7 +59,8 @@ export const usable = (secrets: readonly Secret[], grants: readonly Grant[], ws:
   secrets.filter(s => isUsable(s, grants, ws))
 
 export const PROGRAMS_MAX = 8
-const PROGRAM_LENGTH_MAX = 200
+/** The helper's own limit (`policy.rs`), in characters. */
+const PROGRAM_LENGTH_MAX = 1024
 const BARE_PROGRAM = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/
 const ABSOLUTE_PROGRAM = /^\/[^\s\p{Cc}\p{Cf}]*[^\s\p{Cc}\p{Cf}/]$/u
 
@@ -70,7 +72,7 @@ export function checkPrograms(input: unknown): { programs: string[] } | { error:
   for (const item of input) {
     if (typeof item !== 'string') return { error: 'programs must be a list of program names or absolute paths.' }
     const p = item.trim()
-    if (p.length > PROGRAM_LENGTH_MAX || !(BARE_PROGRAM.test(p) || (ABSOLUTE_PROGRAM.test(p) && !p.split('/').includes('..')))) {
+    if ([...p].length > PROGRAM_LENGTH_MAX || hides(p) || !(BARE_PROGRAM.test(p) || (ABSOLUTE_PROGRAM.test(p) && !p.split('/').includes('..')))) {
       return { error: `"${item.slice(0, 40)}" is not a program: use a bare name such as psql or an absolute path such as /opt/homebrew/bin/psql, with no spaces.` }
     }
     if (!out.includes(p)) out.push(p)

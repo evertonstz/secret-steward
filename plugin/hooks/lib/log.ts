@@ -7,7 +7,7 @@ export type RuleLog = { rule: string; jev?: number; haiku?: string }
 /** One decision. Holds names, numbers and short reasons; never a secret value. */
 export type LogEntry = {
   at: string
-  kind: 'check' | 'grant' | 'scrub' | 'request' | 'update' | 'remove' | 'command' | 'error'
+  kind: 'check' | 'grant' | 'request' | 'update' | 'remove' | 'command'
   names: string[]
   outcome: string
   jev?: number

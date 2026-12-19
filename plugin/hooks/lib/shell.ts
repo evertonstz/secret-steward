@@ -68,7 +68,7 @@ function restore(ctx: Ctx, saved: Saved): void {
   ctx.frames = saved.frames
   ctx.orSpan = saved.orSpan
 }
-function scanSub(src: string, ctx: Ctx, inSubst: boolean): void {
+export function scanSub(src: string, ctx: Ctx, inSubst: boolean): void {
   const saved = save(ctx)
   try {
     scan(src, ctx, inSubst)
@@ -93,45 +93,48 @@ const forget = (ctx: Ctx, name: string): void => {
   noteVar(ctx, name)
 }
 
-/** The index of the `)` that closes the `(` at `open`, skipping quotes; -1 when there is none. */
-function closeParen(src: string, open: number): number {
-  let depth = 1
+/** The index of the quote that closes the one at `open`; -1 when there is none. `escapes`: the quote of `$'...'`, where a backslash hides the next character. */
+function closeQuote(src: string, open: number, escapes: boolean): number {
+  if (!escapes) return src.indexOf("'", open + 1)
   for (let k = open + 1; k < src.length; k++) {
-    const c = src[k]
-    if (c === '\\') k++
-    else if (c === "'") {
-      const j = src.indexOf("'", k + 1)
-      if (j === -1) return -1
-      k = j
-    } else if (c === '"') {
-      for (k++; k < src.length && src[k] !== '"'; k++) if (src[k] === '\\') k++
-    } else if (c === '(') depth++
-    else if (c === ')' && --depth === 0) return k
+    if (src[k] === '\\') k++
+    else if (src[k] === "'") return k
   }
   return -1
 }
 
-/** The index of the `}` that closes the group whose `{` is at `open`; -1 when there is none. A `{` or `}` counts only as a word of its own. */
-function closeBrace(src: string, open: number): number {
+/** The index of the last character of the quoted part or the escape that starts at `k`; `k` itself when none does, -1 when a quote never closes. */
+function endOfQuoted(src: string, k: number): number {
+  const c = src[k]
+  if (c === '\\') return k + 1
+  if (c === "'") return closeQuote(src, k, false)
+  if (c === '$' && src[k + 1] === "'") return closeQuote(src, k + 1, true)
+  if (c !== '"') return k
+  for (k++; k < src.length && src[k] !== '"'; k++) if (src[k] === '\\') k++
+  return k
+}
+
+/** The index of the character that closes the group opened at `open`, skipping quotes; -1 when there is none. `counts`: whether a bracket at an index is one. */
+function closeGroup(src: string, open: number, [opens, closes]: readonly [string, string], counts: (k: number) => boolean): number {
   let depth = 1
-  const word = (k: number): boolean => (k === 0 || /[\s;&|()]/.test(src[k - 1]!)) && (k + 1 >= src.length || /[\s;&|()]/.test(src[k + 1]!))
   for (let k = open + 1; k < src.length; k++) {
-    const c = src[k]
-    if (c === '\\') k++
-    else if (c === "'") {
-      const j = src.indexOf("'", k + 1)
-      if (j === -1) return -1
-      k = j
-    } else if (c === '"') {
-      for (k++; k < src.length && src[k] !== '"'; k++) if (src[k] === '\\') k++
-    } else if (c === '{' && word(k)) depth++
-    else if (c === '}' && word(k) && --depth === 0) return k
+    const end = endOfQuoted(src, k)
+    if (end === -1) return -1
+    if (end !== k) k = end
+    else if (src[k] === opens && counts(k)) depth++
+    else if (src[k] === closes && counts(k) && --depth === 0) return k
   }
   return -1
 }
 
-/** `$NAME`, `${NAME}`, `$(...)` at `k`: the text it stands for (U when unknown) and the index after it. A `$(...)` is also scanned as a command. */
-function dollar(src: string, k: number, ctx: Ctx): { text: string; next: number } {
+const closeParen = (src: string, open: number): number => closeGroup(src, open, ['(', ')'], () => true)
+
+/** A `{` or `}` counts only as a word of its own. */
+const closeBrace = (src: string, open: number): number =>
+  closeGroup(src, open, ['{', '}'], k => (k === 0 || /[\s;&|()]/.test(src[k - 1]!)) && (k + 1 >= src.length || /[\s;&|()]/.test(src[k + 1]!)))
+
+/** `$NAME`, `${NAME}`, `$(...)` at `k`: the text it stands for (U when unknown) and the index after it. A `$(...)` is also scanned as a command. `inQuotes`: inside double quotes, where `$'` starts nothing. */
+function dollar(src: string, k: number, ctx: Ctx, inQuotes: boolean): { text: string; next: number } {
   const rest = src.slice(k + 1)
   if (rest.startsWith('(')) {
     const close = closeParen(src, k + 1)
@@ -146,14 +149,14 @@ function dollar(src: string, k: number, ctx: Ctx): { text: string; next: number 
     const name = src.slice(k + 2, end)
     return { text: /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? known(name) : U, next: end + 1 }
   }
-  if (rest.startsWith("'")) {
-    const close = src.indexOf("'", k + 2)
+  if (rest.startsWith("'") && !inQuotes) {
+    const close = closeQuote(src, k + 1, true)
     return { text: U, next: close === -1 ? src.length : close + 1 }
   }
   const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest)
   if (m !== null) return { text: known(m[0]), next: k + 1 + m[0].length }
-  if (rest === '') return { text: '$', next: k + 1 }
-  return { text: U, next: k + 2 }
+  // `$1`, `$@`, `$?` and the like; before anything else a `$` is only a `$`.
+  return /^[0-9@*#?$!-]/.test(rest) ? { text: U, next: k + 2 } : { text: '$', next: k + 1 }
 }
 
 const unquote = (path: string): string => path.replace(/^['"]|['"]$/g, '')
@@ -233,7 +236,7 @@ function unwrap(all: readonly string[]): { words: readonly string[]; wrapped: bo
     if (isAssign(first)) words = words.slice(1)
     else if (WRAPPERS.has(base)) {
       wrapped = true
-      words = skipFlags(words.slice(1))
+      words = skipFlags(words.slice(1), ['-u', '--unset', '--user', '-g', '--group', '-C', '--chdir', '-a'])
     } else if (base === 'timeout') {
       wrapped = true
       const rest = skipFlags(words.slice(1), ['-k', '-s', '--kill-after', '--signal'])
@@ -271,7 +274,8 @@ function step(all: readonly string[], pipes: boolean, ctx: Ctx, inSubst: boolean
     if (!noEffect) setVars(args, ctx)
   } else if (base === 'cd' || base === 'pushd') {
     if (noEffect) return
-    ctx.cwd = args.length === 0 ? ctx.home || null : args[0] === '-' ? null : absolute(plain[0], ctx)
+    // `cd old new` (zsh) goes to a folder the text does not name, and bash refuses it.
+    ctx.cwd = args.length === 0 ? ctx.home || null : args[0] === '-' || plain.length !== 1 ? null : absolute(plain[0], ctx)
     noteCd(ctx)
   } else if (base === 'popd') {
     if (!noEffect) ctx.cwd = null
@@ -458,7 +462,7 @@ export function scan(src: string, ctx: Ctx, inSubst: boolean): void {
           cur += '$`"\\'.includes(e) ? e : e === '\n' ? '' : `\\${e}`
           k += 2
         } else if (d === '$') {
-          const r = dollar(src, k, ctx)
+          const r = dollar(src, k, ctx, true)
           cur += r.text
           k = r.next
         } else if (d === '`') {
@@ -479,7 +483,7 @@ export function scan(src: string, ctx: Ctx, inSubst: boolean): void {
       i += 2
     } else if (c === '$') {
       inWord = true
-      const r = dollar(src, i, ctx)
+      const r = dollar(src, i, ctx, false)
       cur += r.text
       i = r.next
     } else if (c === '`') {

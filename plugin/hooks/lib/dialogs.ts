@@ -1,6 +1,7 @@
 import { DESCRIPTION_MAX } from './describe.js'
 import { type Level, LEVELS, stricter } from './registry.js'
 import { LEVEL_WORDS, RULE_TEXT_MAX, type RuleKind, type Suggested } from './rules.js'
+import { asBlock, visible } from './visible.js'
 
 /** A confirmation dialog for `$.ui.ask`. Every dialog lists the safe option first and never offers an "always" option (D25). */
 export type Dialog = { question: string; options: string[] }
@@ -13,11 +14,15 @@ export const DENY_GRANT = "Don't allow"
 
 const asks = (who: Who): string => (who === 'person' ? 'You asked to' : 'Claude asks to')
 
-/** Text that someone else wrote, shown in quotes: cut to the description maximum, with no quote inside it to end the quoting early. */
+/** Text that someone else wrote, shown in quotes: cut to the description maximum, with no quote inside it to end the quoting early, and nothing hidden (`visible`). */
 export function quoted(text: string, max = DESCRIPTION_MAX): string {
-  const flat = text.replace(/["\u201c\u201d]/g, "'")
-  return `"${flat.length > max ? `${flat.slice(0, max)}…` : flat}"`
+  const plain = text.replace(/["\u201c\u201d]/g, "'")
+  // By characters, as the limits count: half a pair of units would be cut off a text that is within its limit.
+  const chars = [...plain]
+  return `"${visible(chars.slice(0, max).join(''))}${chars.length > max ? '…' : ''}"`
 }
+
+const path = (text: string): string => visible(text, 'path')
 
 /** A rule's text is shown whole (its limit is above the description's): a cut rule would hide what the person approves. */
 const quotedRule = (text: string): string => quoted(text, RULE_TEXT_MAX)
@@ -29,7 +34,7 @@ const written = (text: string, by: By | undefined): string => `${quoted(text)}${
 export const KEEP_RULES = 'Type the value, keep these rules'
 export const NO_RULES = 'Type the value, without rules'
 
-const programsText = (programs: readonly string[]): string => (programs.length === 0 ? 'any program' : programs.join(', '))
+const programsText = (programs: readonly string[]): string => (programs.length === 0 ? 'any program' : programs.map(path).join(', '))
 
 /** Claude asks for a new secret; the description is Claude's own text. */
 export function requestDialog(i: { name: string; description: string; rules?: readonly Suggested[]; programs?: readonly string[] }): Dialog {
@@ -75,11 +80,11 @@ const rulesGo = (n: number): string => (n === 0 ? '' : ` Its ${n === 1 ? 'rule g
 
 const effect = (k: RuleKind): string => (k === 'block' ? 'a command that breaks it is refused' : 'a command that breaks it stops for your approval')
 
-/** `/secret allow`: the refused command, as it was after redaction and cut to both its ends, and what refused it. */
-export function allowDialog(i: { rule?: { name: string; id: number; text: string }; command: string }): Dialog {
+/** `/secret allow`: what refused the command, then the command last in a block of its own, as in the approval dialog. `command` is already fit to draw. `isComplete`: false when a script it may run was not read, so a change to it would go unnoticed. */
+export function allowDialog(i: { rule?: { name: string; id: number; text: string }; command: string; isComplete: boolean }): Dialog {
   const why = i.rule === undefined ? 'the check for an unrelated host' : `rule ${i.rule.id} of ${i.rule.name}: ${quotedRule(i.rule.text)}`
   return {
-    question: `You asked to let a refused command run once, exactly as written, for 10 minutes. It was refused by ${why}. The command: ${i.command} Go ahead?`,
+    question: `You asked to let a refused command run once, exactly as written, for 10 minutes. It was refused by ${why}.${i.isComplete ? '' : ' A script it runs could not be read: a change to that script would not be noticed.'} Go ahead?\n\n${asBlock(i.command)}`,
     options: ['Keep it refused', 'Run it once'],
   }
 }
@@ -111,7 +116,7 @@ export type UpdateDialog = Dialog & { levels: Map<string, Level> }
 
 const keepLabel = (i: { name: string }): string => `Keep ${i.name} as is`
 
-/** The levels a dialog may offer as a choice: Claude only the same or stricter ones (D43), the person any. */
+/** The levels a dialog may offer as a choice: Claude only the same or stricter ones (D44), the person any. */
 function offered(l: LevelChange, who: Who): Level[] {
   const others = LEVELS.filter(x => x !== l.current && x !== l.to)
   return who === 'agent' ? others.filter(x => stricter(x, l.current) === x) : others
@@ -138,7 +143,7 @@ export function updateDialog(i: { name: string; home: string; oldDescription: st
     }
     parts.push(`the level is ${LEVEL_WORDS[l.current]}: keep it or change it`)
   }
-  return { question: `${asks(i.who)} change ${i.name} (home ${i.home}): ${parts.join('; ')}. Go ahead?`, options, levels }
+  return { question: `${asks(i.who)} change ${i.name} (home ${path(i.home)}): ${parts.join('; ')}. Go ahead?`, options, levels }
 }
 
 export function removeDialog(i: { name: string; description: string; by?: By; who: Who; rules?: number }): Dialog {
@@ -157,13 +162,13 @@ function grantScopes(only: 'path' | 'repo' | undefined, hasMain: boolean): strin
 /** `only` limits the scope to the one the person chose in `/secret grant`; without it the repo option shows when the repo has a main root. */
 export function grantDialog(i: { name: string; description: string; home: string; root: string; hasMain: boolean; who: Who; by?: By; only?: 'path' | 'repo' }): Dialog {
   return {
-    question: `${asks(i.who)} use ${i.name} (${written(i.description, i.by)}, added in ${i.home}) in ${i.root}. Go ahead?`,
+    question: `${asks(i.who)} use ${i.name} (${written(i.description, i.by)}, added in ${path(i.home)}) in ${path(i.root)}. Go ahead?`,
     options: [DENY_GRANT, ...grantScopes(i.only, i.hasMain)],
   }
 }
 
 /** `repo`: the main root of a repo-wide grant that goes with this revoke, which also covers the other worktrees. */
 export function revokeDialog(i: { name: string; root: string; who: Who; repo?: string }): Dialog {
-  const scope = i.repo === undefined ? i.root : `${i.root} and every worktree of ${i.repo}`
+  const scope = i.repo === undefined ? path(i.root) : `${path(i.root)} and every worktree of ${path(i.repo)}`
   return { question: `${asks(i.who)} stop ${i.name} being usable in ${scope}. Go ahead?`, options: ['Keep it usable', `Revoke ${i.name} here`] }
 }

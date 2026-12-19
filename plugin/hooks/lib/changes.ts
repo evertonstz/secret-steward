@@ -3,7 +3,7 @@ import { LEVEL_WORDS, type RuleKind } from './rules.js'
 
 export const LIST_HINT = 'Call list_secrets for the full list.'
 
-/** One change to the store (D25, D7): what the model is told after it, and nothing else. */
+/** One change to a secret or a grant (D25, D7): what the model is told after it, and nothing else. */
 export type Delta =
   | { kind: 'added'; name: string; description: string }
   | { kind: 'updated'; name: string; description: boolean; value: boolean; level?: Level; programs?: readonly string[] }

@@ -3,9 +3,7 @@ import type { Digest } from './digest.js'
 import { couldNotCheckRulesReason, LEVEL_WORDS, RULE_NARROW, RULE_TEXT_MAX, ruleAskText, RULES_GUIDE, ruleSentence, ruleUnclearText, RULES_MAX, ruleLines, type RuleRef } from './rules.js'
 import { type Grant, isUsable, LEVELS, PROGRAMS_MAX, type Secret, type Workspace } from './registry.js'
 
-export const TOOL_NAME = 'request_secret'
 export const toolFull = (name: string): string => `mcp__secret-steward__${name}`
-export const TOOL_FULL = toolFull(TOOL_NAME)
 
 const LEVEL_GUIDE =
   'level: optional, a suggestion for how the secret is guarded: "open" (no prompt), "session" (the first command that uses it waits for the person\'s touch, once per session) or "always" (every command waits for a touch). The person chooses in a dialog; your suggestion is shown first and marked as yours.'
@@ -67,7 +65,7 @@ export type ToolSpec = { name: string; description: string; inputSchema: Record<
 
 /** The tools the model gets (D25), one job each. The value is never in an input or an answer. */
 export const TOOLS: readonly ToolSpec[] = [
-  { name: TOOL_NAME, description: TOOL_DESCRIPTION, inputSchema: INPUT_SCHEMA },
+  { name: 'request_secret', description: TOOL_DESCRIPTION, inputSchema: INPUT_SCHEMA },
   {
     name: 'list_secrets',
     description:
@@ -179,22 +177,25 @@ export const updateTip = (version: string): string => `${version} is ready. Run 
 
 export const helperRefusal = (names: readonly string[]): string => `secret-steward: this command names ${names.join(', ')}, but the secret helper is missing, not set up or not signed; ask the person to run \`secret-steward setup\` in a terminal (after \`brew install secret-steward\`, or \`brew upgrade secret-steward\` if it is already installed).`
 
+/** Monitor runs a shell command too, but its output never passes through the helper, so no secret goes there. */
+export const monitorRefusal = (names: readonly string[]): string =>
+  `secret-steward: this command names ${names.join(', ')}, and Monitor cannot use a secret. Run it in Bash instead, with run_in_background when it takes long.`
+
+/** What the helper's window says of a command that `/secret allow` let through. */
+export const ALLOWED_WARNING = 'Allowed by the person, not checked.'
+
 /** A command that names the helper program or its path: only the plugin runs it. */
 export const HELPER_MENTION =
   'secret-steward: only the plugin runs the secret helper. Use the secret as $NAME in a Bash command, or call the secret tools (list_secrets, request_secret); do not run the secret-steward program yourself.'
 
-/** The answer to a weaker level asked for by Claude: only the person may loosen a secret (D43). */
+/** The answer to a weaker level asked for by Claude: only the person may loosen a secret (D44). */
 export const ONLY_PERSON_LEVEL = 'secret-steward: only the person can make a secret less strict, by typing /secret level <NAME> open|session|always. You can only make a level stricter.'
 export const ONLY_PERSON_PROGRAMS = 'secret-steward: only the person can widen the programs of a secret, by typing /secret programs <NAME> <program>... or any. You can only make the list narrower.'
 
 export const keychainReason = (): string => 'secret-steward: this command reads the secret store directly (a Keychain read or a keychain dump).'
 
-/** The first sentence, then the judge's why, then the labelled digest block. The block is multi-line, so it is set off by newlines; without one the reason stays one line. */
-export function askReason(names: readonly string[], why?: string, digest?: string): string {
-  const base = `secret-steward: this command may expose ${names.join(', ')} (the value could be printed, saved or sent elsewhere).`
-  const parts = [base, why, digest].filter((p): p is string => p !== undefined)
-  return digest === undefined ? parts.join(' ') : parts.join('\n')
-}
+const leakSentence = (names: readonly string[], why?: string): string =>
+  `this command may expose ${names.join(', ')} (the value could be printed, saved or sent elsewhere).${why === undefined ? '' : ` ${why}`}`
 
 /** The transcript row for a command that ran with secrets from the store. The engine adds the plugin name to a row. */
 export const usedLine = (names: readonly string[]): string => `used ${names.join(', ')} from the secret store`
@@ -245,7 +246,7 @@ type Causes = {
 export function askCauses(i: Causes): string {
   const names = i.names.join(', ')
   const parts: string[] = []
-  if (i.leak !== undefined) parts.push(bare(askReason(i.names, i.leak.why)))
+  if (i.leak !== undefined) parts.push(leakSentence(i.names, i.leak.why))
   const may = i.rules.filter(r => r.unclear !== true)
   const unclear = i.rules.filter(r => r.unclear === true)
   if (may.length > 0) parts.push(ruleAskText(may, parts.length > 0))
@@ -265,7 +266,7 @@ export function askCauses(i: Causes): string {
 
 /**
  * The ask reason from every danger that was found, most specific first. A failed check never replaces a finding. The prefix
- * appears once, the digest block last. With no rule, no Keychain read and one cause it is the reason 0.2.1 gave.
+ * appears once, the digest block last.
  */
 export function composeAskReason(i: Causes & { digest?: string }): string {
   const text = `secret-steward: ${askCauses(i)}`
@@ -277,16 +278,23 @@ export const DISMISSED_TEXT =
   'secret-steward: the person dismissed the question about this command, so it did not run. Stop and wait for them; do not run it again or do the same thing another way.'
 
 /**
- * What the judges found as plain lines for the helper's window (`warn`): one line per cause, every rule in full, then the digest.
- * The helper shows them beside the touch request of an `always` secret.
+ * What the judges found as plain lines for the helper's window (`warn`), shown beside the touch request of an `always` secret. The
+ * helper shows at most 5 lines of 600 characters, 2000 in all, and says when it left some out. The rules come last, because there
+ * can be eight and the digest must not be what is dropped; when they do not all fit, one line before the digest names every one.
  */
+const WARNINGS_SHOWN = 5
+
 export function warningLines(i: { names: readonly string[]; leak?: { why?: string }; rules: readonly RuleRef[]; couldNot?: 'leak' | 'rules' | 'both'; digest?: Digest }): string[] {
   const names = i.names.join(', ')
   const lines: string[] = []
   if (i.leak !== undefined) lines.push(`May expose ${names}: the value could be printed, saved or sent elsewhere.${i.leak.why === undefined ? '' : ` ${i.leak.why}`}`)
-  for (const r of i.rules) lines.push(r.unclear === true ? `Could not tell whether it follows ${ruleSentence(r)}` : `May break ${ruleSentence(r)}`)
   if (i.couldNot === 'leak' || i.couldNot === 'both') lines.push(`Could not check whether this command exposes ${names}.`)
   if (i.couldNot === 'rules' || i.couldNot === 'both') lines.push(`Could not check this command against the rules of ${names}.`)
+  if (i.rules.length > 1 && lines.length + (i.digest === undefined ? 0 : 2) + i.rules.length > WARNINGS_SHOWN) {
+    const of = [...new Set(i.rules.map(r => r.name))].map(name => `${i.rules.filter(r => r.name === name).map(r => r.id).join(', ')} of ${name}`)
+    lines.push(`Rules to look at: ${of.join('; ')}`)
+  }
   if (i.digest !== undefined) lines.push(`Does (model summary, may be wrong): ${i.digest.does}`, `Risk (model summary, may be wrong): ${i.digest.risk}`)
+  for (const r of i.rules) lines.push(r.unclear === true ? `Could not tell whether it follows ${ruleSentence(r)}` : `May break ${ruleSentence(r)}`)
   return lines
 }
