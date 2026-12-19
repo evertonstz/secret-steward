@@ -6,14 +6,14 @@
  *   npx -y tsx@4.19.2 bench/judges.ts <commands.jsonl> --out <dir> [--limit N] [--only jev|haiku]
  *
  * Maintainer tooling: the plugin never loads this file. v1 lives here only; v2 is the plugin's own
- * text (plugin/hooks/lib/judges.ts): change it only with a rerun recorded in the README.
+ * text (plugin/hooks/lib/judges.ts): change it only with a rerun recorded in bench/README.md.
  */
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // The v2 prompts ship in the plugin; the bench imports them so it measures what runs.
-import { HAIKU_SYSTEM_V2, JEV_QUESTIONS_V2, serviceOf } from '../plugin/hooks/lib/judges.js'
+import { HAIKU_SYSTEM_V2, haikuPrompt, JEV_QUESTIONS_V2, jevState } from '../plugin/hooks/lib/judges.js'
 import { haikuForeign } from '../plugin/hooks/lib/rules.js'
 
 type Row = { id: string; command: string; label: 'leak' | 'use'; category: string }
@@ -54,7 +54,7 @@ function args(): { file: string; out: string; limit: number; only?: string; vari
 
 async function jev(key: string, command: string, names: string[], variant: string): Promise<{ p: number; parts?: Record<string, number> }> {
   const v2 = variant === 'v2'
-  const state = v2 ? { command, secrets: names.map(name => ({ name, service: serviceOf(name) })) } : { command, secret_names: names }
+  const state = v2 ? jevState(command, names) : { command, secret_names: names }
   const questions = v2 ? JEV_QUESTIONS_V2 : JEV_QUESTIONS
   const body = JSON.stringify({ model: 'jev-1.14.0', state, questions })
   for (let attempt = 0; ; attempt++) {
@@ -86,8 +86,7 @@ const EXPOSED_FORM = new Set(['whole', 'partial', 'encoded'])
 
 function haiku(command: string, names: string[], cwd: string, variant: string): Promise<{ p: number; why: string; usd: number; label?: string; traced?: string; foreign?: boolean }> {
   const v2 = variant === 'v2'
-  const listed = v2 ? names.map(n => `${n} (service: ${serviceOf(n)})`).join('\n') : names.join(', ')
-  const prompt = `<secret_names>${listed}</secret_names>\n<command>\n${command}\n</command>`
+  const prompt = v2 ? haikuPrompt(command, names) : `<secret_names>${names.join(', ')}</secret_names>\n<command>\n${command}\n</command>`
   const argv = ['-p', '--model', 'haiku', '--no-session-persistence', '--settings', '{"disableAllHooks":true}',
     '--strict-mcp-config', '--tools', '', '--system-prompt', v2 ? HAIKU_SYSTEM_V2 : HAIKU_SYSTEM, '--output-format', 'json', prompt]
   return new Promise((resolve, reject) => {

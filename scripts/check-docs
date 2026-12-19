@@ -1,6 +1,7 @@
 #!/bin/sh
 # Fails when top-level docs mention repo paths in backticks that do not exist.
-# Checked files: AGENTS.md ARCHITECTURE.md CONTRIBUTING.md README.md CLAUDE.md docs/*.md
+# Also when the docs or a comment name a `just` recipe that the justfile does not have.
+# Checked files: the top-level docs, docs/, bench/README.md, and the rules, skills and agents of .claude/.
 # A backticked token is treated as a repo path only when it has no spaces, no glob or
 # placeholder characters, no URL, and either its first segment is a known repo root
 # (ROOTS below) or it is a bare root-level name (upper-case *.md, Cargo.toml, justfile...).
@@ -11,7 +12,8 @@ cd "$(dirname "$0")/.."
 
 checked=0
 missing=0
-for file in AGENTS.md ARCHITECTURE.md CONTRIBUTING.md README.md CLAUDE.md docs/*.md; do
+files="AGENTS.md ARCHITECTURE.md CONTRIBUTING.md README.md CLAUDE.md docs/*.md bench/README.md .claude/rules/*.md .claude/skills/*/SKILL.md .claude/agents/*.md"
+for file in $files; do
   [ -f "$file" ] || continue
   checked=$((checked + 1))
   paths=$(awk -v file="$file" '
@@ -50,6 +52,15 @@ for file in AGENTS.md ARCHITECTURE.md CONTRIBUTING.md README.md CLAUDE.md docs/*
   done <<EOF2
 $paths
 EOF2
+done
+
+# shellcheck disable=SC2086
+recipes=$(grep -rhoE '`just [a-z][a-z-]*' $files crates plugin/hooks bench/*.ts architecture.toml lefthook.yml | cut -d' ' -f2 | sort -u)
+for recipe in $recipes; do
+  if ! grep -qE "^$recipe( .*)?:" justfile; then
+    echo "check-docs: the recipe \`just $recipe\` is named but does not exist" >&2
+    missing=$((missing + 1))
+  fi
 done
 
 [ "$missing" -eq 0 ] || exit 1

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# What the plugin can reach outside itself, as Claude Code reads it from the code, must be what plugin-reach.txt lists.
+# A new line is a new way for a secret to leave or for somebody else to steer the plugin: add it on purpose, with the
+# reason in the commit. The helper's path, for one, must never come from the environment.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+found="$(claude plugin validate --json plugin | jq -r '
+  [.contents[].modules[]?.uses] | if length == 0 then error("no module was read") else .[] end
+  | (.calls[] | "call " + .), (.env.reads[] | "env read " + .), (.env.writes[] | "env write " + .)' | LC_ALL=C sort -u)"
+if ! diff -u scripts/plugin-reach.txt <(printf '%s\n' "$found"); then
+  echo "plugin-reach: the plugin reaches something else than scripts/plugin-reach.txt lists" >&2
+  exit 1
+fi
+echo "plugin-reach: ok"

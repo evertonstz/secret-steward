@@ -4,28 +4,29 @@ Keeps secrets that Claude Code can use but not read. A signed Mac program (Rust,
 
 ## Never broken
 1. The core touches no files, network, clock or screen.
-2. Plugs never use each other. `architecture.toml` says what may use what; the build checks it. Changing that file needs the maintainer's OK: ask first.
-3. Only the core creates an `Approval`.
-4. What is shown is what runs: one fixed request text.
+2. Plugs never use each other. `architecture.toml` says what may use what; `just layers` checks it. Changing that file needs the maintainer's OK: ask first.
+3. Only the core creates an `Approval`. It counts once a lock opened with it, for a change as much as for a run.
+4. What is shown is what runs: one fixed request text, hidden characters made visible, read from left to right.
 5. An approval works once, for one secret, for a short time.
 6. Any error means no. There is no fallback to weaker storage (D56).
-7. A transport is never trusted.
+7. A transport is never trusted. Neither is the caller's environment: `HOME`, `PATH` or a temporary folder never decide where secrets or trusted files are.
 8. A value is never printed, logged, stored in the clear or put in an argument list. Tests look for a known fake value.
 9. The AI checks warn or block. They never approve.
 10. Unsafe code lives in `steward-mac` only.
 
-Each has a check; `ARCHITECTURE.md` says which. A failing check is never skipped, weakened or worked around.
+Each has a check; `ARCHITECTURE.md` says which. A failing check is never skipped, weakened or worked around. A check that did not run says so: silence never means "fine".
 
 ## Map
 - `crates/`: the program's parts, listed in `ARCHITECTURE.md`.
 - `plugin/`: the Claude Code plugin. Rules: `.claude/rules/plugin.md`.
+- `scripts/`: the checks of the gate that are not tests.
 - `docs/protocol.md`: how plugin, program and agent talk, and the request text. `docs/threat-model.md`: what is protected and what is not.
 - `bench/`: benchmark of the AI checks. It costs money; never part of the gate.
 - `Formula/`: the Homebrew formula. `CONTRIBUTING.md`: setup, releases, installing.
 
 ## Work
-- Load the `develop` skill before the first edit, also for one line. Adding an approver, transport or lock: the `add-plug` skill.
-- `just ci` is the gate and must pass before every push. `just --list` shows the rest.
+- Load the `develop` skill before the first edit, also for one line. Adding an approver, transport or lock: the `add-plug` skill. Before a release: the `audit` skill.
+- `just ci` is the gate and must pass before every push; `lefthook install` makes git run it. `just --list` shows the rest.
 - Work and commit on `main`. Conventional commits; scopes: `core`, `store`, `run`, `mac`, `cli`, `plugin`, `testkit`, `formula`, `docs`, `ci`. Never `--no-verify`, never force-push `main`.
 - A breaking change to `docs/protocol.md` raises the protocol number on both sides in one commit.
 - Comments carry invariants and reasons, not narration.

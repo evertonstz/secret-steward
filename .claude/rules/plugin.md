@@ -2,10 +2,16 @@
 paths: ["plugin/**", "bench/**"]
 ---
 # Plugin rules
-- The plugin never holds a value, and starts the helper only at its installed path. No option or environment variable changes that path.
+- `plugin/hooks/register.ts` only registers hooks. What they do lives in the modules beside it, one job each, with its own state and its own reset. `plugin/hooks/lib/` is pure: no `$`.
+- A function that takes `$` and is imported must be a `function` declaration. With an arrow function the whole plugin does not load.
+- The plugin never holds a value, and starts the helper only at its installed path. No option or environment variable changes that path. Everything else it reaches is listed in `scripts/plugin-reach.txt`.
 - Data lives in the helper (D63). `$.store` holds only the decision log.
-- A check that fails or cannot tell asks or warns; it never lets a command through in silence. With no helper, a command that needs a secret is refused (D56).
-- The wrapped command hides the original from Claude Code's own rules, so the plugin checks the original with `$.tool.check` too.
+- A check that fails or cannot tell asks or warns; it never lets a command through in silence. `warn` tells the helper that the checks ran: send it only when they did, or with what was skipped. A script the judge cannot be shown goes to it as `[not shown]`. With no helper, a command that needs a secret is refused (D56).
+- The wrapped command hides the original from Claude Code's own rules, so the plugin checks the original with `$.tool.check` too. That call runs no `PreToolUse` hook.
+- Every tool that runs a shell command has the same guards as Bash, or is refused a secret (`Monitor`).
 - For `always` secrets findings go to the window with `warn`; no dialog in the chat (D47).
-- The prompts in `hooks/lib/judges.ts`, `rules.ts` and `digest.ts` are measured as written. Change one only with a new run of `bench/` recorded in its README.
-- Hook tests run against a fake helper: `claude plugin test plugin`.
+- What a dialog draws goes through `visible`: hidden characters are shown by number, never removed, and a right-to-left letter in a command or a path too. Mask first, then make visible, then cut.
+- Text that others wrote (a command, a file, a description, a rule) goes into a model's prompt only with its tags neutralised.
+- What the plugin refuses, the helper refuses as well, with the same limits: `crates/secret-steward/tests/languages.rs` compares them. The fake helper in the tests says no where the real one does.
+- The prompts in `plugin/hooks/lib/judges.ts`, `rules.ts` and `digest.ts` are measured as written; `plugin/tests/prompts.test.ts` holds their hashes. Change one only with a new run of `bench/` recorded in its README, then change the hash.
+- Hook tests run against a fake helper: `claude plugin test plugin`. One file per topic, the shared setup in `plugin/tests/world.ts`.

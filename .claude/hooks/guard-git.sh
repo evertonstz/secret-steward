@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # PreToolUse(Bash) guard. Reads the hook JSON on stdin; exit 2 + stderr reason blocks the call.
 # Work and commit directly on main, so `git commit` on main and plain `git push` to main are allowed.
-# Blocks: --no-verify (commit and push), any force push to main/master (--force, --force-with-lease,
-# --force-if-includes, -f, +refspec, or a forced push of the current main branch), deleting
+# Blocks: skipping the git hooks (--no-verify, commit -n, core.hooksPath, LEFTHOOK=0), any force push to main/master
+# (--force, --force-with-lease, --force-if-includes, -f, +refspec, or a forced push of the current main branch), deleting
 # main/master, and git push --mirror/--all. Best effort: it parses text, not shell semantics.
+# scripts/check-guard holds the commands it must stop and let through: add one there for every change here.
 set -u
 input="$(cat)"
 cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null || true)"
@@ -12,13 +13,20 @@ cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null |
 block() { echo "guard-git: blocked: $1." >&2; exit 2; }
 branch() { git symbolic-ref --short HEAD 2>/dev/null || true; }
 
-GIT='(^|[[:space:]])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^[:space:]-][^[:space:]]*)?)*[[:space:]]+'
+GIT='(^|[[:space:]]|/)git([[:space:]]+-[^[:space:]]+([[:space:]]+[^[:space:]-][^[:space:]]*)?)*[[:space:]]+'
 
 # Split on && || ; | and newlines so each git invocation is checked on its own.
 while IFS= read -r seg; do
-  [[ "$seg" =~ (^|[[:space:]])git[[:space:]] ]] || continue
+  # What stands in quotes is mostly a message: a short option is looked for outside them.
+  bare="$(printf '%s' "$seg" | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")"
+  seg="$(printf '%s' "$seg" | tr -d "\"'()")"
+  [[ "$seg" =~ (^|[[:space:]]|/)git[[:space:]] ]] || continue
 
   [[ "$seg" =~ --no-verify ]] && block "--no-verify skips the git hooks"
+  [[ "$seg" =~ core\.hooks[Pp]ath ]] && block "core.hooksPath skips the git hooks"
+  [[ "$seg" =~ LEFTHOOK=(0|false) ]] && block "LEFTHOOK=0 skips the git hooks"
+  [[ "$bare" =~ ${GIT}commit[[:space:]] && "$bare" =~ [[:space:]]-[aeiopqsvz]*n[aeiopqsvz]*([[:space:]]|$) ]] &&
+    block "commit -n skips the git hooks"
 
   if [[ "$seg" =~ ${GIT}push([[:space:]]|$) ]]; then
     [[ "$seg" =~ (--mirror|--all) ]] && block "git push --mirror/--all"
@@ -37,10 +45,12 @@ while IFS= read -r seg; do
       main|master)
         words="$(printf '%s' "$seg" | sed -E 's/.*[[:space:]]push//' | tr ' ' '\n' | grep -vc '^-' || true)"
         [ "${words:-0}" -lt 2 ] && to_main=1
+        [[ "$seg" =~ [[:space:]]\+?(HEAD|@)([[:space:]]|$) ]] && to_main=1
         ;;
     esac
 
     [ "$to_main" = 1 ] && [ "$force" = 1 ] && block "force push to main/master"
+    [ "$to_main" = 1 ] && [[ "$seg" =~ [[:space:]](--delete|-d)([[:space:]]|$) ]] && block "deleting main/master"
     [[ "$seg" =~ (^|[[:space:]]):(refs/heads/)?(main|master)([[:space:]]|$) ]] && block "deleting main/master"
   fi
 

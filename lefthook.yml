@@ -1,4 +1,5 @@
-# Local convenience only; CI is authoritative. Install: brew install lefthook && lefthook install
+# GitHub cannot protect `main` of this repository, so CI only reports after a push: this is what stops a bad one.
+# Install: brew install lefthook && lefthook install. `just ci` fails without it.
 pre-commit:
   parallel: true
   commands:
@@ -21,3 +22,8 @@ commit-msg:
           echo "expected: type(scope)?: subject  (feat|fix|docs|refactor|perf|test|build|ci|chore|revert)" >&2
           exit 1
         fi
+
+pre-push:
+  commands:
+    gate:
+      run: just ci

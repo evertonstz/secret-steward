@@ -32,6 +32,7 @@ jobs:
       - run: cargo test --workspace --locked
       - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
       - run: scripts/check-docs
+      - run: scripts/check-guard
       - uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
 
   # The window, the lock and signing exist only on a Mac (D53).
@@ -54,7 +55,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - run: npm install -g @anthropic-ai/claude-code
-      - run: claude plugin validate plugin
-      - run: claude plugin validate .
+      # Pinned: another version may read the plugin differently, and a change here should come with a commit.
+      - run: npm install -g @anthropic-ai/claude-code@2.1.353
+      - run: claude plugin validate --strict plugin
+      - run: claude plugin validate --strict .
+      - run: scripts/plugin-reach
       - run: claude plugin test plugin
