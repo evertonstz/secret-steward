@@ -1907,8 +1907,13 @@ test('listRows: the rows hold the text of listText, whole and in order, with the
         s('A_KEY_abc123', { level: 'open', programs: ['psql', 'pg_dump'], description: 'one: two (added in x)', rules: [{ id: 1, kind: 'ask', text: 'a (b): c', by: 'person', at: 0 }, { id: 2, kind: 'block', text: 'no', by: 'person', at: 0 }] }),
         s('B_KEY_abc123', { level: 'always' }),
         s('C_KEY_abc123', { home: '/else' }),
+        ...['D', 'E', 'F'].map(n => s(`${n}_KEY_abc123`, { home: '/else' })),
       ],
-      grants: [],
+      grants: [
+        { name: 'D_KEY_abc123', key: '/w', kind: 'path', at: 0 },
+        { name: 'E_KEY_abc123', key: '/m', kind: 'repo', at: 0 },
+        { name: 'F_KEY_abc123', key: '/', kind: 'path', at: 0 },
+      ],
     },
     ws,
   )
@@ -1920,6 +1925,9 @@ test('listRows: the rows hold the text of listText, whole and in order, with the
   expect(tone('only with: ')).toBe('dim')
   // A list kept from 0.1.2 has both on one line.
   expect(listRows(text.replace('\n    only with', '; only with'))!.flatMap(r => r.parts).find(p => p.text === 'no prompt')?.tone).toBe('warn')
+  expect(text).toContain('\n  D_KEY_abc123: allowed in this folder (/w)\n  E_KEY_abc123: allowed in all worktrees of this repo (/m)\n  F_KEY_abc123: allowed in a folder above this one (/)\n')
+  expect(tone('allowed in this folder')).toBeUndefined()
+  expect(tone(' (/w)')).toBe('dim')
   expect(tone('A_KEY')).toBe('name')
   expect(tone('C_KEY')).toBe('dim')
   expect(tone('no prompt')).toBe('warn')
