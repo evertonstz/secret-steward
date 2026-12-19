@@ -1904,7 +1904,7 @@ test('listRows: the rows hold the text of listText, whole and in order, with the
   const text = listText(
     {
       secrets: [
-        s('A_KEY_abc123', { level: 'open', programs: ['psql'], description: 'one: two (added in x)', rules: [{ id: 1, kind: 'ask', text: 'a (b): c', by: 'person', at: 0 }, { id: 2, kind: 'block', text: 'no', by: 'person', at: 0 }] }),
+        s('A_KEY_abc123', { level: 'open', programs: ['psql', 'pg_dump'], description: 'one: two (added in x)', rules: [{ id: 1, kind: 'ask', text: 'a (b): c', by: 'person', at: 0 }, { id: 2, kind: 'block', text: 'no', by: 'person', at: 0 }] }),
         s('B_KEY_abc123', { level: 'always' }),
         s('C_KEY_abc123', { home: '/else' }),
       ],
@@ -1915,6 +1915,11 @@ test('listRows: the rows hold the text of listText, whole and in order, with the
   const rows = listRows(text)!
   expect(rows.map(r => ' '.repeat(r.indent) + r.parts.map(p => p.text).join('')).join('\n')).toBe(text)
   const tone = (word: string) => rows.flatMap(r => r.parts).find(p => p.text.includes(word))?.tone
+  expect(text).toContain('\n    level: no prompt\n    only with: psql, pg_dump\n    rule 1')
+  expect(tone('psql, pg_dump')).toBeUndefined()
+  expect(tone('only with: ')).toBe('dim')
+  // A list kept from 0.1.2 has both on one line.
+  expect(listRows(text.replace('\n    only with', '; only with'))!.flatMap(r => r.parts).find(p => p.text === 'no prompt')?.tone).toBe('warn')
   expect(tone('A_KEY')).toBe('name')
   expect(tone('C_KEY')).toBe('dim')
   expect(tone('no prompt')).toBe('warn')

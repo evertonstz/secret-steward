@@ -3,12 +3,11 @@
 
 import { type Grant, grantReaches, type Secret, usable, type Workspace } from './registry.js'
 import { LEVEL_WORDS, ruleLines } from './rules.js'
-import { guardLine } from './text.js'
 
 export function listText(l: { secrets: readonly Secret[]; grants: readonly Grant[] }, ws: Workspace): string {
   const here = usable(l.secrets, l.grants, ws)
   const lines = [`Workspace: ${ws.root}${ws.mainRoot === null ? '' : ` (repo ${ws.mainRoot})`}`, '', USABLE]
-  lines.push(...(here.length === 0 ? ['  none'] : here.flatMap(s => [`  ${s.name}: ${s.description} (added in ${s.home}, by ${s.by})`, `    ${guardLine(s)}`, ...ruleLines(s, '    ')])))
+  lines.push(...(here.length === 0 ? ['  none'] : here.flatMap(s => [`  ${s.name}: ${s.description} (added in ${s.home}, by ${s.by})`, `    level: ${LEVEL_WORDS[s.level]}`, ...(s.programs.length === 0 ? [] : [`    ${ONLY}${s.programs.join(', ')}`]), ...ruleLines(s, '    ')])))
   const mine = l.grants.filter(g => grantReaches(g, ws))
   lines.push('', 'Grants for this workspace:', ...(mine.length === 0 ? ['  none'] : mine.map(g => `  ${g.name}: ${g.kind} ${g.key}`)))
   const others = l.secrets.filter(s => !here.includes(s))
@@ -17,6 +16,7 @@ export function listText(l: { secrets: readonly Secret[]; grants: readonly Grant
 }
 
 const USABLE = 'Usable here:'
+const ONLY = 'only with: '
 
 /** `good`, `warn`, `bad`: how much a level or a rule holds back. */
 export type ListTone = 'head' | 'name' | 'dim' | 'good' | 'warn' | 'bad'
@@ -34,6 +34,7 @@ function partsOf(line: string, isUsable: boolean): ListPart[] {
   if (rule !== null) return [{ text: rule[1] as string, tone: rule[2] === 'block' ? 'bad' : 'warn' }, { text: rule[3] as string }]
   const level = LEVEL.exec(line)
   if (level !== null) return [{ text: level[1] as string, tone: 'dim' }, { text: level[2] as string, tone: level[2] === LEVEL_WORDS.open ? 'warn' : 'good' }, { text: level[3] as string }]
+  if (line.startsWith(ONLY)) return [{ text: ONLY, tone: 'dim' }, { text: line.slice(ONLY.length) }]
   const named = NAMED.exec(line)
   if (named === null) return [{ text: line, tone: 'dim' }]
   const rest = named[2] as string
