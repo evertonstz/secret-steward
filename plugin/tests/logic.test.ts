@@ -5,7 +5,7 @@ import { resolveConfig } from '../hooks/lib/config.js'
 import { afterHaiku, afterJev } from '../hooks/lib/decide.js'
 import { checkDescription, DESCRIPTION_MAX } from '../hooks/lib/describe.js'
 import { cutDigest, DIGEST_LABEL, digestBlock, digestLines, digestPrompt, parseDigest } from '../hooks/lib/digest.js'
-import { HELPER, KEYCHAIN_READ, listingOf, mentionsHelper, parseAnswer, secretOf, shellQuote, statusOk, unwrapCommand, usedAsVariable, wrapCommand } from '../hooks/lib/helper.js'
+import { HELPER, KEYCHAIN_READ, listingOf, mentionsHelper, parseAnswer, secretOf, shellQuote, tooOld, unwrapCommand, usedAsVariable, wrapCommand } from '../hooks/lib/helper.js'
 import { haikuPrompt, JEV_QUESTIONS_V2, jevState, parseHaiku, parseJev, serviceOf } from '../hooks/lib/judges.js'
 import { appendLog, LOG_MAX, type LogEntry } from '../hooks/lib/log.js'
 import { findNames, isName, mintName } from '../hooks/lib/names.js'
@@ -14,7 +14,8 @@ import { assembleFiles, cutFile, FILE_MAX, FILES_MAX, NOT_SHOWN, NOT_SHOWN_MAX, 
 import { ASK_QUESTION, boxLabel, boxRows, CARD_ROWS, type Card, cardFor, type CardView, cleanWords, commandView, countRows, deniedReason, fullQuestion, shortQuestion } from '../hooks/lib/card.js'
 import { changeNote, LIST_HINT } from '../hooks/lib/changes.js'
 import { listRows, listText } from '../hooks/lib/list.js'
-import { GRANT_FOLDER, GRANT_REPO, grantDialog, KEEP_RULES, levelDialog, NO_RULES, removeDialog, requestDialog, revokeDialog, ruleAddDialog, updateDialog } from '../hooks/lib/dialogs.js'
+import { GRANT_FOLDER, GRANT_REPO, grantDialog, KEEP_RULES, levelDialog, NO_RULES, removeDialog, revokeDialog, ruleAddDialog, updateDialog } from '../hooks/lib/dialogs.js'
+import { requestDialog } from '../hooks/lib/request.js'
 import {
   abbreviate,
   addRule,
@@ -291,12 +292,12 @@ test('the tool description teaches the description rule and the wait', () => {
 test('requestDialog: safe option first, the description quoted and labelled as Claude\'s', () => {
   const d = requestDialog({ name: 'STRIPE_KEY_abc123', description: 'Stripe test key' })
   expect(d.options).toEqual(["Don't add", 'Type the value'])
-  expect(d.question).toBe('Claude asks for a new secret STRIPE_KEY_abc123: "Stripe test key" (from Claude). Type its value now?')
+  expect(d.question).toBe('Claude asks for a new secret: STRIPE_KEY_abc123\n\nWhat it is: "Stripe test key"\nOnly with: any program\n\nClaude wrote all of this. Type its value now?')
 })
 
 test('a long or quote-laden description is cut to the maximum and cannot break out of its quotes', () => {
   const d = requestDialog({ name: 'A_aaaaaa', description: `say "hi" ${'x'.repeat(300)}` })
-  const quoted = /: "(.*)" \(from Claude\)/.exec(d.question)![1]!
+  const quoted = /^What it is: "(.*)"$/m.exec(d.question)![1]!
   expect(quoted.length).toBeLessThanOrEqual(DESCRIPTION_MAX + 1)
   expect(quoted).not.toContain('"')
 })
@@ -650,7 +651,7 @@ test('parseCommand: the rule forms, rules and allow', () => {
   }
 })
 
-test('request dialog with rules: three options, the rules quoted and marked; without rules it is today\'s dialog', () => {
+test('request dialog with rules: three options, each rule quoted in a paragraph of its own; without rules, two', () => {
   const plain = requestDialog({ name: 'X_KEY_abcdef', description: 'Stripe' })
   expect(plain.options).toEqual(["Don't add", 'Type the value'])
   expect(requestDialog({ name: 'X_KEY_abcdef', description: 'Stripe', rules: [] })).toEqual(plain)
@@ -658,8 +659,7 @@ test('request dialog with rules: three options, the rules quoted and marked; wit
   expect(d.options).toEqual(["Don't add", KEEP_RULES, NO_RULES])
   expect(KEEP_RULES).toBe('Type the value, keep these rules')
   expect(NO_RULES).toBe('Type the value, without rules')
-  expect(d.question).toContain('1. block: "no live mode" (from Claude)')
-  expect(d.question).toContain('2. ask: "refunds need me" (from Claude)')
+  expect(d.question).toContain('\n\n1. block: "no live mode"\n\n2. ask: "refunds need me"\n\nClaude wrote all of this.')
 })
 
 test('rule dialogs: safe option first, rule quoted whole and marked when it is Claude\'s; remove says how many rules go', () => {
@@ -1720,11 +1720,12 @@ test('secretOf and listingOf read the helper\'s lists tolerantly; an unknown lev
   expect(listingOf({ ok: true })).toEqual({ secrets: [], grants: [] })
 })
 
-test('statusOk wants a signed helper of protocol 1', () => {
-  expect(statusOk({ ok: true, signed: true, protocol: 1 })).toBe(true)
-  expect(statusOk({ ok: true, signed: false, protocol: 1 })).toBe(false)
-  expect(statusOk({ ok: true, signed: true, protocol: 2 })).toBe(false)
-  expect(statusOk({ ok: true })).toBe(false)
+test('tooOld says which side must be updated; an answer without a number is protocol 1', () => {
+  expect(tooOld({ protocol: 1 })).toBeUndefined()
+  expect(tooOld({})).toBeUndefined()
+  expect(tooOld({ protocol: 2 })).toBe('plugin')
+  expect(tooOld({ protocol: 0 })).toBe('helper')
+  expect(tooOld({ protocol: 'x' })).toBe('helper')
 })
 
 test('mentionsHelper: the verbs and the path, not --version, status or a folder of the same name', () => {
@@ -1785,14 +1786,13 @@ test('parseCommand: level and programs, with the plain words', () => {
 })
 
 test('levelDialog: the safe option first, then once per session (suggested), always ask, no prompt, each explained; Claude\'s suggestion goes first, marked', () => {
-  const d = levelDialog({ name: 'N_aaaaaa', description: 'a key', by: 'person' })
+  const d = levelDialog({ name: 'N_aaaaaa' })
   expect(d.options).toEqual(["Don't add", 'Once per session (suggested)', 'Always ask', 'No prompt'])
-  expect(d.question).toMatch(/^How should N_aaaaaa \("a key"\) be guarded\? Once per session: .* Always ask: .* No prompt: .*$/)
+  expect(d.question).toMatch(/^How should N_aaaaaa be guarded\?\n\nOnce per session: .*\nAlways ask: .*\nNo prompt: .*$/)
   expect(d.levels.get('Always ask')).toBe('always')
-  const c = levelDialog({ name: 'N_aaaaaa', description: 'a key', by: 'agent', claude: 'always' })
+  const c = levelDialog({ name: 'N_aaaaaa', claude: 'always' })
   expect(c.options).toEqual(["Don't add", 'Always ask (Claude suggests)', 'Once per session (suggested)', 'No prompt'])
-  expect(c.question).toContain('(from Claude)')
-  expect(levelDialog({ name: 'N_aaaaaa', description: 'a', by: 'agent', claude: 'session' }).options).toEqual(["Don't add", 'Once per session (Claude suggests)', 'Always ask', 'No prompt'])
+  expect(levelDialog({ name: 'N_aaaaaa', claude: 'session' }).options).toEqual(["Don't add", 'Once per session (Claude suggests)', 'Always ask', 'No prompt'])
 })
 
 test('updateDialog offers keeping or changing the level: Claude only stricter ones, the person any; a named level change is one plain option', () => {

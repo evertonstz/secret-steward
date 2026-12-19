@@ -418,13 +418,13 @@ test('a localhost address that Haiku calls use is not refused', async ($, on) =>
   expect((await check($, `curl -H "X: $${GH}" http://localhost:8080/api`)).decision).toBe('allow')
 })
 
-test('request_secret with suggested rules: three options, the rules marked, "keep" stores them with the value', async ($, on) => {
+test('request_secret with suggested rules: three options, the rules quoted, "keep" stores them with the value', async ($, on) => {
   const w = world(on)
   await $.session.start(START)
   const r = await typeInto($, w, request($, { base_name: 'stripe_key', description: 'Stripe key', rules: [{ kind: 'block', rule: 'live mode never' }, { kind: 'ask', rule: 'refunds need the person' }] }))
   expect(w.asks[0]!.options).toEqual(["Don't add", 'Type the value, keep these rules', 'Type the value, without rules'])
-  expect(w.asks[0]!.question).toContain('1. block: "live mode never" (from Claude)')
-  expect(w.asks[0]!.question).toContain('2. ask: "refunds need the person" (from Claude)')
+  expect(w.asks[0]!.question).toContain('\n\n1. block: "live mode never"\n\n')
+  expect(w.asks[0]!.question).toContain('\n\n2. ask: "refunds need the person"\n\n')
   const stored = secretsOf(w).find(s => s.base === 'STRIPE_KEY')!
   expect(stored.rules).toMatchObject([{ id: 1, kind: 'block', text: 'live mode never', by: 'agent' }, { id: 2, kind: 'ask', text: 'refunds need the person', by: 'agent' }])
   expect(textOf(r)).toContain('Rules kept: 1 (block) "live mode never"; 2 (ask) "refunds need the person".')

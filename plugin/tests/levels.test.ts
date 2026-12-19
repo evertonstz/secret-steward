@@ -117,7 +117,7 @@ test('request_secret: Claude\'s level suggestion comes first and is marked; the 
   expect(w.asks).toEqual([])
   w.askQueue = ['Type the value', 'No prompt']
   const r = await typeInto($, w, request($, { base_name: 'a_key', description: 'a key', level: 'always', programs: ['psql', '/opt/homebrew/bin/pg_dump'] }))
-  expect(w.asks[0]!.question).toContain('It could be used only with psql, /opt/homebrew/bin/pg_dump (from Claude).')
+  expect(w.asks[0]!.question).toContain('\nGuard: Always ask: every command waits for your touch\nOnly with: psql, /opt/homebrew/bin/pg_dump\n')
   expect(w.asks[1]!.options).toEqual(["Don't add", 'Always ask (Claude suggests)', 'Once per session (suggested)', 'No prompt'])
   expect(w.asks[1]!.question).toContain('Once per session: ')
   expect(w.asks[1]!.question).toContain('Always ask: ')

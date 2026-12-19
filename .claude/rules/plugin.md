@@ -12,6 +12,7 @@ paths: ["plugin/**", "bench/**"]
 - For `always` secrets findings go to the window with `warn`; no dialog in the chat (D47).
 - What a dialog draws goes through `visible`: hidden characters are shown by number, never removed, and a right-to-left letter in a command or a path too. Mask first, then make visible, then cut.
 - A dialog shows its command itself, in its own tree: in colour with Claude Code's `Code` element where it fits (D70), else in the question. Never only in the red box on the call's row: two dialogs can be open, and a row can be gone.
+- Claude's request for a new secret is drawn in a box on the call's row until it is answered (D72). The dialog under it names the same secret and counts what the box holds; where no box was drawn it holds the request whole.
 - Text that others wrote (a command, a file, a description, a rule) goes into a model's prompt only with its tags neutralised.
 - What the plugin refuses, the helper refuses as well, with the same limits: `crates/secret-steward/tests/languages.rs` compares them. The fake helper in the tests says no where the real one does.
 - The prompts in `plugin/hooks/lib/judges.ts`, `rules.ts` and `digest.ts` are measured as written; `plugin/tests/prompts.test.ts` holds their hashes. Change one only with a new run of `bench/` recorded in its README, then change the hash.

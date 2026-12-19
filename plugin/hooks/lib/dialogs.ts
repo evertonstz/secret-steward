@@ -1,6 +1,6 @@
 import { DESCRIPTION_MAX } from './describe.js'
 import { type Level, LEVELS, stricter } from './registry.js'
-import { LEVEL_WORDS, RULE_TEXT_MAX, type RuleKind, type Suggested } from './rules.js'
+import { LEVEL_WORDS, RULE_TEXT_MAX, type RuleKind } from './rules.js'
 import { asBlock, visible } from './visible.js'
 
 /** A confirmation dialog for `$.ui.ask`. Every dialog lists the safe option first and never offers an "always" option (D25). */
@@ -36,26 +36,12 @@ export const NO_RULES = 'Type the value, without rules'
 
 const programsText = (programs: readonly string[]): string => (programs.length === 0 ? 'any program' : programs.map(path).join(', '))
 
-/** Claude asks for a new secret; the description is Claude's own text. */
-export function requestDialog(i: { name: string; description: string; rules?: readonly Suggested[]; programs?: readonly string[] }): Dialog {
-  const rules = i.rules ?? []
-  const programs = i.programs === undefined || i.programs.length === 0 ? '' : ` It could be used only with ${programsText(i.programs)} (from Claude).`
-  if (rules.length === 0) {
-    return {
-      question: `Claude asks for a new secret ${i.name}: ${quoted(i.description)} (from Claude).${programs} Type its value now?`,
-      options: ["Don't add", 'Type the value'],
-    }
-  }
-  const listed = rules.map((r, n) => `${n + 1}. ${r.kind}: ${quotedRule(r.text)} (from Claude)`).join(' ')
-  return {
-    question: `Claude asks for a new secret ${i.name}: ${quoted(i.description)} (from Claude), with ${rules.length === 1 ? 'this rule' : 'these rules'} for using it. ${listed}${programs} Type its value now?`,
-    options: ["Don't add", KEEP_RULES, NO_RULES],
-  }
-}
-
 export const LEVEL_LABELS: Record<Level, string> = { open: 'No prompt', session: 'Once per session', always: 'Always ask' }
-const LEVEL_EXPLAINED =
-  'Once per session: the first command that uses it waits for your touch, later ones in this session do not. Always ask: every command that uses it waits for your touch. No prompt: commands run with no touch.'
+const LEVEL_EXPLAINED = [
+  'Once per session: the first command that uses it waits for your touch, later ones in this session do not.',
+  'Always ask: every command that uses it waits for your touch.',
+  'No prompt: commands run with no touch.',
+].join('\n')
 
 /** The levels of a new secret after the safe option: the plugin suggests once per session; a level Claude suggested goes before them, marked. */
 const CREATE_ORDER: readonly Level[] = ['session', 'always', 'open']
@@ -63,8 +49,8 @@ const suggestedMark = (level: Level, claude: Level | undefined): string => (clau
 
 export type LevelDialog = Dialog & { levels: Map<string, Level> }
 
-/** How a new secret is guarded. Every creation asks, whoever creates it. `claude`: the level Claude suggested; it is shown first. */
-export function levelDialog(i: { name: string; description: string; by: Who; claude?: Level }): LevelDialog {
+/** How a new secret is guarded. Every creation asks, whoever creates it; the dialog before it, or the person's own command, said what the secret is. `claude`: the level Claude suggested; it is shown first. */
+export function levelDialog(i: { name: string; claude?: Level }): LevelDialog {
   const order = i.claude === undefined ? CREATE_ORDER : [i.claude, ...CREATE_ORDER.filter(l => l !== i.claude)]
   const levels = new Map<string, Level>()
   const options = ["Don't add"]
@@ -73,7 +59,7 @@ export function levelDialog(i: { name: string; description: string; by: Who; cla
     levels.set(label, level)
     options.push(label)
   }
-  return { question: `How should ${i.name} (${written(i.description, i.by)}) be guarded? ${LEVEL_EXPLAINED}`, options, levels }
+  return { question: `How should ${i.name} be guarded?\n\n${LEVEL_EXPLAINED}`, options, levels }
 }
 
 const rulesGo = (n: number): string => (n === 0 ? '' : ` Its ${n === 1 ? 'rule goes' : `${n} rules go`} with it.`)

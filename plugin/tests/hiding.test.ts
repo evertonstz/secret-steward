@@ -2,7 +2,8 @@ import { expect, test } from 'claude-code/testing'
 
 import { boxRows, cardFor, type CardRule, type CardView } from '../hooks/lib/card.js'
 import { checkDescription } from '../hooks/lib/describe.js'
-import { grantDialog, levelDialog, removeDialog, requestDialog, revokeDialog, ruleAddDialog, updateDialog } from '../hooks/lib/dialogs.js'
+import { grantDialog, removeDialog, revokeDialog, ruleAddDialog, updateDialog } from '../hooks/lib/dialogs.js'
+import { requestDialog, requestView } from '../hooks/lib/request.js'
 import { haikuPrompt } from '../hooks/lib/judges.js'
 import { checkPrograms } from '../hooks/lib/registry.js'
 import { checkRule } from '../hooks/lib/rules.js'
@@ -39,7 +40,7 @@ test('every dialog shows a hiding character by its number, in a description, a r
       updateDialog({ name: N, home: '/h', oldDescription: 'd', newValue: false, who: 'agent', programs: { from: [], to: [`/b/${bad}`] } }),
       requestDialog({ name: N, description: 'd', programs: [bad] }),
       requestDialog({ name: N, description: 'd', rules: [{ kind: 'ask', text: bad }] }),
-      levelDialog({ name: N, description: bad, by: 'agent' }),
+      requestDialog({ name: N, description: bad }),
       ruleAddDialog({ name: N, kind: 'ask', text: bad, who: 'agent' }),
       removeDialog({ name: N, description: bad, who: 'person' }),
     ]
@@ -47,6 +48,8 @@ test('every dialog shows a hiding character by its number, in a description, a r
       expect(question).toContain(seen)
       expect(question).not.toContain(ch)
     }
+    const view = requestView({ name: N, description: bad, programs: [bad], rules: [{ kind: 'ask', text: bad }] })
+    expect([...view.fields.flatMap(f => f.lines), view.rules[0]!.text]).toEqual([seen, seen, seen])
     expect(boxRows(askRule(bad))[1]!.text).toBe(seen)
     expect(cardFor(askRule(bad)).rows[1]!.text).toBe(`"${seen}"`)
   }

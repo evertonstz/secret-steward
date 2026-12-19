@@ -146,7 +146,7 @@ async function askPerson($: $, c: AskCase, reason: string, agentId: string | und
  */
 const BOX_WAIT_MS = 300
 
-async function boxFirst($: $, drawn: Promise<void>): Promise<void> {
+export async function boxFirst($: $, drawn: Promise<void>): Promise<void> {
   try {
     await Promise.race([drawn, $.clock.sleep(BOX_WAIT_MS)])
   } catch {
@@ -157,7 +157,7 @@ async function boxFirst($: $, drawn: Promise<void>): Promise<void> {
 export type CheckEvent = { approver?: string; agentId?: string; tool_use_id?: string }
 
 /** Asks the engine to draw its `ui.render` components again; a failure here never changes an answer. */
-function redraw($: $): void {
+export function redraw($: $): void {
   try {
     $.ui.invalidate('ui.render')
   } catch (error) {

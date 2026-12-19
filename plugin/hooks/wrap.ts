@@ -27,7 +27,7 @@ export async function injectBash($: $, e: BashCall, next: (e: BashCall) => Promi
   if (!l.ok) {
     // Which names are secrets is unknown now: refuse only what surely is one.
     const sure = findNames(e.command).filter(n => surelySecret(e.command, n))
-    return sure.length === 0 ? next(e) : { deny: helperRefusal(sure) }
+    return sure.length === 0 ? next(e) : { deny: helperRefusal(sure, l.text) }
   }
   const named = findNames(e.command).flatMap(n => l.secrets.filter(s => s.name === n))
   if (named.length === 0) return next(e)

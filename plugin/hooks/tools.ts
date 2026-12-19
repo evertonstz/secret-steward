@@ -13,7 +13,8 @@ import { markAfterDelta, markTold } from './told.js'
 // A registered tool's result is validated as a string.
 const answer = (text: string) => ({ result: text, content: [{ type: 'text' as const, text }] })
 
-export async function serveTool($: $, tool: string, input: unknown): Promise<ToolCallResult> {
+/** `callId`: the call's row can show the request; none for a subagent's call. */
+export async function serveTool($: $, tool: string, input: unknown, callId?: string): Promise<ToolCallResult> {
   const f = input as Record<string, unknown>
   try {
     if (tool === 'request_secret') {
@@ -21,7 +22,7 @@ export async function serveTool($: $, tool: string, input: unknown): Promise<Too
       // One bad rule refuses the call before any dialog.
       const suggested = checkSuggested(f['rules'])
       if ('error' in suggested) return answer(suggested.error)
-      return answer((await addSecret($, f['base_name'], f['description'], 'agent', { suggested: suggested.rules, programs: f['programs'], level: f['level'] })).text)
+      return answer((await addSecret($, f['base_name'], f['description'], 'agent', { suggested: suggested.rules, programs: f['programs'], level: f['level'], ...(callId === undefined ? {} : { callId }) })).text)
     }
     const l = await listing($)
     if (!l.ok) return answer(l.text)

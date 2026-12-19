@@ -19,7 +19,7 @@ test('/secret add from the composer has no request dialog, only the level one, s
   await $.session.start(START)
   const r = await typeInto($, w, slash($, 'add STRIPE_KEY Stripe test key'))
   expect(w.asks.length).toBe(1)
-  expect(w.asks[0]!.question).toMatch(/^How should STRIPE_KEY_[a-z0-9]{6} \("Stripe test key"\) be guarded\? Once per session: .*Always ask: .*No prompt: /)
+  expect(w.asks[0]!.question).toMatch(/^How should STRIPE_KEY_[a-z0-9]{6} be guarded\?\n\nOnce per session: .*\nAlways ask: .*\nNo prompt: /)
   expect(w.asks[0]!.options).toEqual(["Don't add", 'Once per session (suggested)', 'Always ask', 'No prompt'])
   const stored = secretsOf(w).find(s => s.base === 'STRIPE_KEY')!
   expect(stored).toMatchObject({ by: 'person', level: 'session' })

@@ -1,19 +1,18 @@
 import { expect, test } from 'claude-code/testing'
 
 import { HELPER } from '../hooks/lib/helper.js'
-import { AWS, bashCall, callsOf, callTool, check, checkOwn, DOWN_MODES, expectNoValue, FAKE, GH, logOf, neverSecurity, NO_RUN, OWN_CMD, ownWorld, request, SETUP, slash, START, textOf, ticketOf, world, wrapped, wrapText } from './world.js'
+import { AWS, bashCall, callsOf, callTool, check, checkOwn, COMPOSE, DOWN_MODES, expectNoValue, FAKE, GH, logOf, neverSecurity, NO_RUN, OWN_CMD, ownWorld, request, say, SETUP, slash, START, textOf, ticketOf, world, wrapped, wrapText } from './world.js'
 
 // ---- the helper (D56, D63) ----
 
 for (const mode of DOWN_MODES) {
-  test(`helper ${mode}: a command that surely names a secret is refused with the setup command; others pass; security is never run`, async ($, on) => {
+  test(`helper ${mode}: a command that surely names a secret is refused with what to do; others pass; security is never run`, async ($, on) => {
     const w = world(on)
     w.helper.mode = mode
     await $.session.start(START)
     const refused = await bashCall($, `curl -H "Authorization: Bearer $${GH}" https://api.github.com/user`)
-    expect(refused.deny).toContain(SETUP)
-    expect(refused.deny).toContain('brew install')
-    expect(refused.deny).toContain('brew upgrade')
+    if (mode === 'protocol2') expect(refused.deny).toContain('/reload-plugins')
+    else for (const words of [SETUP, 'brew install', 'brew upgrade']) expect(refused.deny).toContain(words)
     expect(refused.deny).toContain(GH)
     expect(w.bash).toEqual([])
     // A name-shaped token that was never listed and is not used as a variable is only text.
@@ -63,6 +62,35 @@ test('a helper that is signed and speaks protocol 1 is asked once for its status
   w.helper.mode = 'ok'
   await bashCall($, `echo $${GH}`)
   expect(callsOf(w, 'status').length).toBe(2)
+})
+
+test('a helper replaced while the session runs: the side that is old is named, no secret is used, and it works again after the fix', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  expect((await bashCall($, `echo $${GH}`)).deny).toBeUndefined()
+  const ran = w.bash.length
+  // `setup` installed a helper with a higher number: this session's plugin is the old side.
+  w.helper.listProtocol = 2
+  w.helper.mode = 'protocol2'
+  for (let i = 0; i < 2; i++) {
+    const refused = (await bashCall($, `echo $${GH}`)).deny
+    expect(refused).toContain('/reload-plugins')
+    expect(refused).toContain(GH)
+    expect(refused).not.toContain(SETUP)
+  }
+  const told = (await $.prompt.compose(COMPOSE)) as unknown as { sections: { id: string; text: string }[] }
+  expect(told.sections.find(s => s.id === 'secret-steward:secrets')!.text).toContain('/reload-plugins')
+  // The person is told once, in the chat, with their next message.
+  await say($)
+  await say($)
+  expect(w.logs.filter(l => l.includes('/reload-plugins')).length).toBe(1)
+  // A lower number: the helper is the old side.
+  w.helper.mode = 'ok'
+  w.helper.listProtocol = 0
+  expect((await bashCall($, `echo $${GH}`)).deny).toContain(SETUP)
+  expect(w.bash.length).toBe(ran)
+  w.helper.listProtocol = 1
+  expect((await bashCall($, `echo $${GH}`)).deny).toBeUndefined()
 })
 
 test('the helper calls carry the right timeouts: quick ones 20 s, anything that opens a window the prompt timeout plus 90 s', async ($, on) => {

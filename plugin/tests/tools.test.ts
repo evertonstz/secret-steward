@@ -30,7 +30,7 @@ test('request_secret asks first, the safe option first; "Don\'t add" opens no pa
   const r = await request($, { base_name: 'stripe_key', description: 'Stripe test key for the billing service' })
   expect(w.asks.length).toBe(1)
   expect(w.asks[0]!.options).toEqual(["Don't add", 'Type the value'])
-  expect(w.asks[0]!.question).toMatch(/^Claude asks for a new secret STRIPE_KEY_[a-z0-9]{6}: "Stripe test key for the billing service" \(from Claude\)\. Type its value now\?$/)
+  expect(w.asks[0]!.question).toMatch(/^Claude asks for a new secret: STRIPE_KEY_[a-z0-9]{6}\n\nWhat it is: "Stripe test key for the billing service"\nOnly with: any program\n\nClaude wrote all of this\. Type its value now\?$/)
   expect(typingCalls(w)).toBe(0)
   expect(secretsOf(w).length).toBe(before)
   expect(textOf(r).toLowerCase()).toContain('cancel')

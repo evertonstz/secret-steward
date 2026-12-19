@@ -270,7 +270,7 @@ impl Agent {
             Call::Status => local_status(self.host.as_ref()),
             Call::List => {
                 let (secrets, grants) = s.list(|p| !matches!(fs::metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound))?;
-                json!({ "secrets": secrets, "grants": grants, "update": update::ready(self.host.as_ref(), VERSION) })
+                json!({ "protocol": PROTOCOL, "secrets": secrets, "grants": grants, "update": update::ready(self.host.as_ref(), VERSION) })
             }
             Call::Add {
                 name,

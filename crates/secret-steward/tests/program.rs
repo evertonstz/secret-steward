@@ -611,6 +611,14 @@ fn status_tells_the_person_about_the_installed_program() {
 }
 
 #[test]
+fn both_answers_a_session_starts_from_say_the_protocol() {
+    let w = World::with("open");
+    for op in ["status", "list"] {
+        assert_eq!(w.call(&json!({ "op": op }))["protocol"], json!(1), "{op}");
+    }
+}
+
+#[test]
 fn a_downloaded_update_is_in_the_answers_until_it_is_installed() {
     let w = World::with("open");
     let updates = || ["status", "list"].map(|op| w.call(&json!({ "op": op }))["update"].clone());

@@ -16,6 +16,7 @@ export const TOOL_DESCRIPTION = [
   DESCRIPTION_GUIDE,
   LEVEL_GUIDE,
   PROGRAMS_GUIDE,
+  'The person sees the description, the level, the programs and the rules side by side: say each thing once, and do not repeat the programs or the level in the description or in a rule.',
   `rules: optional, at most ${RULES_MAX}, each { kind: "block" | "ask", rule }. A rule says how the secret may be used: "block" refuses a command that breaks it, "ask" stops that command for the person to approve. Suggest rules from what you know about the service or remember from earlier sessions (a past incident, a project convention, answers that hold other credentials and must not be saved or printed, a branch or host that must stay out of reach). ${RULE_NARROW} Suggest none when you have no reason to. The person sees each rule, marked as yours, and can keep them or not; they are stored only if the value is.`,
   'The answer says whether it was stored and which rules were kept; if the person declined or cancelled, do not ask again until they say so.',
 ].join('\n')
@@ -167,17 +168,24 @@ export function promptSection(list: readonly Pick<Secret, 'name' | 'description'
   ].join('\n')
 }
 
-/** The session section when the helper cannot be used (D56). */
-export const HELPER_SECTION = ['# Secrets', 'No secret can be used now: the secret-steward helper is missing, not set up or not signed. Ask the person to run `secret-steward setup` (after `brew install secret-steward`, or `brew upgrade secret-steward` if it is installed). Do not read or ask for a credential another way.'].join('\n')
+/** The session section when the helper cannot be used (D56). `why`: HELPER_SETUP or PLUGIN_OLD. */
+export const helperSection = (why: string): string => `# Secrets\n${why} Do not read or ask for a credential another way.`
 
 /** One sentence for a command, a tool or /secret when the helper cannot be used (D56). */
 export const HELPER_SETUP =
-  'secret-steward: the secret helper is missing, not set up or not signed, so no secret can be used; ask the person to run `secret-steward setup` in a terminal (after `brew install secret-steward`, or `brew upgrade secret-steward` if it is already installed).'
+  'secret-steward: the secret helper is missing, too old, not set up or not signed, so no secret can be used; ask the person to run `secret-steward setup` in a terminal (after `brew install secret-steward`, or `brew upgrade secret-steward` if it is already installed).'
+
+/** The helper is newer than the plugin this session loaded: `setup` would not help, a reload does (D73). */
+export const PLUGIN_OLD =
+  'secret-steward: this session runs an older secret-steward plugin than the installed helper, so no secret can be used; ask the person to type /reload-plugins in this session.'
+
+export const OLD_TIP = 'The helper was updated, and this session still runs the older plugin. Type /reload-plugins to use secrets here.'
 
 /** For the person alone (they run setup, Claude cannot): a downloaded version is not in use yet. */
 export const updateTip = (version: string): string => `${version} is ready. Run in a terminal: secret-steward setup`
 
-export const helperRefusal = (names: readonly string[]): string => `secret-steward: this command names ${names.join(', ')}, but the secret helper is missing, not set up or not signed; ask the person to run \`secret-steward setup\` in a terminal (after \`brew install secret-steward\`, or \`brew upgrade secret-steward\` if it is already installed).`
+/** `why`: HELPER_SETUP or PLUGIN_OLD. */
+export const helperRefusal = (names: readonly string[], why: string): string => `${why} This command names ${names.join(', ')}.`
 
 /** Monitor runs a shell command too, but its output never passes through the helper, so no secret goes there. */
 export const monitorRefusal = (names: readonly string[]): string =>

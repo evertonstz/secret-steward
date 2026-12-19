@@ -46,7 +46,7 @@ Request: `{"op": string, ...fields}`.
 | op | Fields | Answer |
 |---|---|---|
 | `status` | | `version`, `protocol`, `signed`, `update` |
-| `list` | | `secrets: Secret[]`, `grants: Grant[]`, `update`. Grants of folders that no longer exist are dropped first |
+| `list` | | `protocol`, `secrets: Secret[]`, `grants: Grant[]`, `update`. Grants of folders that no longer exist are dropped first |
 | `add` | `name, base, description, home, by, level, programs, rules: {kind,text}[], timeoutSec` | `secret`. Blocks while the person types the value, between 10 and 1800 seconds (300 when left out). The helper numbers the rules |
 | `set_value` | `name, by, timeoutSec` | `secret`. For a `session` or `always` secret the helper asks for a touch first, and only after it asks for the value. Blocks while the person types the value |
 | `edit` | `name, by`, any of `description, level, programs` | `secret` |
@@ -59,6 +59,8 @@ Request: `{"op": string, ...fields}`.
 | `warn` | `ticket, warnings: string[]` | Marks the AI checks of that run as done and adds their warnings to the window. At most 5 are shown, 2000 characters in all, each marked as coming from the plugin; a note says when some were left out |
 | `lock_add`, `lock_remove` | `name, lock` | `secret`. Takes a touch at every level. This release has one lock, `mac` |
 | `mask` | `names, text` | `text`, `complete`. Replaces values with `[secret:NAME]`. `complete` is false when a named secret is locked now, and then `text` is empty |
+
+**`protocol`** is in both answers, because `setup` can replace the helper while a session runs. A plugin that reads a higher number than its own asks for `/reload-plugins`, a lower one for `setup`, and starts nothing new with a secret until then. The number is compared at each `list`, not in `add` or `run`. `list` of a helper before 0.3.0 leaves it out: that is protocol 1.
 
 **`update`** is a newer version, such as `0.2.0`, that Homebrew downloaded and `secret-steward setup` has not installed yet, else null. It comes from a folder that any program of the user can write, so only a version number is passed on. Helpers before 0.2.0 leave it out.
 

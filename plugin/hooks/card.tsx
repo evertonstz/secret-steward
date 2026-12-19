@@ -2,6 +2,7 @@ import type { EngineInterface } from 'claude-code'
 
 import { boxLabel, type Card, type CardRow, padLabel } from './lib/card.js'
 import type { ListRow } from './lib/list.js'
+import { REQUEST_AUTHOR, REQUEST_TITLE, type RequestView, RULES_HINT } from './lib/request.js'
 
 const TONE_COLOR = { danger: 'error', warn: 'warning', plain: undefined, dim: undefined, rule: undefined } as const
 const LABEL_COLOR = { danger: 'error', warn: 'warning', plain: 'suggestion', dim: undefined, rule: 'error' } as const
@@ -68,6 +69,34 @@ export function drawCommand($: EngineInterface, e: Render, command: string, inne
         <Code source={command} language="bash" />
       </Box>
       {inner as never}
+    </Box>
+  )
+}
+
+// Two spaces, a number, a space and `block`, or the longest label, and room after it.
+const REQUEST_LABEL_WIDTH = 12
+
+/** Claude's request for a new secret (D72): a long text wraps under its own start, and each rule stands apart. */
+export function drawRequest($: EngineInterface, e: Render, v: RequestView) {
+  const { Box, Text } = $.ui.resolve(e)
+  return (
+    <Box borderStyle="round" borderColor="suggestion" paddingX={1} flexDirection="column">
+      <Text><Text weight="bold">{`${REQUEST_TITLE}  `}</Text><Text weight="bold" color="suggestion">{v.name}</Text></Text>
+      <Text dimColor>{REQUEST_AUTHOR}</Text>
+      <Text> </Text>
+      {v.fields.map(f => (
+        <Box key={f.label} flexDirection="row">
+          <Box width={REQUEST_LABEL_WIDTH} flexShrink={0}><Text dimColor>{f.label}</Text></Box>
+          <Box flexGrow={1} flexShrink={1} flexDirection="column">{f.lines.map((l, i) => <Text key={String(i)}>{l}</Text>)}</Box>
+        </Box>
+      ))}
+      {v.rules.length === 0 ? null : <Box marginTop={1}><Text><Text weight="bold">{'Rules  '}</Text><Text dimColor>{RULES_HINT}</Text></Text></Box>}
+      {v.rules.map((r, i) => (
+        <Box key={String(i)} flexDirection="row" marginTop={1}>
+          <Box width={REQUEST_LABEL_WIDTH} flexShrink={0}><Text>{`  ${i + 1} `}<Text weight="bold" color={r.kind === 'block' ? 'error' : 'warning'}>{r.kind}</Text></Text></Box>
+          <Box flexGrow={1} flexShrink={1}><Text>{r.text}</Text></Box>
+        </Box>
+      ))}
     </Box>
   )
 }

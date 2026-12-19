@@ -28,6 +28,8 @@ export type FakeHelper = {
   /** Secrets that are locked now: `mask` cannot cover them. */
   locked: Set<string>
   mode: HelperMode
+  /** The protocol number `list` answers; undefined: a helper before 0.3.0, which says none. */
+  listProtocol?: number
   /** The downloaded version that waits for setup, as `status` and `list` tell it. */
   update?: string
   /** Every request, in order. */
@@ -65,7 +67,7 @@ export async function fakeHelper(w: World, stdin: string): Promise<ReturnType<ty
   const ranks: Record<Level, number> = { open: 0, session: 1, always: 2 }
   switch (req.op) {
     case 'list':
-      return stdoutOf({ ok: true, secrets: h.secrets, grants: h.grants, update: h.update })
+      return stdoutOf({ ok: true, protocol: h.listProtocol, secrets: h.secrets, grants: h.grants, update: h.update })
     case 'add': {
       if (h.typing !== 'value') return error(h.typing === 'declined' ? 'declined' : h.typing === 'timeout' ? 'timeout' : 'unavailable')
       await h.typeGate
@@ -328,7 +330,7 @@ export function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; noKe
     root: ROOT,
     vcs: { root: ROOT, mainRoot: MAIN },
   }
-  // The own dialog waits up to 300 ms for the box of its row: `checkOwn` lets that wait elapse (unless a test sets `rowWait.manual`),
+  // The own dialog waits up to 300 ms for the box of its row: `checkOwn` and `request` let that wait elapse (unless a test sets `rowWait.manual`),
   // and a world with `brokenClock` has a clock whose waits throw.
   rowWait.manual = false
   waitOwed = undefined
@@ -556,7 +558,17 @@ export let checkSeq = 0
 export const check = ($: unknown, command: string) =>
   ($ as { tool: { check: (e: never) => Promise<unknown> } }).tool.check({ tool: 'Bash', input: { command }, tool_use_id: `check-${checkSeq++}` } as never) as Promise<{ decision: string; reason?: string }>
 
+/** The own dialog waits up to 300 ms for the box of its row: lets that elapse for a call that was just started, unless the test is about that wait. */
+function afterRowWait<T>(started: T): T {
+  const clock = waitClock
+  if (!rowWait.manual && clock !== undefined) waitOwed = clock.settle().then(() => clock.advance(300))
+  return started
+}
+
 export const request = ($: unknown, input: object) =>
+  afterRowWait(requestAlone($, input))
+
+const requestAlone = ($: unknown, input: object) =>
   ($ as { tool: { run: (e: never) => Promise<unknown> } }).tool.run({ tool: REQUEST, tool_use_id: 'r1', ...input } as never) as Promise<{ deny?: string; result?: unknown; content?: { type: string; text: string }[] }>
 
 export const slash = ($: unknown, args: string) =>
@@ -564,6 +576,9 @@ export const slash = ($: unknown, args: string) =>
 
 export const textOf = (r: { content?: { text: string }[] }) => (r.content ?? []).map(c => c.text).join('\n')
 export const callTool = ($: unknown, name: string, input: object = {}) =>
+  (name === 'request_secret' ? afterRowWait : <T>(x: T) => x)(callAlone($, name, input))
+
+const callAlone = ($: unknown, name: string, input: object) =>
   ($ as { tool: { run: (e: never) => Promise<unknown> } }).tool.run({ tool: tool(name), tool_use_id: 'r1', ...input } as never) as Promise<{
     deny?: string
     result?: unknown
@@ -680,10 +695,7 @@ export const checkOwn = ($: unknown, command: string, over: CheckOver = {}) => {
   const { id, ...rest } = over
   const body = { tool: 'Bash', input: { command }, approver: 'person', ...(id === null ? {} : { tool_use_id: id ?? `own-${checkSeq++}` }), ...rest }
   const result = ($ as { tool: { check: (e: never) => Promise<unknown> } }).tool.check(body as never) as Promise<{ decision: string; reason?: string }>
-  // The own dialog waits up to 300 ms for the box of its row: let it elapse, unless the test is about that wait.
-  const clock = waitClock
-  if (!rowWait.manual && clock !== undefined) waitOwed = clock.settle().then(() => clock.advance(300))
-  return result
+  return afterRowWait(result)
 }
 
 export const startTurn = ($: unknown, turnId: string, agentId?: string) =>
@@ -750,6 +762,10 @@ export const rowProps = (id: string, command = OWN_CMD) => ({ tool_use_id: id, t
 /** The transcript row of a Bash call, as the engine hands it to the render hooks. */
 export const mountRow = ($: unknown, surface: Surface, id: string) =>
   ($ as Mount).ui.mount({ plugin: 'secret-steward', surface, component: 'ToolUse', requestId: id, props: rowProps(id) } as never)
+
+/** The transcript row of a request_secret call. */
+export const mountRequestRow = ($: unknown, surface: Surface, id: string, input: object) =>
+  ($ as Mount).ui.mount({ plugin: 'secret-steward', surface, component: 'ToolUse', requestId: id, props: { ...rowProps(id), tool: REQUEST, input } } as never)
 
 export const mountGroup = ($: unknown, surface: Surface, ids: string[]) =>
   ($ as Mount).ui.mount({

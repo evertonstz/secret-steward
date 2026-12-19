@@ -6,14 +6,15 @@ import { unwrapCommand } from './lib/helper.js'
 import { listRows } from './lib/list.js'
 import { findNames, NAME_PROBE } from './lib/names.js'
 import { usable } from './lib/registry.js'
-import { autoModeReason, couldNotCheckReason, HELPER_SECTION, promptSection, toolFull, TOOLS, updateTip } from './lib/text.js'
+import { autoModeReason, couldNotCheckReason, helperSection, promptSection, toolFull, TOOLS, updateTip } from './lib/text.js'
 import { type CheckEvent, mainTurnStarted, markBoxDrawn, openBox, openDialog, resetApproval, stopWaiting } from './approval.js'
-import { drawBox, drawCard, drawCommand, drawList, drawTip } from './card.js'
+import { drawBox, drawCard, drawCommand, drawList, drawRequest, drawTip } from './card.js'
 import { CHECK_PROBE, checkOnce, probing, resetCheck } from './check.js'
 import { type $, logQuietly, message, noteProjectKeys, resetEngine, session } from './engine.js'
+import { markRequestDrawn, openRequest, requestQuestion, resetRequest } from './request.js'
 import { resetSecrets } from './secrets.js'
 import { answerCommand, lastAnswer, resetSlash } from './slash.js'
-import { currentWorkspace, listing, resetSteward, START_MS, tellUpdate, update, verifyHelper } from './steward.js'
+import { currentWorkspace, helperProblem, listing, resetSteward, START_MS, tellOld, tellUpdate, update } from './steward.js'
 import { markTold, resetTold, staleNotes, told } from './told.js'
 import { serveTool } from './tools.js'
 import { injectBash, logUsed, refuseMonitor, resetWrap } from './wrap.js'
@@ -47,6 +48,7 @@ export const register: Register = (on, options) => {
   resetSecrets()
   resetEngine()
   resetApproval()
+  resetRequest()
   resetWrap()
   resetSlash()
 
@@ -63,7 +65,7 @@ export const register: Register = (on, options) => {
       logQuietly($, `settings not read: ${message(error)}`)
     }
     // The quick question only: `list` may open the store, and nobody asked for a secret yet.
-    if (session.isInteractive && (await verifyHelper($, START_MS))) tellUpdate($)
+    if (session.isInteractive && (await helperProblem($, START_MS)) === undefined) tellUpdate($)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -71,7 +73,7 @@ export const register: Register = (on, options) => {
     const r = await next(e)
     try {
       const l = await listing($)
-      if (!l.ok) return { sections: [...r.sections, { id: 'secret-steward:secrets', scope: 'session' as const, text: HELPER_SECTION }] }
+      if (!l.ok) return { sections: [...r.sections, { id: 'secret-steward:secrets', scope: 'session' as const, text: helperSection(l.text) }] }
       const here = usable(l.secrets, l.grants, await currentWorkspace($))
       // Only a name the session has no entry for: a render for a subagent, or a re-render the conversation never saw, must not count as telling it.
       markTold(here.filter(s => !told.has(s.name)))
@@ -89,7 +91,7 @@ export const register: Register = (on, options) => {
       if (l.ok) {
         tellUpdate($)
         await staleNotes($, usable(l.secrets, l.grants, await currentWorkspace($)), false)
-      }
+      } else tellOld($, l.text)
     } catch (error) {
       logQuietly($, `stale check failed: ${message(error)}`)
     }
@@ -153,7 +155,10 @@ export const register: Register = (on, options) => {
 
   // The generated types know only a registered tool's literal name; the runtime matcher is a plain string, so it is cast
   // (and the cast avoids a type instantiation too deep for tsc, TS2589).
-  for (const t of TOOLS) on('tool.run', { tool: toolFull(t.name) } as unknown as { tool: 'Bash' }, ($, e) => serveTool($, t.name, e))
+  for (const t of TOOLS) on('tool.run', { tool: toolFull(t.name) } as unknown as { tool: 'Bash' }, ($, e) => {
+    const { tool_use_id, agentId } = e as { tool_use_id?: string; agentId?: string }
+    return serveTool($, t.name, e, agentId === undefined ? tool_use_id : undefined)
+  })
 
   on('command.run', { command: 'secret' }, async ($, e) => {
     try {
@@ -172,10 +177,12 @@ export const register: Register = (on, options) => {
   // Only for a question we asked, found by its whole text: another dialog never gets our card.
   on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {
     const first = e.props.questions[0] as { question?: unknown } | undefined
+    const asking = (question: string) => next({ ...e, props: { ...e.props, questions: [{ ...first, question }, ...e.props.questions.slice(1)] } })
+    const short = requestQuestion(first?.question, e.surface)
+    if (short !== undefined) return asking(short)
     const open = openDialog(first?.question, e.surface)
     if (open === undefined) return next(e)
-    const props = { ...e.props, questions: [{ ...first, question: open.question }, ...e.props.questions.slice(1)] }
-    const inner = await next({ ...e, props })
+    const inner = await asking(open.question)
     if (open.command !== undefined) return drawCommand($, e, open.command, inner)
     return open.card === undefined ? inner : drawCard($, e, open.card, inner)
   }).catch(($, e, next) => next(e))
@@ -183,6 +190,13 @@ export const register: Register = (on, options) => {
   // The box goes under the engine's own row of the call that is waiting for the person; mobile folds that row to one quiet line.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     const id = e.props.tool_use_id
+    const request = openRequest(id)
+    if (request !== undefined && e.surface !== 'mobile') {
+      // In place of the row, which would show the same request as raw JSON.
+      const tree = drawRequest($, e, request.view)
+      markRequestDrawn($, request, e.surface)
+      return tree
+    }
     const box = openBox(id)
     if (box === undefined || e.surface === 'mobile') return next(e)
     const row = await next(e)
@@ -205,6 +219,6 @@ export const register: Register = (on, options) => {
 
   // A folded group has no row for the waiting call: unfold it so the box shows.
   on('ui.render', { component: 'ToolGroup' }, ($, e, next) =>
-    e.surface !== 'mobile' && e.props.calls.some(c => c.tool_use_id !== undefined && openBox(c.tool_use_id) !== undefined) ? next({ ...e, props: { ...e.props, isExpanded: true } }) : next(e),
+    e.surface !== 'mobile' && e.props.calls.some(c => c.tool_use_id !== undefined && (openBox(c.tool_use_id) ?? openRequest(c.tool_use_id)) !== undefined) ? next({ ...e, props: { ...e.props, isExpanded: true } }) : next(e),
   ).catch(($, e, next) => next(e))
 }

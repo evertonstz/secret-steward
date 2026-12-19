@@ -96,8 +96,12 @@ export function listingOf(answer: Record<string, unknown>): Listing {
   return { secrets, grants }
 }
 
-/** True when a `status` answer is from a signed helper that speaks protocol 1. */
-export const statusOk = (answer: Record<string, unknown>): boolean => answer['signed'] === true && answer['protocol'] === PROTOCOL
+/** Which side is too old to talk to the other, by the protocol number of a `status` or `list` answer. `list` says it since 0.3.0; without it the number is 1. */
+export function tooOld(answer: Record<string, unknown>): 'plugin' | 'helper' | undefined {
+  const protocol = answer['protocol'] ?? 1
+  if (protocol === PROTOCOL) return undefined
+  return typeof protocol === 'number' && protocol > PROTOCOL ? 'plugin' : 'helper'
+}
 
 /** The downloaded version that waits for `secret-steward setup`. Only a version number counts: it is shown to the person. */
 export const updateOf = (answer: Record<string, unknown>): string | undefined =>

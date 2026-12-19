@@ -1,7 +1,7 @@
 // Every change to a secret or a grant: the dialog first, then the helper.
 import { changeNote, type Delta } from './lib/changes.js'
 import { checkDescription } from './lib/describe.js'
-import { type Dialog, GRANT_REPO, grantDialog, KEEP_RULES, levelDialog, NO_RULES, removeDialog, requestDialog, ruleAddDialog, ruleKindDialog, ruleRemoveDialog, updateDialog, type Who } from './lib/dialogs.js'
+import { type Dialog, GRANT_REPO, grantDialog, KEEP_RULES, levelDialog, NO_RULES, removeDialog, ruleAddDialog, ruleKindDialog, ruleRemoveDialog, updateDialog, type Who } from './lib/dialogs.js'
 import { type Answer, type Request, secretOf } from './lib/helper.js'
 import type { LogEntry } from './lib/log.js'
 import { mintName } from './lib/names.js'
@@ -9,6 +9,7 @@ import { checkPrograms, type Grant, isLevel, isUsable, type Level, type Rule, ty
 import { addRule, checkRule, LEVEL_WORDS, type RuleKind, secretState, type Suggested } from './lib/rules.js'
 import { DENIED_TEXT, denyGrant, unknownSecret } from './lib/text.js'
 import { type $, omitUndefined, record, session } from './engine.js'
+import { closeRequest, showRequest } from './request.js'
 import { call, currentWorkspace, failureText, listing, windowMs } from './steward.js'
 import { markTold, reminder } from './told.js'
 
@@ -90,7 +91,7 @@ const outcomeText = (o: Outcome, name: string, retry: string, done: 'stored' | '
 type Added = { text: string; stored: boolean; name?: string }
 
 /** A new secret: the description, programs and rules are checked here, the person approves (Claude's request) and chooses the level, and the helper takes the value in its own window (D4, D20, D35). */
-export async function addSecret($: $, requested: string, description: unknown, by: Who, extra: { suggested?: readonly Suggested[]; programs?: unknown; level?: unknown } = {}): Promise<Added> {
+export async function addSecret($: $, requested: string, description: unknown, by: Who, extra: { suggested?: readonly Suggested[]; programs?: unknown; level?: unknown; callId?: string } = {}): Promise<Added> {
   const described = checkDescription(description)
   if ('error' in described) return { text: described.error, stored: false }
   const programs = checkPrograms(extra.programs)
@@ -109,11 +110,12 @@ export async function addSecret($: $, requested: string, description: unknown, b
     const refused = { kind: 'request' as const, names: [name], outcome: '', why: by }
     let keepChoice: string | undefined = KEEP_RULES
     if (by === 'agent') {
-      keepChoice = await confirm($, requestDialog({ name, description: described.text, rules: suggested, programs: programs.programs }), refused)
+      const asked = omitUndefined({ name, description: described.text, level: extra.level as Level | undefined, programs: programs.programs, rules: suggested })
+      keepChoice = await confirm($, await showRequest($, asked, extra.callId), refused)
       if (keepChoice === undefined) return { text: outcomeText('cancelled', name, ''), stored: false }
     }
     // Every creation asks the level, whoever creates the secret (D35).
-    const dialog = levelDialog({ name, description: described.text, by, ...(extra.level === undefined ? {} : { claude: extra.level as Level }) })
+    const dialog = levelDialog({ name, ...(extra.level === undefined ? {} : { claude: extra.level as Level }) })
     const chosen = await confirm($, dialog, refused)
     if (chosen === undefined) return { text: outcomeText('cancelled', name, ''), stored: false }
     const level = dialog.levels.get(chosen) as Level
@@ -129,6 +131,7 @@ export async function addSecret($: $, requested: string, description: unknown, b
     const kept = suggested.length === 0 ? '' : keep.length === 0 ? ' None of your suggested rules were kept.' : ` Rules kept: ${keep.map((r, i) => `${i + 1} (${r.kind}) "${r.text}"`).join('; ')}.`
     return { text: `${outcomeText('stored', name, '')} Level: ${LEVEL_WORDS[level]}.${programs.programs.length === 0 ? '' : ` Programs: ${programs.programs.join(', ')}.`}${kept}`, stored: true, name }
   } finally {
+    closeRequest($, extra.callId)
     pendingNames.delete(name)
   }
 }
