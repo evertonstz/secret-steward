@@ -9,6 +9,7 @@ import { allowDialog, type Dialog, GRANT_REPO, grantDialog, KEEP_RULES, levelDia
 import { DIGEST_SYSTEM, digestBlock, digestLines, digestRow, type Digest, digestPrompt, parseDigest } from './lib/digest.js'
 import { type Answer, HELPER, isTicket, KEYCHAIN_READ, listingOf, type Listing, mentionsHelper, parseAnswer, type Request, secretOf, statusOk, unwrapCommand, usedAsVariable, wrapCommand } from './lib/helper.js'
 import { HAIKU_SYSTEM_V2, haikuPrompt, JEV_QUESTIONS_V2, jevState, type Label, parseHaiku, parseJev } from './lib/judges.js'
+import { listRows, listText } from './lib/list.js'
 import { appendLog, type LogEntry, logLine, type RuleLog } from './lib/log.js'
 import { findNames, mintName, NAME_PROBE } from './lib/names.js'
 import { checkPrograms, describedBy, type Grant, grantReaches, isLevel, isUsable, isWeaker, type Level, LEVELS, type Rule, type Secret, stricter, usable, widensPrograms, type Workspace } from './lib/registry.js'
@@ -72,7 +73,7 @@ import {
   usedLine,
   warningLines,
 } from './lib/text.js'
-import { drawBox, drawCard } from './card.js'
+import { drawBox, drawCard, drawList } from './card.js'
 import { boxQuestion, boxRows, type Card, type CardRow, cardFor, cleanCommand, cleanWords, commandView, deniedReason, fullQuestion, type Said, shortQuestion, WORDS_MAX } from './lib/card.js'
 
 type $ = EngineInterface
@@ -1270,17 +1271,6 @@ async function serveTool($: $, tool: string, input: unknown): Promise<ToolCallRe
 
 // ---- /secret ----
 
-function listText(l: { secrets: readonly Secret[]; grants: readonly Grant[] }, ws: Workspace): string {
-  const here = usable(l.secrets, l.grants, ws)
-  const lines = [`Workspace: ${ws.root}${ws.mainRoot === null ? '' : ` (repo ${ws.mainRoot})`}`, '', 'Usable here:']
-  lines.push(...(here.length === 0 ? ['  none'] : here.flatMap(s => [`  ${s.name}: ${s.description} (added in ${s.home}, by ${s.by})`, `    ${guardLine(s)}`, ...ruleLines(s, '    ')])))
-  const mine = l.grants.filter(g => grantReaches(g, ws))
-  lines.push('', 'Grants for this workspace:', ...(mine.length === 0 ? ['  none'] : mine.map(g => `  ${g.name}: ${g.kind} ${g.key}`)))
-  const others = l.secrets.filter(s => !here.includes(s))
-  if (others.length > 0) lines.push('', 'Known, not usable here (/secret grant NAME):', ...others.map(s => `  ${s.name}: added in ${s.home}`))
-  return lines.join('\n')
-}
-
 const NOTHING = 'Nothing changed.'
 const ONLY_PERSON = 'secret-steward: only the person can do this, by typing the command in the prompt. Claude cannot change, loosen or allow around a rule.'
 
@@ -1640,6 +1630,13 @@ export const register: Register = (on, options) => {
       redraw($)
     }
     return tree
+  }).catch(($, e, next) => next(e))
+
+  // Colours for the person only: the row's stored text, which the model reads, is untouched.
+  on('ui.render', { component: 'CommandOutput' }, ($, e, next) => {
+    if (e.props.command !== 'secret' || e.props.isErrored) return next(e)
+    const rows = listRows(e.props.text.replace(/^secret-steward: /, ''))
+    return rows === undefined ? next(e) : drawList($, e, rows)
   }).catch(($, e, next) => next(e))
 
   // A folded group has no row for the waiting call: unfold it so the box shows.

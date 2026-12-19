@@ -13,6 +13,7 @@ import { checkPrograms, type Grant, isUsable, isWeaker, pathCovers, type Secret,
 import { assembleFiles, cutFile, FILE_MAX, FILES_MAX, NOT_SHOWN, NOT_SHOWN_MAX, NOT_SHOWN_STALE, planFiles, referencedFiles, selectFiles } from '../hooks/lib/files.js'
 import { ASK_QUESTION, BOX_QUESTION, boxLabel, boxQuestion, boxRows, CARD_ROWS, type Card, cardFor, type CardView, cleanCommand, cleanWords, commandView, countRows, deniedReason, fullQuestion, shortQuestion } from '../hooks/lib/card.js'
 import { changeNote, LIST_HINT } from '../hooks/lib/changes.js'
+import { listRows, listText } from '../hooks/lib/list.js'
 import { GRANT_FOLDER, GRANT_REPO, grantDialog, KEEP_RULES, levelDialog, NO_RULES, removeDialog, requestDialog, revokeDialog, ruleAddDialog, updateDialog } from '../hooks/lib/dialogs.js'
 import {
   abbreviate,
@@ -1895,4 +1896,33 @@ test('the tools take level and programs, and the prompt section explains levels,
   const text = promptSection([])
   for (const part of ['fails after 1 minute', 'once per session', 'always ask', 'no prompt', 'plain call of one of those programs', 'no pipes']) expect(text).toContain(part)
   expect(TOOL_DESCRIPTION + by('remove_secret').description + text).not.toContain('Keychain item')
+})
+
+test('listRows: the rows hold the text of listText, whole and in order, with the tones that matter', () => {
+  const s = (name: string, over: Partial<Secret>): Secret => ({ name, base: 'X', description: 'd', home: '/w', createdAt: 0, by: 'person', level: 'session', rules: [], programs: [], locks: [], ...over }) as Secret
+  const ws: Workspace = { root: '/w', mainRoot: '/m' }
+  const text = listText(
+    {
+      secrets: [
+        s('A_KEY_abc123', { level: 'open', programs: ['psql'], description: 'one: two (added in x)', rules: [{ id: 1, kind: 'ask', text: 'a (b): c', by: 'person', at: 0 }, { id: 2, kind: 'block', text: 'no', by: 'person', at: 0 }] }),
+        s('B_KEY_abc123', { level: 'always' }),
+        s('C_KEY_abc123', { home: '/else' }),
+      ],
+      grants: [],
+    },
+    ws,
+  )
+  const rows = listRows(text)!
+  expect(rows.map(r => ' '.repeat(r.indent) + r.parts.map(p => p.text).join('')).join('\n')).toBe(text)
+  const tone = (word: string) => rows.flatMap(r => r.parts).find(p => p.text.includes(word))?.tone
+  expect(tone('A_KEY')).toBe('name')
+  expect(tone('C_KEY')).toBe('dim')
+  expect(tone('no prompt')).toBe('warn')
+  expect(tone('always ask')).toBe('good')
+  expect(tone('(ask)')).toBe('warn')
+  expect(tone('(block)')).toBe('bad')
+  expect(tone('a (b): c')).toBeUndefined()
+  expect(tone('one: two (added in x)')).toBeUndefined()
+  expect(tone('Usable here:')).toBe('head')
+  expect(listRows('Nothing changed.')).toBeUndefined()
 })

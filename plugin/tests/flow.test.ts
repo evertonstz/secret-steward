@@ -4606,3 +4606,40 @@ test('the mask is asked for the command\'s own names only, and what the helper h
   expect(w.asks.at(-1)!.question).not.toContain(FAKE)
   expect(JSON.stringify([w.logs, logOf(w), w.session.appended()])).not.toContain(FAKE)
 })
+
+// ---- the colours of /secret list ----
+
+const mountOutput = ($: unknown, text: string, surface: Surface = 'terminal', isErrored = false) =>
+  ($ as Mount).ui.mount({ plugin: 'secret-steward', surface, component: 'CommandOutput', requestId: `out-${rowSeq++}`, props: { command: 'secret', args: 'list', text, isErrored } } as never)
+
+test('the colours of /secret list: every word of the answer is drawn, and levels and rule kinds differ in colour', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  const rule = (id: number, kind: Rule['kind'], text: string): Rule => ({ id, kind, text, by: 'person', at: 0 })
+  w.helper.secrets = [
+    { ...secret(GH, 'GitHub token (level: x)', ROOT), level: 'open', rules: [rule(1, 'ask', 'pushes need my OK'), rule(2, 'block', 'never main: ever')] },
+    { ...secret(AWS, 'AWS key', '/elsewhere'), level: 'always' },
+  ]
+  const text = (await slash($, 'list')).text as string
+  for (const prefix of ['', 'secret-steward: ']) {
+    const ui = await mountOutput($, prefix + text)
+    const drawn = await drawnText(ui)
+    const words = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '').join(' ')
+    for (const word of text.split(/\s+/)) expect(words).toContain(word)
+    expect(drawn).not.toContain('"type":"engine"')
+    expect(drawn).toMatch(/"color":"suggestion"[^{}]*\}[^{}]*GH_TOKEN/)
+    expect(drawn).toContain('"color":"warning"')
+    expect(drawn).toContain('"color":"error"')
+    await ui.unmount()
+  }
+})
+
+test('the colours of /secret list: any other answer, and an error, stays the engine\'s own row', async ($, on) => {
+  world(on)
+  await $.session.start(START)
+  for (const [text, isErrored] of [['Nothing changed.', false], ['secret-steward: Workspace: /work', true]] as const) {
+    const ui = await mountOutput($, text, 'terminal', isErrored)
+    expect(await drawnText(ui)).toContain('"type":"engine"')
+    await ui.unmount()
+  }
+})

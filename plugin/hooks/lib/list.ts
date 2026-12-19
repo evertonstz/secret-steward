@@ -1,0 +1,56 @@
+// The answer of `/secret list`: its text, and how that text is coloured. The colours are read back from the text, because
+// the transcript keeps only the text: a resumed session draws its old lists the same way. Pure: no `$`.
+
+import { type Grant, grantReaches, type Secret, usable, type Workspace } from './registry.js'
+import { LEVEL_WORDS, ruleLines } from './rules.js'
+import { guardLine } from './text.js'
+
+export function listText(l: { secrets: readonly Secret[]; grants: readonly Grant[] }, ws: Workspace): string {
+  const here = usable(l.secrets, l.grants, ws)
+  const lines = [`Workspace: ${ws.root}${ws.mainRoot === null ? '' : ` (repo ${ws.mainRoot})`}`, '', USABLE]
+  lines.push(...(here.length === 0 ? ['  none'] : here.flatMap(s => [`  ${s.name}: ${s.description} (added in ${s.home}, by ${s.by})`, `    ${guardLine(s)}`, ...ruleLines(s, '    ')])))
+  const mine = l.grants.filter(g => grantReaches(g, ws))
+  lines.push('', 'Grants for this workspace:', ...(mine.length === 0 ? ['  none'] : mine.map(g => `  ${g.name}: ${g.kind} ${g.key}`)))
+  const others = l.secrets.filter(s => !here.includes(s))
+  if (others.length > 0) lines.push('', 'Known, not usable here (/secret grant NAME):', ...others.map(s => `  ${s.name}: added in ${s.home}`))
+  return lines.join('\n')
+}
+
+const USABLE = 'Usable here:'
+
+/** `good`, `warn`, `bad`: how much a level or a rule holds back. */
+export type ListTone = 'head' | 'name' | 'dim' | 'good' | 'warn' | 'bad'
+export type ListPart = { text: string; tone?: ListTone }
+/** The parts put together are the line without its indent: nothing is left out or added. */
+export type ListRow = { indent: number; parts: ListPart[] }
+
+const RULE = /^(rule \d+ \((ask|block)\):)(.*)$/
+const LEVEL = /^(level: )([^;]*)(.*)$/
+const NAMED = /^([A-Z][A-Z0-9_]*_[a-z0-9]{6})(: .*)$/
+const ADDED = / \(added in [^()]*, by (?:agent|person)\)$/
+
+function partsOf(line: string, isUsable: boolean): ListPart[] {
+  const rule = RULE.exec(line)
+  if (rule !== null) return [{ text: rule[1] as string, tone: rule[2] === 'block' ? 'bad' : 'warn' }, { text: rule[3] as string }]
+  const level = LEVEL.exec(line)
+  if (level !== null) return [{ text: level[1] as string, tone: 'dim' }, { text: level[2] as string, tone: level[2] === LEVEL_WORDS.open ? 'warn' : 'good' }, { text: level[3] as string }]
+  const named = NAMED.exec(line)
+  if (named === null) return [{ text: line, tone: 'dim' }]
+  const rest = named[2] as string
+  if (!isUsable) return [{ text: line, tone: 'dim' }]
+  const at = ADDED.exec(rest)?.index ?? rest.length
+  return [{ text: named[1] as string, tone: 'name' }, { text: rest.slice(0, at) }, { text: rest.slice(at), tone: 'dim' }]
+}
+
+/** The rows of a list, or undefined for any other answer of the command. */
+export function listRows(text: string): ListRow[] | undefined {
+  if (!text.startsWith('Workspace: ') || !text.includes(`\n${USABLE}\n`)) return undefined
+  let isUsable = true
+  return text.split('\n').map((line): ListRow => {
+    const indent = line.length - line.trimStart().length
+    if (indent > 0) return { indent, parts: partsOf(line.slice(indent), isUsable).filter(p => p.text !== '') }
+    if (line.startsWith('Known, ')) isUsable = false
+    const end = line.startsWith('Workspace: ') ? 'Workspace:'.length : line.length
+    return { indent, parts: [{ text: line.slice(0, end), tone: 'head' }, { text: line.slice(end) }] }
+  })
+}
