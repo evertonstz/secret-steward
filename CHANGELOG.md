@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 (2026-12-19)
+
+- Fix: saving a change no longer reads the store first. Since 0.2.0 that read could open a Keychain password box right after your touch.
+
 ## 0.2.0 (2026-12-19)
 
 What you see:
