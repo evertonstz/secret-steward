@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0 (2026-12-19)
+
+What you see:
+- The windows grow out of the notch, or out of the top edge where there is none. "Use Password…" goes straight to the Mac password.
+- The command is shown in colour, in the window with the secret's name in bold yellow, and in Claude Code where it fits into the question.
+- A command that does not fit is read to its end before Touch ID or the password can allow it. Touch ID turns on after the whole card was in plain sight for a second, and off while another window covers it.
+- `/secret list` has colours, the programs of a secret on their own line, and says in words where a secret is allowed.
+- A line in Claude Code says when a downloaded update waits for `setup`. `secret-steward status` speaks about the installed program.
+- `setup` opens the store at its end, so the Keychain box comes then and not in the middle of your work. Typing a passphrase shows stars and a count.
+- Every value is typed in the helper's window, also inside Rex.
+
+Security, from an audit of the whole program:
+- A change (a rule, a grant, a level, a new value, a removal) needs a yes that a lock has proven, as a run does.
+- The store is found by your own home folder and its login keychain, never by `HOME` or the Keychain's search list. Each side of the socket checks that the other runs from the same file.
+- `setup` compares the signed program with the original, and the step that runs as administrator checks hashes, signature and entitlements on its own copy. It keeps the earlier version when anything fails.
+- Hidden characters, and blanks that are no space, are shown in windows and dialogs, and refused in new descriptions and rules. Commands are drawn from left to right, whatever letters they hold.
+- `/secret allow` is tied to the scripts that were read. The rules check is told about scripts that could not be found. `Monitor` gets no secret. A project cannot supply the Jev key.
+- Claude is told that a response can hold other credentials, and to keep it out of files and the chat.
+
 ## 0.1.2 (2026-12-18)
 
 - The app you were using is in front again after you answer a window, so you can type on without a click. After a window that timed out it is not: the rest of a half-typed value or password would land there.
