@@ -13,4 +13,6 @@ paths: ["crates/**"]
 - Text for a person goes through `request::visible` or `sheet::one_line`. Hidden characters are shown, never removed: what was removed still runs.
 - A limit, code or path that the plugin also knows is compared in `crates/secret-steward/tests/languages.rs`.
 - No `unwrap`, `expect` or panic outside tests.
+- Saving the store reads nothing: macOS may ask the person about every read, and a box in the middle of a change looks like an attack.
+- A test that makes a Keychain turns prompts off for its whole program (`no_prompts` in `steward-store`), never for one test: tests run side by side.
 - Tests are hermetic: fakes from `steward-testkit`, temporary folders, made-up values. Never the real Keychain item or the installed program.

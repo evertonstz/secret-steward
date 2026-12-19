@@ -28,7 +28,7 @@ mod keychain {
 
     use security_framework::{
         base::Error,
-        item::{ItemClass, ItemSearchOptions, Limit},
+        item::{ItemClass, ItemSearchOptions, Limit, Reference, SearchResult},
         os::macos::keychain::SecKeychain,
     };
     use steward_core::{
@@ -49,6 +49,12 @@ mod keychain {
 
     fn failed(e: Error) -> StoreError {
         StoreError(format!("the Keychain answered {}", e.code()))
+    }
+
+    fn add(keychain: &SecKeychain, bytes: &[u8]) -> Result<(), StoreError> {
+        keychain
+            .add_generic_password(SERVICE, ACCOUNT, bytes)
+            .map_err(failed)
     }
 
     impl KeychainStore {
@@ -99,9 +105,26 @@ mod keychain {
         }
 
         fn save(&self, data: &Data) -> Result<(), StoreError> {
-            self.keychain()?
-                .set_generic_password(SERVICE, ACCOUNT, &super::encode(data)?)
-                .map_err(failed)
+            let bytes = super::encode(data)?;
+            let keychain = self.keychain()?;
+            // Not the library's own "set": it reads the old value first, and macOS may ask the person about a read.
+            let found = ItemSearchOptions::new()
+                .keychains(std::slice::from_ref(&keychain))
+                .class(ItemClass::generic_password())
+                .service(SERVICE)
+                .account(ACCOUNT)
+                .limit(Limit::Max(1))
+                .load_refs(true)
+                .search();
+            match found.as_deref() {
+                Ok([SearchResult::Ref(Reference::KeychainItem(item))]) => {
+                    item.clone().set_password(&bytes).map_err(failed)
+                }
+                Ok([]) => add(&keychain, &bytes),
+                Err(e) if e.code() == NOT_FOUND => add(&keychain, &bytes),
+                Ok(_) => Err(StoreError("the Keychain answered something else".into())),
+                Err(e) => Err(StoreError(format!("the Keychain answered {}", e.code()))),
+            }
         }
     }
 }
@@ -125,17 +148,31 @@ mod tests {
         assert!(decode(br#"{"version":2,"secrets":[],"grants":[]}"#).is_err());
     }
 
-    /// A keychain made for this test, with interaction off: nothing here can open a prompt.
+    /// Off for the whole test program, and never on again: tests run side by side, and the end of one would let macOS ask
+    /// in the middle of another.
+    #[cfg(target_os = "macos")]
+    fn no_prompts() {
+        use security_framework::os::macos::keychain::{KeychainUserInteractionLock, SecKeychain};
+        static OFF: std::sync::Once = std::sync::Once::new();
+        OFF.call_once(|| {
+            let lock: KeychainUserInteractionLock =
+                SecKeychain::disable_user_interaction().unwrap();
+            std::mem::forget(lock);
+        });
+        assert!(!SecKeychain::user_interaction_allowed().unwrap());
+    }
+
+    /// A keychain made for this test.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_store_is_the_item_in_the_named_keychain() {
-        use security_framework::os::macos::keychain::{CreateOptions, SecKeychain};
+        use security_framework::os::macos::keychain::CreateOptions;
         use steward_core::{
             model::{Grant, GrantKind},
             plug::Store as _,
         };
 
-        let _quiet = SecKeychain::disable_user_interaction().unwrap();
+        no_prompts();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("made-up.keychain-db");
         let store = KeychainStore::at(file.clone());
@@ -160,5 +197,33 @@ mod tests {
         store.save(&data).unwrap();
         assert!(store.exists().unwrap());
         assert_eq!(store.load().unwrap(), data);
+    }
+
+    /// macOS asks the person before a program reads an item it may not read. Saving must not need that: it would open a
+    /// Keychain box in the middle of a change. With interaction off, such a box is an error.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn saving_reads_nothing() {
+        use security_framework::os::macos::keychain::CreateOptions;
+        use steward_core::plug::Store as _;
+
+        no_prompts();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("made-up.keychain-db");
+        let _keychain = CreateOptions::new()
+            .password("made-up")
+            .create(&file)
+            .unwrap();
+        // The item of another program: this one may not read it.
+        let made = std::process::Command::new("/usr/bin/security")
+            .args(["add-generic-password", "-s", SERVICE, "-a", "store"])
+            .args(["-w", "{}"])
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let store = KeychainStore::at(file);
+        assert!(store.load().is_err(), "the test's item can be read");
+        store.save(&Data::default()).unwrap();
     }
 }
