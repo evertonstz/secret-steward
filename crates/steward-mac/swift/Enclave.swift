@@ -12,6 +12,11 @@ enum Enclave {
     SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .userPresence], nil)
   }
 
+  /// For asking only, never for sealing: macOS goes straight to the password. What it approves opens a lock of `access()` too.
+  static func passwordOnly() -> SecAccessControl? {
+    SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .devicePasscode], nil)
+  }
+
   static func box(_ shared: SharedSecret, _ salt: Data) -> SymmetricKey {
     shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt, sharedInfo: info, outputByteCount: 32)
   }

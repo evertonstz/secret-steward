@@ -82,7 +82,7 @@ The command runs in the user's shell: `$SHELL` when it is exactly `/bin/zsh`, `/
 
 ## The request text
 
-For every approval the core writes one text. It is what the window shows, what is approved and what runs. Single-line fields have control characters escaped; the command comes last, verbatim.
+For every approval the core writes one text. It is what is approved and what runs, and the window shows nothing that is not in it. For a Claude session the window names it only where the answer is good for the whole session. Single-line fields have control characters escaped; the command comes last, verbatim.
 
 ```
 secret-steward request v1

@@ -1,95 +1,103 @@
 import AppKit
-import LocalAuthentication
-import LocalAuthenticationEmbeddedUI
 
-/// What a window shows. Rust fills it from the request text, with hidden characters already made visible.
-struct Sheet: Decodable {
-  let title: String
-  let subtitle: String
-  /// The command or the change, whole.
-  let body: String
-  let facts: [String]
-  let warnings: [String]
-  let hint: String
-  let reason: String
-  let no: String
-}
+// MARK: Small parts
 
-let width: CGFloat = 540, inner: CGFloat = 500
-
-func text(_ t: String, _ f: NSFont = .systemFont(ofSize: 13), _ c: NSColor = .labelColor) -> NSTextField {
+func text(_ t: String, _ size: CGFloat = 13, _ weight: NSFont.Weight = .regular, _ color: NSColor = .labelColor, width: CGFloat? = nil) -> NSTextField {
   let l = NSTextField(wrappingLabelWithString: t)
-  l.font = f
-  l.textColor = c
+  l.font = .systemFont(ofSize: size, weight: weight)
+  l.textColor = color
   l.isSelectable = false
-  l.preferredMaxLayoutWidth = inner
+  if let width {
+    l.preferredMaxLayoutWidth = width
+    l.widthAnchor.constraint(lessThanOrEqualToConstant: width).isActive = true
+  }
+  return l
+}
+func symbol(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight, _ says: String?) -> NSImageView {
+  let v = NSImageView()
+  v.image = NSImage(systemSymbolName: name, accessibilityDescription: says)?.withSymbolConfiguration(.init(pointSize: size, weight: weight))
+  v.contentTintColor = .secondaryLabelColor
+  return v
+}
+func row(_ v: [NSView], _ gap: CGFloat, _ align: NSLayoutConstraint.Attribute = .centerY) -> NSStackView {
+  let s = NSStackView(views: v)
+  s.orientation = .horizontal
+  s.spacing = gap
+  s.alignment = align
+  return s
+}
+func column(_ v: [NSView], _ gap: CGFloat, _ align: NSLayoutConstraint.Attribute = .leading) -> NSStackView {
+  let s = NSStackView(views: v)
+  s.orientation = .vertical
+  s.spacing = gap
+  s.alignment = align
+  return s
+}
+func line(_ width: CGFloat) -> NSView {
+  let l = NSBox()
+  l.boxType = .separator
+  l.widthAnchor.constraint(equalToConstant: width).isActive = true
   return l
 }
 
-/// The whole command. A long one scrolls: it is never cut.
-func commandBox(_ command: String) -> NSView {
-  let view = NSTextView(frame: NSRect(x: 0, y: 0, width: inner - 24, height: 10))
-  view.string = command
-  view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-  view.isEditable = false
-  view.isRichText = false
-  view.drawsBackground = false
-  view.textContainerInset = NSSize(width: 6, height: 8)
-  view.isVerticallyResizable = true
-  view.textContainer?.widthTracksTextView = true
-  view.layoutManager?.ensureLayout(for: view.textContainer!)
-  let height = (view.layoutManager?.usedRect(for: view.textContainer!).height ?? 60) + 18
-  let scroll = NSScrollView()
-  scroll.documentView = view
-  scroll.hasVerticalScroller = height > 320
-  scroll.autohidesScrollers = false
-  scroll.borderType = .lineBorder
-  scroll.backgroundColor = .textBackgroundColor
-  scroll.translatesAutoresizingMaskIntoConstraints = false
-  scroll.widthAnchor.constraint(equalToConstant: inner).isActive = true
-  scroll.heightAnchor.constraint(equalToConstant: min(height, 320)).isActive = true
-  return scroll
+// MARK: The frame
+
+/// A window without a frame can have the keyboard only if it says so.
+private final class FreeWindow: NSWindow {
+  override var canBecomeKey: Bool { true }
+  override var canBecomeMain: Bool { true }
+  /// macOS would push it out of the menu bar, where the notch is.
+  override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
 }
 
-func row(_ views: [NSView]) -> NSStackView {
-  let s = NSStackView(views: views)
-  s.orientation = .horizontal
-  s.widthAnchor.constraint(equalToConstant: inner).isActive = true
-  return s
-}
-
-/// The frame both windows share: above everything, closes with Escape, gives up after a time.
+/// What both windows share: they grow out of the notch, above everything, close with Escape and give up after a time.
 class Panel: NSObject, NSWindowDelegate {
-  let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
-  var done = false
+  let window: NSWindow = FreeWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+  private(set) var island: Island?
+  private(set) var done = false
   /// Keeps open panels alive: a window's delegate is a weak reference.
-  static var open: Set<Panel> = []
+  private static var open: Set<Panel> = []
 
-  func show(_ views: [NSView], _ seconds: Double, _ late: @escaping () -> Void) {
-    let all = NSStackView(views: views)
-    all.orientation = .vertical
-    all.alignment = .leading
-    all.spacing = 12
-    all.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+  func button(_ title: String, _ action: Selector) -> NSButton {
+    let b = NSButton(title: title, target: self, action: action)
+    b.controlSize = .large
+    return b
+  }
+
+  /// The rows with their margins. Not shown yet, so that it can be measured.
+  func page(_ rows: [NSView], _ width: CGFloat) -> NSStackView {
+    let all = column(rows, 12)
+    all.edgeInsets = NSEdgeInsets(top: 12, left: 20, bottom: 18, right: 20)
     all.translatesAutoresizingMaskIntoConstraints = false
-    let root = NSView()
-    root.addSubview(all)
-    window.contentView = root
-    NSLayoutConstraint.activate([
-      all.topAnchor.constraint(equalTo: root.topAnchor), all.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-      all.leadingAnchor.constraint(equalTo: root.leadingAnchor), all.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-      all.widthAnchor.constraint(equalToConstant: width),
-    ])
+    all.widthAnchor.constraint(equalToConstant: width).isActive = true
+    // The screen's edge is black, whatever the person's colours are.
+    all.appearance = NSAppearance(named: .darkAqua)
+    return all
+  }
+
+  func show(_ page: NSView, right: String, bar: NSView, width: CGFloat, place: Place, _ seconds: Double, _ late: @escaping () -> Void) {
+    window.appearance = NSAppearance(named: .darkAqua)
+    page.layoutSubtreeIfNeeded()
+    let body = NSSize(width: width, height: (page.fittingSize.height + place.strip).rounded(.up))
+    let name = row([symbol("lock.shield.fill", 11, .semibold, nil), text("secret-steward", 11, .semibold, .secondaryLabelColor)], 5)
+    let island = Island(page, body: body, left: name, right: text(right, 11, .semibold, .secondaryLabelColor), bar: bar, place: place)
+    self.island = island
+    let size = island.frame.size
     window.title = "secret-steward"
-    window.level = .floating
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    window.hasShadow = false
+    window.level = .statusBar
     window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     window.isReleasedWhenClosed = false
     window.delegate = self
-    window.setContentSize(all.fittingSize)
-    window.center()
+    // Before its content: a window gives its content view its own size.
+    window.setFrame(NSRect(x: place.screen.midX - size.width / 2, y: place.screen.maxY - size.height, width: size.width, height: size.height), display: false)
+    window.contentView = island
     Panel.open.insert(self)
     Focus.take()
     window.makeKeyAndOrderFront(nil)
+    island.open()
     DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { if !self.done { late() } }
   }
 
@@ -97,128 +105,66 @@ class Panel: NSObject, NSWindowDelegate {
   /// and the rest must not land in the app behind: the focus is not given back.
   func hide(answered: Bool) {
     done = true
-    window.orderOut(nil)
     Panel.open.remove(self)
+    window.ignoresMouseEvents = true
+    // The answer does not wait for the movement, and neither does the keyboard.
+    island?.close { self.window.orderOut(nil) }
     if answered, Panel.open.isEmpty { Focus.giveBack() }
   }
 }
 
-/// Shows one request and waits for a finger or the Mac password (D38, D46).
-final class AskPanel: Panel {
-  let sheet: Sheet, finish: (Int64) -> Void
-  let sensor = NSView()
-  let status: NSTextField
-  var context: LAContext?
-  var isPassword = false
+// MARK: A value
 
-  init(_ sheet: Sheet, _ finish: @escaping (Int64) -> Void) {
-    self.sheet = sheet
-    self.finish = finish
-    status = text(sheet.hint, .systemFont(ofSize: 12), .secondaryLabelColor)
-  }
-
-  func start(_ seconds: Double) {
-    let no = NSButton(title: sheet.no, target: self, action: #selector(refuse))
-    no.keyEquivalent = "\u{1b}"
-    let password = NSButton(title: "Use password…", target: self, action: #selector(usePassword))
-    let middle = NSStackView(views: [sensor, status])
-    middle.orientation = .vertical
-    middle.spacing = 6
-    middle.widthAnchor.constraint(equalToConstant: inner).isActive = true
-    sensor.heightAnchor.constraint(equalToConstant: 64).isActive = true
-    sensor.widthAnchor.constraint(equalToConstant: 64).isActive = true
-    var views: [NSView] = [text(sheet.title, .boldSystemFont(ofSize: 16)), text(sheet.subtitle, .systemFont(ofSize: 12), .secondaryLabelColor), commandBox(sheet.body)]
-    views += sheet.facts.map { text($0, .systemFont(ofSize: 12)) }
-    views += sheet.warnings.map { text("⚠ " + $0, .systemFont(ofSize: 13, weight: .medium), .systemRed) }
-    views += [middle, row([password, NSView(), no])]
-    show(views, seconds) { self.end(-1) }
-  }
-
-  func end(_ result: Int64) {
-    guard !done else { return }
-    // Taken before hide(): hiding makes the window resign key, and disarm() would invalidate an accepted touch.
-    let ctx = context
-    context = nil
-    hide(answered: result >= 0)
-    if result <= 0 { ctx?.invalidate() }
-    finish(result)
-  }
-
-  func accepted(_ ctx: LAContext) { end(Touches.keep(ctx)) }
-
-  func arm() {
-    guard !done, !isPassword, context == nil, let access = Enclave.access() else { return }
-    let ctx = LAContext()
-    context = ctx
-    let view = LAAuthenticationView(context: ctx, controlSize: .large)
-    sensor.subviews.forEach { $0.removeFromSuperview() }
-    view.translatesAutoresizingMaskIntoConstraints = false
-    sensor.addSubview(view)
-    NSLayoutConstraint.activate([view.centerXAnchor.constraint(equalTo: sensor.centerXAnchor), view.centerYAnchor.constraint(equalTo: sensor.centerYAnchor)])
-    status.stringValue = sheet.hint
-    ctx.evaluateAccessControl(access, operation: .useKeyKeyExchange, localizedReason: sheet.reason) { ok, _ in
-      DispatchQueue.main.async {
-        guard self.context === ctx, !self.done else { return }
-        if ok { self.accepted(ctx) } else { self.status.stringValue = "Touch ID is not available here. Use your password." }
-      }
-    }
-  }
-
-  /// A finger resting on the sensor while another window is in front must not approve anything.
-  func disarm() {
-    guard !done else { return }
-    let c = context
-    context = nil
-    c?.invalidate()
-    if !isPassword { status.stringValue = "Click this window to turn Touch ID back on" }
-  }
-
-  @objc func refuse() { end(0) }
-
-  @objc func usePassword() {
-    guard !done, !isPassword, let access = Enclave.access() else { return }
-    isPassword = true
-    disarm()
-    status.stringValue = "Waiting for the macOS box"
-    let ctx = LAContext()
-    context = ctx
-    ctx.evaluateAccessControl(access, operation: .useKeyKeyExchange, localizedReason: sheet.reason) { ok, _ in
-      DispatchQueue.main.async {
-        guard self.context === ctx, !self.done else { return }
-        if ok { return self.accepted(ctx) }
-        self.isPassword = false
-        self.context = nil
-        self.arm()
-      }
-    }
-  }
-
-  func windowDidBecomeKey(_ n: Notification) { arm() }
-  func windowDidResignKey(_ n: Notification) { if !isPassword { disarm() } }
+struct ValueSheet: Decodable {
+  let title: String
+  let subtitle: String
 }
 
 /// Asks for a value with hidden typing (D40).
-final class TypePanel: Panel {
-  let sheet: Sheet, finish: (Int32, Data) -> Void
-  let field = NSSecureTextField()
+final class TypePanel: Panel, NSTextFieldDelegate {
+  private let sheet: ValueSheet, finish: (Int32, Data) -> Void
+  private let field = NSSecureTextField()
+  private let count = text("", 12, .medium)
 
-  init(_ sheet: Sheet, _ finish: @escaping (Int32, Data) -> Void) {
+  init(_ sheet: ValueSheet, _ finish: @escaping (Int32, Data) -> Void) {
     self.sheet = sheet
     self.finish = finish
   }
 
-  func start(_ seconds: Double) {
+  /// False: there is no screen to show it on.
+  func start(_ seconds: Double) -> Bool {
+    guard let place = Place.now() else { return false }
+    let width: CGFloat = 548, inner = width - 40
     field.widthAnchor.constraint(equalToConstant: inner).isActive = true
+    field.controlSize = .large
+    field.font = .systemFont(ofSize: 14)
     field.target = self
     field.action = #selector(store)
-    let no = NSButton(title: sheet.no, target: self, action: #selector(cancel))
+    field.delegate = self
+    controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    let no = button("Cancel", #selector(cancel))
     no.keyEquivalent = "\u{1b}"
-    let yes = NSButton(title: "Store", target: self, action: #selector(store))
-    show([text(sheet.title, .boldSystemFont(ofSize: 16)), text(sheet.subtitle, .systemFont(ofSize: 12), .secondaryLabelColor), field, row([NSView(), no, yes])], seconds) { self.end(-1) }
+    let yes = button("Store", #selector(store))
+    yes.bezelColor = .controlAccentColor
+    let key = symbol("key.fill", 20, .medium, nil)
+    key.contentTintColor = .controlAccentColor
+    key.widthAnchor.constraint(equalToConstant: 34).isActive = true
+    let head = row([key, column([text(sheet.title, 15, .bold, width: inner - 46), text(sheet.subtitle, 12, .regular, .secondaryLabelColor, width: inner - 46)], 3)], 10)
+    let foot = row([count, NSView(), no, yes], 10)
+    foot.widthAnchor.constraint(equalToConstant: inner).isActive = true
+    show(page([head, field, foot], width), right: "New value", bar: NSView(), width: width, place: place, seconds) { self.end(-1) }
     window.makeFirstResponder(field)
+    return true
   }
 
-  func end(_ result: Int32) {
+  /// Whether a paste went in whole, which dots do not tell.
+  func controlTextDidChange(_ n: Notification) {
+    let c = field.stringValue.count
+    count.stringValue = c == 0 ? "Nothing typed yet" : c == 1 ? "1 character" : "\(c) characters"
+    count.textColor = c == 0 ? .secondaryLabelColor : .systemGreen
+  }
+
+  private func end(_ result: Int32) {
     guard !done else { return }
     let value = result == 1 ? Data(field.stringValue.utf8) : Data()
     field.stringValue = ""
@@ -226,9 +172,11 @@ final class TypePanel: Panel {
     finish(result, value)
   }
 
-  @objc func cancel() { end(0) }
-  @objc func store() { if !field.stringValue.isEmpty { end(1) } }
+  @objc private func cancel() { end(0) }
+  @objc private func store() { if !field.stringValue.isEmpty { end(1) } }
 }
+
+// MARK: Called from Rust
 
 enum Screen {
   /// Why a window cannot be seen now, if it cannot.
@@ -238,22 +186,23 @@ enum Screen {
   }
 }
 
-func sheet(_ json: UnsafePointer<UInt8>, _ count: Int) -> Sheet? {
-  try? JSONDecoder().decode(Sheet.self, from: Data(bytes: json, count: count))
+func sheet<T: Decodable>(_ json: UnsafePointer<UInt8>, _ count: Int) -> T? {
+  try? JSONDecoder().decode(T.self, from: Data(bytes: json, count: count))
 }
 
 /// Positive: the number of an accepted touch. 0: no. -1: nobody answered. -2: no window can be shown.
 /// Called from any thread but the main one, which runs the windows.
 @_cdecl("ss_ask")
 public func ssAsk(_ json: UnsafePointer<UInt8>, _ count: Int, _ seconds: Double) -> Int64 {
-  guard let sheet = sheet(json, count), !Thread.isMainThread, !Screen.problem() else { return -2 }
+  guard let sheet: Sheet = sheet(json, count), !Thread.isMainThread, !Screen.problem() else { return -2 }
   let answered = DispatchSemaphore(value: 0)
   var result: Int64 = -2
   DispatchQueue.main.async {
-    AskPanel(sheet) { r in
+    let isShown = AskPanel(sheet) { r in
       result = r
       answered.signal()
     }.start(seconds)
+    if !isShown { answered.signal() }
   }
   // The window gives up first; this is for a main thread that hangs.
   if answered.wait(timeout: .now() + seconds + 5) == .timedOut { return -2 }
@@ -263,16 +212,17 @@ public func ssAsk(_ json: UnsafePointer<UInt8>, _ count: Int, _ seconds: Double)
 /// 1: the value is in `out`. 0: cancelled. -1: nobody answered. -2: no window can be shown.
 @_cdecl("ss_type_value")
 public func ssTypeValue(_ json: UnsafePointer<UInt8>, _ count: Int, _ seconds: Double, _ out: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, _ outCount: UnsafeMutablePointer<Int>) -> Int32 {
-  guard let sheet = sheet(json, count), !Thread.isMainThread, !Screen.problem() else { return -2 }
+  guard let sheet: ValueSheet = sheet(json, count), !Thread.isMainThread, !Screen.problem() else { return -2 }
   let answered = DispatchSemaphore(value: 0)
   var result: Int32 = -2
   var value = Data()
   DispatchQueue.main.async {
-    TypePanel(sheet) { r, v in
+    let isShown = TypePanel(sheet) { r, v in
       result = r
       value = v
       answered.signal()
     }.start(seconds)
+    if !isShown { answered.signal() }
   }
   if answered.wait(timeout: .now() + seconds + 5) == .timedOut { return -2 }
   if result == 1 { give(value, out, outCount) }

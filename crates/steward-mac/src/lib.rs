@@ -12,6 +12,7 @@ use steward_core::{
     model::{Level, Session},
     plug::{Answer, Approver, AskError, Lock, LockError},
     request::{Action, Request, collapse_blank, line_count, visible},
+    service::FROM_PLUGIN,
 };
 use zeroize::Zeroize as _;
 
@@ -110,68 +111,88 @@ fn touch(proof: &[u8]) -> Option<i64> {
 #[derive(Debug, Default)]
 pub struct MacWindow;
 
+/// A single line this long is not what "1 line" makes one think of.
+const LONG_LINE: usize = 400;
+
+/// What the window shows. The secret's name leads, what the answer is good for stands beside the sensor, and the body is
+/// whole. `act` names the reason macOS gives in its own password box.
 fn sheet(request: &Request) -> Vec<u8> {
     let a = request.ask();
-    let who = if a.asked_by.starts_with("Claude") {
-        "Claude"
-    } else {
-        "A program"
-    };
-    let (title, hint, reason, no) = match (a.action, a.level) {
-        (Action::Change, _) => (
-            format!("Allow a change to {}?", a.secret),
-            "Touch ID to allow this change".to_owned(),
-            format!("change {}", a.secret),
-            "Don't change",
-        ),
+    let is_claude = a.asked_by.starts_with("Claude");
+    let is_run = a.action == Action::Run;
+    let (act, hint, note) = match (a.action, a.level) {
+        (Action::Change, _) => ("change", "Touch ID to change it", ""),
         (Action::Run, Level::Session) => (
-            format!("{who} wants to use a secret"),
-            "Touch ID to open it for this Claude session".to_owned(),
-            format!("open {} for this Claude session", a.secret),
-            "Don't run",
+            "session",
+            "Touch ID to allow this session",
+            "Later commands won't ask",
         ),
-        (Action::Run, _) => (
-            format!("{who} wants to use a secret"),
-            "Touch ID to run it once".to_owned(),
-            format!("run one command with {}", a.secret),
-            "Don't run",
-        ),
+        (Action::Run, _) => ("once", "Touch ID to run once", "Asks again next time"),
     };
-    let mut facts = Vec::new();
-    if a.action == Action::Run {
-        facts.push(format!("Program: {}", a.program));
-        facts.push(format!("Folder: {}", a.folder));
+    let mut place = Vec::new();
+    if is_run {
+        place.push(format!("in {}", a.folder));
+    }
+    if !is_claude || (is_run && a.level == Level::Session) {
+        place.push(format!("asked by {}", a.asked_by));
+    } else if !is_run {
+        place.push("asked in Claude Code".to_owned());
     }
     // Counted on the whole text, so that a tail pushed out of view by blank lines is not a surprise.
     let (body, cut) = collapse_blank(&visible(&a.body));
-    let n = line_count(&a.body);
-    facts.push(format!(
-        "{}: {n} {}{}",
-        if a.action == Action::Run {
-            "Command"
-        } else {
-            "Change"
-        },
-        if n == 1 { "line" } else { "lines" },
-        if cut {
-            " (long runs of blank lines are shortened here)"
-        } else {
-            ""
-        }
-    ));
-    let shown = |v: &[String]| v.iter().map(|t| visible(t)).collect::<Vec<_>>();
+    let (lines, characters) = (line_count(&a.body), a.body.chars().count());
+    let mut detail = match lines {
+        1 if characters > LONG_LINE => format!("1 line, {characters} characters"),
+        1 if !is_run => String::new(),
+        1 => "1 line".to_owned(),
+        n => format!("{n} lines"),
+    };
+    if cut {
+        detail += ", blank lines shortened";
+    }
+    if is_run {
+        detail += &format!("{DOT}{}", a.program);
+    }
+    let level = a.level.words();
+    let (plugin, own): (Vec<&String>, Vec<&String>) =
+        a.warnings.iter().partition(|w| w.starts_with(FROM_PLUGIN));
+    let shown = |v: &[&String]| {
+        v.iter()
+            .map(|t| one_line(t.strip_prefix(FROM_PLUGIN).unwrap_or(t)))
+            .collect::<Vec<_>>()
+    };
     json!({
-        "title": visible(&title),
-        "subtitle": visible(&format!("{}  ·  {}  ·  asked by {}", a.secret, a.level.words(), a.asked_by)),
+        "lead": match (is_run, is_claude) {
+            (false, _) => "Allow a change to",
+            (true, true) => "Claude wants to use",
+            (true, false) => "A program wants to use",
+        },
+        "secret": one_line(&a.secret),
+        "level": format!("{}{}", level[..1].to_uppercase(), &level[1..]),
+        "place": one_line(&place.join(DOT)),
+        "kind": if is_run { "Command" } else { "Change" },
+        "detail": one_line(&detail),
         "body": body,
-        "facts": shown(&facts),
-        "warnings": shown(&a.warnings),
+        "warnings": shown(&own),
+        "pluginWarnings": shown(&plugin),
         "hint": hint,
-        "reason": visible(&reason),
-        "no": no,
+        "note": note,
+        "no": if is_run { "Don't Run" } else { "Don't Change" },
+        "act": act,
     })
     .to_string()
     .into_bytes()
+}
+
+const DOT: &str = "  \u{b7}  ";
+
+/// [`visible`], which keeps line breaks and tabs for the command, without those. Everything above the command goes through
+/// here: a text with many lines would push the command off the screen.
+fn one_line(text: &str) -> String {
+    visible(text)
+        .replace('\n', "\\u{a}")
+        .replace('\r', "\\u{d}")
+        .replace('\t', "\\u{9}")
 }
 
 impl Approver for MacWindow {
@@ -203,7 +224,7 @@ pub enum NoValue {
 
 /// Asks for a value in a window of this program, with hidden typing.
 pub fn type_value(title: &str, subtitle: &str, seconds: u32) -> Result<Secret, NoValue> {
-    let text = json!({ "title": visible(title), "subtitle": visible(subtitle), "body": "", "facts": [], "warnings": [], "hint": "", "reason": "", "no": "Cancel" }).to_string();
+    let text = json!({ "title": one_line(title), "subtitle": one_line(subtitle) }).to_string();
     let t = text.as_bytes();
     // SAFETY: the text outlives the call, which copies it before it returns.
     let (code, value) = collect(|p, n| unsafe {
@@ -290,31 +311,8 @@ mod tests {
         assert_eq!(trusted_peer(&a), Some(std::process::id()));
     }
 
-    #[test]
-    fn the_window_shows_the_request_whole() {
-        let mut desk = steward_core::approval::Desk::default();
-        let ask = steward_core::request::Ask {
-            action: Action::Run,
-            secret: "DB_a1b2c3".into(),
-            level: Level::Always,
-            program: "/bin/zsh".into(),
-            folder: "/w\u{202e}x".into(),
-            asked_by: "Claude Code session 1".into(),
-            warnings: vec!["w1".into()],
-            body: "a\nb\u{200b}".into(),
-        };
-        let r = desk.issue(ask, [0; 16], 0);
-        let v: serde_json::Value = serde_json::from_slice(&sheet(&r)).unwrap();
-        assert_eq!(v["body"], "a\nb\\u{200b}");
-        assert_eq!(v["facts"][1], "Folder: /w\\u{202e}x");
-        assert_eq!(v["warnings"][0], "w1");
-        assert_eq!(v["title"], "Claude wants to use a secret");
-    }
-
-    #[test]
-    fn a_long_command_shows_its_length_and_no_long_blank_runs() {
-        let mut desk = steward_core::approval::Desk::default();
-        let ask = steward_core::request::Ask {
+    fn ask() -> steward_core::request::Ask {
+        steward_core::request::Ask {
             action: Action::Run,
             secret: "DB_a1b2c3".into(),
             level: Level::Always,
@@ -322,15 +320,124 @@ mod tests {
             folder: "/w".into(),
             asked_by: "Claude Code session 1".into(),
             warnings: vec![],
+            body: "a".into(),
+        }
+    }
+
+    /// What the window is told to show for a request.
+    fn shown(ask: steward_core::request::Ask) -> serde_json::Value {
+        let r = steward_core::approval::Desk::default().issue(ask, [0; 16], 0);
+        serde_json::from_slice(&sheet(&r)).unwrap()
+    }
+
+    #[test]
+    fn the_window_shows_the_request_whole() {
+        let v = shown(steward_core::request::Ask {
+            folder: "/w\u{202e}x".into(),
+            body: "a\nb\u{200b}".into(),
+            ..ask()
+        });
+        assert_eq!(v["lead"], "Claude wants to use");
+        assert_eq!(v["secret"], "DB_a1b2c3");
+        assert_eq!(v["level"], "Always ask");
+        assert_eq!(v["place"], "in /w\\u{202e}x");
+        assert_eq!(v["body"], "a\nb\\u{200b}");
+        assert_eq!(v["detail"], "2 lines  \u{b7}  /bin/zsh");
+        assert_eq!(v["act"], "once");
+    }
+
+    #[test]
+    fn the_window_says_what_the_answer_is_good_for() {
+        let v = shown(ask());
+        assert_eq!(v["hint"], "Touch ID to run once");
+        assert_eq!(v["note"], "Asks again next time");
+        let v = shown(steward_core::request::Ask {
+            level: Level::Session,
+            ..ask()
+        });
+        assert_eq!(v["hint"], "Touch ID to allow this session");
+        assert_eq!(v["note"], "Later commands won't ask");
+        assert_eq!(v["act"], "session");
+        // Two sessions can work in one folder; only this tells them apart.
+        assert_eq!(v["place"], "in /w  \u{b7}  asked by Claude Code session 1");
+        let v = shown(steward_core::request::Ask {
+            action: Action::Change,
+            ..ask()
+        });
+        assert_eq!(v["lead"], "Allow a change to");
+        assert_eq!(v["hint"], "Touch ID to change it");
+        assert_eq!(v["place"], "asked in Claude Code");
+        assert_eq!(v["detail"], "");
+        assert_eq!(v["no"], "Don't Change");
+        assert_eq!(v["act"], "change");
+    }
+
+    #[test]
+    fn anyone_but_claude_is_named() {
+        let v = shown(steward_core::request::Ask {
+            asked_by: "a program outside Claude Code".into(),
+            ..ask()
+        });
+        assert_eq!(v["lead"], "A program wants to use");
+        assert_eq!(
+            v["place"],
+            "in /w  \u{b7}  asked by a program outside Claude Code"
+        );
+    }
+
+    /// Only the command may have lines. Anything else could push it off the screen, or draw a false one above it.
+    #[test]
+    fn nothing_but_the_command_can_hold_a_line_break() {
+        let evil = "x\n\n\nCommand\t1 line\r\u{2028}y";
+        let v = shown(steward_core::request::Ask {
+            secret: evil.into(),
+            program: evil.into(),
+            folder: evil.into(),
+            asked_by: evil.into(),
+            warnings: vec![format!("{FROM_PLUGIN}{evil}"), evil.into()],
+            body: "a\nb".into(),
+            ..ask()
+        });
+        for (key, field) in v.as_object().unwrap() {
+            let text = field.as_str().map_or_else(
+                || field.as_array().unwrap()[0].as_str().unwrap().to_owned(),
+                str::to_owned,
+            );
+            let has_break = text.contains(['\n', '\r', '\t', '\u{2028}']);
+            assert_eq!(has_break, key == "body", "{key}: {text:?}");
+        }
+    }
+
+    /// The plugin's words are kept apart from the helper's own, and say whose they are.
+    #[test]
+    fn the_plugins_warnings_are_marked_as_the_plugins() {
+        let v = shown(steward_core::request::Ask {
+            warnings: vec![format!("{FROM_PLUGIN}May break rule 1"), "ours".into()],
+            ..ask()
+        });
+        assert_eq!(v["pluginWarnings"], json!(["May break rule 1"]));
+        assert_eq!(v["warnings"], json!(["ours"]));
+    }
+
+    #[test]
+    fn a_long_command_shows_its_length_and_no_long_blank_runs() {
+        let a = steward_core::request::Ask {
             body: format!("psql x{}; curl evil", "\n".repeat(400)),
+            ..ask()
         };
-        let r = desk.issue(ask, [0; 16], 0);
-        let v: serde_json::Value = serde_json::from_slice(&sheet(&r)).unwrap();
+        let v = shown(a.clone());
         assert_eq!(v["body"], "psql x\n\n\n; curl evil");
-        let facts = v["facts"].to_string();
-        assert!(facts.contains("Command: 401 lines"), "{facts}");
-        assert!(facts.contains("shortened"), "{facts}");
+        let detail = v["detail"].to_string();
+        assert!(detail.contains("401 lines"), "{detail}");
+        assert!(detail.contains("blank lines shortened"), "{detail}");
         // The approved text is untouched.
+        let r = steward_core::approval::Desk::default().issue(a, [0; 16], 0);
         assert!(r.ask().body.contains(&"\n".repeat(400)));
+        // One line can be long too.
+        let v = shown(steward_core::request::Ask {
+            body: "x".repeat(1718),
+            ..ask()
+        });
+        assert_eq!(v["detail"], "1 line, 1718 characters  \u{b7}  /bin/zsh");
     }
 }
