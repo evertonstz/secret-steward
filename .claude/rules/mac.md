@@ -11,6 +11,7 @@ paths: ["crates/steward-mac/**"]
 - Text that is not ours is drawn with `text(…)` or in a `CommandBox`: both force it from left to right. A Hebrew or Arabic letter would turn a line around.
 - Only the command may have line breaks (`one_line` for the rest), and a card higher than the screen is not shown: what stands above the command must never push it out of sight.
 - Nothing from the environment is shown as a fact or decides where something is kept. Two names pass through it: `SHELL`, one of three fixed paths, and the program found on `PATH`, shown as the full path it resolved to.
+- Colours (`paint.rs`, D70) help to read a command and decide nothing. They never change its text, never make a part hard to read (a comment is bright too), and when they fail or take long the command is shown plain. The highlighter is Rust only: it reads hostile text beside open secrets.
 - The plugin's warnings stand apart from the helper's own and say whose they are.
 
 ## A yes is meant for this request

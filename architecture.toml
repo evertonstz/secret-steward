@@ -37,7 +37,7 @@ forbidden = ["println!", "eprintln!"]
 [parts.steward-mac]
 uses = ["steward-core"]
 dev = ["steward-testkit"]
-external = ["serde_json"]
+external = ["serde", "serde_json", "syntect"]
 forbidden = ["println!", "eprintln!", "env::"]
 unsafe = true
 

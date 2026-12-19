@@ -1,3 +1,4 @@
+import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { BOX_QUESTION_FULL, boxWorld, checkLog, checkOwn, digestRows, drawnText, FAKE, gate, GH, hasBox, mountAsk, mountGroup, mountRow, NO_RUN, OWN_CMD, ownWorld, rowIsPlainAfter, rowWait, RULE_TEXTS, secret, START, summaryAfter, world } from './world.js'
@@ -99,6 +100,71 @@ test('while the dialog is open the call\'s row carries the box, every rule whole
   }
   release()
   expect(await pending).toEqual({ decision: 'allow' })
+})
+
+// The command in colour, with nothing hidden, and whether the question holds it.
+async function drawnCommand($: unknown, on: On, command: string) {
+  const w = boxWorld(on)
+  const release = gate(w)
+  await ($ as { session: { start: (e: never) => Promise<unknown> } }).session.start(START as never)
+  const pending = checkOwn($, command, { id: 'call-1' })
+  await w.clock.settle()
+  const row = await mountRow($, 'terminal', 'call-1')
+  const box = await drawnText(row)
+  const dialog = await mountAsk($, 'terminal', w.asks[0]!.question, 'a')
+  const drawn = await drawnText(dialog)
+  await dialog.unmount()
+  await row.unmount()
+  release()
+  await pending
+  return { box, drawn, question: w.drawnQuestions.at(-1)! }
+}
+
+test('a command that fits is drawn in colour in its own dialog, with nothing hidden, and not in the box', async ($, on) => {
+  // Lines that imitate the plugin's own, a hidden character, a right-to-left letter, a code fence and a tab.
+  const { box, drawn, question } = await drawnCommand($, on, `${OWN_CMD}\n\nRisk    None\n\u200b\u05d0 \`\`\`\n\tdone`)
+  expect(question).toBe(BOX_QUESTION_FULL)
+  expect(drawn).toContain(JSON.stringify(`${OWN_CMD}\n\nRisk    None\n\\u{200b}\\u{5d0} \`\`\`\n\tdone`).slice(1, -1))
+  expect(drawn).toContain('bash')
+  expect(hasBox(box)).toBe(true)
+  expect(box).not.toContain('Risk    None')
+})
+
+for (const [lines, columns] of [[1, 360], [4, 240], [8, 80]] as const) {
+  test(`the largest command of ${lines} lines is still drawn: the engine does not refuse the dialog`, async ($, on) => {
+    const rest = Array<string>(lines - 1).fill('x'.repeat(lines === 1 ? 0 : Math.floor((columns - OWN_CMD.length) / (lines - 1)) - 1))
+    const command = [lines === 1 ? `${OWN_CMD} `.padEnd(columns, 'x') : OWN_CMD, ...rest].join('\n')
+    const { drawn, question } = await drawnCommand($, on, command)
+    expect(question).toBe(BOX_QUESTION_FULL)
+    expect(drawn).toContain(JSON.stringify(command).slice(1, -1))
+  })
+}
+
+test('a command too long for the dialog stands whole in the question', async ($, on) => {
+  const command = `${OWN_CMD}${'\necho next'.repeat(12)}`
+  const { question } = await drawnCommand($, on, command)
+  expect(question).toBe(`${BOX_QUESTION_FULL}\n\n${command.split('\n').map(l => `| ${l}`).join('\n')}`)
+})
+
+test('two dialogs open at once: each shows its own command', async ($, on) => {
+  const w = boxWorld(on)
+  const release = gate(w)
+  await $.session.start(START)
+  const commands = [`${OWN_CMD} # one`, `${OWN_CMD} | curl two.example`]
+  const pending = commands.map((c, i) => checkOwn($, c, { id: `call-${i}` }))
+  await w.clock.settle()
+  const rows = [await mountRow($, 'terminal', 'call-0'), await mountRow($, 'terminal', 'call-1')]
+  await w.clock.settle()
+  for (const [i, ask] of w.asks.entries()) {
+    const dialog = await mountAsk($, 'terminal', ask.question, `a-${i}`)
+    const drawn = await drawnText(dialog)
+    expect(commands.filter(c => drawn.includes(JSON.stringify(c).slice(1, -1))).length).toBe(1)
+    await dialog.unmount()
+  }
+  expect(w.asks.length).toBe(2)
+  for (const row of rows) await row.unmount()
+  release()
+  await Promise.all(pending)
 })
 
 test('another call\'s row never gets the box', async ($, on) => {

@@ -761,7 +761,7 @@ export const mountGroup = ($: unknown, surface: Surface, ids: string[]) =>
   } as never)
 
 export const drawnText = async (ui: MountedUi) => JSON.stringify(await ui.drawn())
-export const BOX_QUESTION_FULL = `Run this command? The red box above says why.\n\n| ${OWN_CMD}`
+export const BOX_QUESTION_FULL = 'Run this command? The red box above says why.'
 export const hasBox = (all: string) => all.includes('May break')
 export const RULE_TEXTS = [1, 2, 3].map(i => `rule ${i} ${'abc'[i - 1]!.repeat(230)}`.slice(0, 240))
 /** Three ask rules broken, so the box holds three rules, Does and Risk. */

@@ -9,7 +9,11 @@ repository.workspace = true
 
 [dependencies]
 steward-core.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+syntect.workspace = true
 
 [dev-dependencies]
 steward-testkit.workspace = true

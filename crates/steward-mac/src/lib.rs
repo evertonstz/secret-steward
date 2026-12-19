@@ -19,6 +19,8 @@ use steward_core::{
 #[allow(clippy::cast_precision_loss)]
 const ASK_SECONDS: f64 = approval::ASK_SECONDS as f64;
 
+mod paint;
+
 mod ffi {
     unsafe extern "C" {
         pub fn ss_free(p: *mut u8, count: isize);
@@ -118,13 +120,20 @@ pub struct MacWindow;
 /// The core's sheet, and what this window says beside its sensor. `act` names the reason macOS gives in its own box.
 fn text_of(request: &Request) -> Option<Vec<u8>> {
     let sheet = Sheet::of(request);
+    // A change is told in words: nothing to colour.
+    let colors = match sheet.act {
+        Act::Once | Act::Session => paint::paint(&sheet.body, &sheet.secret),
+        Act::Change => Vec::new(),
+    };
     let hint = match sheet.act {
         Act::Once => "Touch ID to run once",
         Act::Session => "Touch ID to allow this session",
         Act::Change => "Touch ID to change it",
     };
     let mut fields = serde_json::to_value(sheet).ok()?;
-    fields.as_object_mut()?.insert("hint".into(), hint.into());
+    let o = fields.as_object_mut()?;
+    o.insert("hint".into(), hint.into());
+    o.insert("colors".into(), serde_json::to_value(colors).ok()?);
     serde_json::to_vec(&fields).ok()
 }
 
@@ -298,6 +307,8 @@ mod tests {
                 serde_json::from_slice(&text_of(&request).unwrap()).unwrap();
             assert_eq!(shown["hint"], hint);
             assert_eq!(shown["body"], "a");
+            let is_run = action == Action::Run;
+            assert_eq!(shown["colors"].as_array().unwrap().is_empty(), !is_run);
         }
     }
 }

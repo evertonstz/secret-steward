@@ -40,7 +40,9 @@ export function drawCard($: EngineInterface, e: Render, card: Card, inner: unkno
   )
 }
 
-/** The approval box under a call's own transcript row `inner` (held once): every row whole, in the transcript, where no row limit applies. */
+/**
+ * The approval box under a call's own transcript row `inner` (held once): every row whole, in the transcript, where no row limit applies.
+ */
 export function drawBox($: EngineInterface, e: Render, rows: readonly CardRow[], inner: unknown) {
   const el = $.ui.resolve(e)
   const { Box } = el
@@ -50,6 +52,22 @@ export function drawBox($: EngineInterface, e: Render, rows: readonly CardRow[],
       <Box borderStyle="round" borderColor="error" paddingX={1} flexDirection="column">
         {rows.map((r, i) => drawRow(el, r, String(i), boxLabel))}
       </Box>
+    </Box>
+  )
+}
+
+/**
+ * The command in colour (D70), as `visible` left it, in a frame of its own above the engine's dialog `inner`. In one tree with the
+ * question it belongs to: two dialogs can be open, and where this tree is refused the engine draws the question that holds the command.
+ */
+export function drawCommand($: EngineInterface, e: Render, command: string, inner: unknown) {
+  const { Box, Code } = $.ui.resolve(e)
+  return (
+    <Box flexDirection="column">
+      <Box borderStyle="round" paddingX={1} flexDirection="column">
+        <Code source={command} language="bash" />
+      </Box>
+      {inner as never}
     </Box>
   )
 }

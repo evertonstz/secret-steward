@@ -8,7 +8,7 @@ import { findNames, NAME_PROBE } from './lib/names.js'
 import { usable } from './lib/registry.js'
 import { autoModeReason, couldNotCheckReason, HELPER_SECTION, promptSection, toolFull, TOOLS, updateTip } from './lib/text.js'
 import { type CheckEvent, mainTurnStarted, markBoxDrawn, openBox, openDialog, resetApproval, stopWaiting } from './approval.js'
-import { drawBox, drawCard, drawList, drawTip } from './card.js'
+import { drawBox, drawCard, drawCommand, drawList, drawTip } from './card.js'
 import { CHECK_PROBE, checkOnce, probing, resetCheck } from './check.js'
 import { type $, logQuietly, message, noteProjectKeys, resetEngine, session } from './engine.js'
 import { resetSecrets } from './secrets.js'
@@ -176,6 +176,7 @@ export const register: Register = (on, options) => {
     if (open === undefined) return next(e)
     const props = { ...e.props, questions: [{ ...first, question: open.question }, ...e.props.questions.slice(1)] }
     const inner = await next({ ...e, props })
+    if (open.command !== undefined) return drawCommand($, e, open.command, inner)
     return open.card === undefined ? inner : drawCard($, e, open.card, inner)
   }).catch(($, e, next) => next(e))
 

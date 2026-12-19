@@ -16,6 +16,7 @@ struct Sheet: Decodable {
   /// The helper's own, and the plugin's, which nobody checked.
   let warnings: [String]
   let pluginWarnings: [String]
+  let colors: [Paint]
   let hint: String
   let note: String
   let no: String
@@ -35,6 +36,33 @@ struct Sheet: Decodable {
   }
 }
 
+/// What a piece of the command is, as Rust read it. `[start, length, kind]`.
+struct Paint: Decodable {
+  let range: NSRange, kind: String
+  init(from decoder: Decoder) throws {
+    var a = try decoder.unkeyedContainer()
+    range = NSRange(location: try a.decode(Int.self), length: try a.decode(Int.self))
+    kind = try a.decode(String.self)
+  }
+
+  /// All of them bright on the box's dark ground, a comment too: what looks unimportant could be what matters.
+  private static let colors: [String: NSColor] = [
+    "program": NSColor(red: 0.47, green: 0.75, blue: 1, alpha: 1), "flag": NSColor(red: 0.80, green: 0.68, blue: 1, alpha: 1),
+    "text": NSColor(red: 0.62, green: 0.86, blue: 0.56, alpha: 1), "variable": NSColor(red: 0.55, green: 0.86, blue: 0.86, alpha: 1),
+    "operator": NSColor(red: 1, green: 0.55, blue: 0.52, alpha: 1), "comment": NSColor(white: 0.78, alpha: 1),
+    "secret": NSColor(red: 1, green: 0.80, blue: 0.30, alpha: 1),
+  ]
+
+  /// Changes how the text looks and never the text. A range outside it is left out.
+  static func on(_ text: NSMutableAttributedString, _ paints: [Paint]) {
+    for p in paints where p.range.location >= 0 && p.range.length > 0 && NSMaxRange(p.range) <= text.length {
+      guard let color = colors[p.kind] else { continue }
+      text.addAttribute(.foregroundColor, value: color, range: p.range)
+      if p.kind == "program" || p.kind == "secret" { text.addAttribute(.font, value: CommandBox.bold, range: p.range) }
+    }
+  }
+}
+
 /// The whole command in a box. What does not fit scrolls: it is never cut.
 final class CommandBox: NSBox {
   private let text = NSTextView(), scroll = NSScrollView(), fade = Fade()
@@ -44,7 +72,7 @@ final class CommandBox: NSBox {
   private(set) var isUnread = false
   private var onRead: () -> Void = {}
 
-  static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+  static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), bold = NSFont.monospacedSystemFont(ofSize: 12, weight: .bold)
   private static let side: CGFloat = 12, frame: CGFloat = 2
 
   /// The width at which no line breaks.
@@ -53,11 +81,13 @@ final class CommandBox: NSBox {
     return longest.rounded(.up) + 2 * (side + frame) + 2 * 5 + 8
   }
 
-  init(_ body: String, width: CGFloat) {
+  init(_ body: String, _ paints: [Paint], width: CGFloat) {
     let inner = width - 2 * CommandBox.frame
     text.frame = NSRect(x: 0, y: 0, width: inner, height: 10)
     text.baseWritingDirection = .leftToRight
-    text.textStorage!.setAttributedString(NSAttributedString(string: body, attributes: leftToRight.merging([.font: CommandBox.font, .foregroundColor: NSColor.labelColor]) { $1 }))
+    let drawn = NSMutableAttributedString(string: body, attributes: leftToRight.merging([.font: CommandBox.font, .foregroundColor: NSColor.labelColor]) { $1 })
+    Paint.on(drawn, paints)
+    text.textStorage!.setAttributedString(drawn)
     text.isEditable = false
     text.isRichText = false
     text.drawsBackground = false
@@ -168,7 +198,7 @@ final class AskPanel: Panel {
     var rows: [NSView] = [row([key, column([title, text(sheet.place, 12, .regular, .secondaryLabelColor, width: inner - 46)], 3)], 10)]
     if !sheet.warnings.isEmpty || !sheet.pluginWarnings.isEmpty { rows.append(warning(inner)) }
 
-    box = CommandBox(sheet.body, width: inner)
+    box = CommandBox(sheet.body, sheet.colors, width: inner)
     let kind = text(sheet.kind, 11, .semibold, .secondaryLabelColor)
     let detail = text(sheet.detail, 11, .regular, .secondaryLabelColor, width: inner - 90)
     detail.alignment = .right

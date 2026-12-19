@@ -10,7 +10,7 @@ One pure core holds every rule. How the person is asked, how bytes travel and wh
 | `steward-core` | The request text, what an approver shows of it (`Sheet`), approvals, sealing, sessions, plain calls, masking, and `Service`, which decides what runs |
 | `steward-store` | One item in the login Keychain that only this signed program can read |
 | `steward-run` | Runs the command in a shell, or a plain call without one, and streams masked output |
-| `steward-mac` | The approval window, the Secure Enclave lock, signature checks. Swift in its `swift/` folder |
+| `steward-mac` | The approval window and its colours, the Secure Enclave lock, signature checks. Swift in its `swift/` folder |
 | `secret-steward` | Command line, background agent and setup. The only place parts are connected |
 | `steward-testkit` | Fakes and the shared tests. Never shipped |
 

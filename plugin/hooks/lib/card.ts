@@ -194,6 +194,16 @@ export const BOX_QUESTION = 'Run this command? The red box above says why.'
 /** The question under the box: nothing the box says is repeated, and the command comes last behind `| `. */
 export const boxQuestion = (shown: string): string => `${BOX_QUESTION}\n\n${asBlock(shown)}`
 
+// The rows a dialog may use on the other surfaces (48), less the frame and some room.
+const WIDE_ROWS = 40
+
+/**
+ * True when the command surely fits whole into the dialog's tree, with a frame. Measured with the test kit: the engine counts the
+ * lines of a `Code` and a row for every 40 columns of the whole text, not of each line.
+ */
+export const fitsDialog = (shown: string, surface: string): boolean =>
+  shown.split('\n').length + Math.ceil(widthOf(shown) / 40) <= (surface === 'terminal' ? CARD_ROWS : WIDE_ROWS)
+
 // Whole up to 1500 characters and 24 lines; the end of a command matters most, so a cut keeps a third of it.
 const COMMAND_CUT: Cut = { max: 1500, head: 1000, tail: 500, lines: 24 }
 

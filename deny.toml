@@ -5,7 +5,11 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+  # syntect reads its own built-in grammar with bincode, never anything from outside (D70). Nobody maintains bincode; it has
+  # no known hole. Remove this when syntect has replaced it (trishume/syntect, "Replace bincode").
+  { id = "RUSTSEC-2025-0141", reason = "only syntect's built-in data goes through it; the maintainer agreed" },
+]
 
 [licenses]
 version = 2

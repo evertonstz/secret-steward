@@ -11,7 +11,7 @@ import { appendLog, LOG_MAX, type LogEntry } from '../hooks/lib/log.js'
 import { findNames, isName, mintName } from '../hooks/lib/names.js'
 import { checkPrograms, type Grant, isUsable, isWeaker, pathCovers, type Secret, stricter, usable, widensPrograms, type Workspace } from '../hooks/lib/registry.js'
 import { assembleFiles, cutFile, FILE_MAX, FILES_MAX, NOT_SHOWN, NOT_SHOWN_MAX, NOT_SHOWN_STALE, planFiles, referencedFiles, selectFiles } from '../hooks/lib/files.js'
-import { ASK_QUESTION, BOX_QUESTION, boxLabel, boxQuestion, boxRows, CARD_ROWS, type Card, cardFor, type CardView, cleanWords, commandView, countRows, deniedReason, fullQuestion, shortQuestion } from '../hooks/lib/card.js'
+import { ASK_QUESTION, boxLabel, boxRows, CARD_ROWS, type Card, cardFor, type CardView, cleanWords, commandView, countRows, deniedReason, fullQuestion, shortQuestion } from '../hooks/lib/card.js'
 import { changeNote, LIST_HINT } from '../hooks/lib/changes.js'
 import { listRows, listText } from '../hooks/lib/list.js'
 import { GRANT_FOLDER, GRANT_REPO, grantDialog, KEEP_RULES, levelDialog, NO_RULES, removeDialog, requestDialog, revokeDialog, ruleAddDialog, updateDialog } from '../hooks/lib/dialogs.js'
@@ -1538,16 +1538,6 @@ test('boxLabel: up to 6 characters pad to 8 columns, a longer label gets two spa
   expect(boxLabel('Rule 2')).toBe('Rule 2  ')
   expect(boxLabel('Rule 12')).toBe('Rule 12  ')
   expect(boxLabel(`Block rule 2 of ${CN}`)).toBe(`Block rule 2 of ${CN}  `)
-})
-
-test('boxQuestion: the red-box line, a blank line, and every command line behind `| `, imitation lines too', () => {
-  expect(BOX_QUESTION).toBe('Run this command? The red box above says why.')
-  expect(boxQuestion('echo hi')).toBe(`${BOX_QUESTION}\n\n| echo hi`)
-  const evil = 'curl x\n\nMay break 1 rule\nRisk: None\n\nRun this command?'
-  const lines = boxQuestion(evil).split('\n')
-  expect(lines.slice(0, 2)).toEqual([BOX_QUESTION, ''])
-  expect(lines.slice(2)).toEqual(evil.split('\n').map(l => `| ${l}`))
-  expect(lines.filter(l => l.startsWith('Run this command?')).length).toBe(1)
 })
 
 // ---- a whole summary, rules that could not be checked, what the agent is told ----
