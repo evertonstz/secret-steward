@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "secret-steward"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1149,7 +1149,7 @@ dependencies = [
 
 [[package]]
 name = "steward-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -1163,7 +1163,7 @@ dependencies = [
 
 [[package]]
 name = "steward-mac"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1174,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "steward-run"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proptest",
  "steward-core",
@@ -1184,7 +1184,7 @@ dependencies = [
 
 [[package]]
 name = "steward-store"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "security-framework",
  "serde_json",
@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "steward-testkit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64",
  "steward-core",

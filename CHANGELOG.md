@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 (2026-12-20)
+
+- Each question is about one change. Changing the programs, the description or the value no longer offers a new level too. A question shows what is set now and after it, and each option says what it does.
+- When nothing changed, the answer says why: you kept it, the touch was declined, or nobody answered.
+- `/secret level NAME` and `/secret programs NAME` show what is set now and the whole commands that change it. `/secret help` is grouped by what you want to do.
+- `allow`, `edit` and `set` are now `run-once`, `describe` and `value`. The old names still work.
+- The red box is easier to read, says in plain words what the checks found, and names a script they did not read. The question under it gives the main reason.
+- Claude knows the command that lifts each limit, and is told to give a script that uses a secret an ending such as `.sh`, so that the rules check can read it.
+- A guide to the whole program, `plugin/guide/guide.md`.
+
 ## 0.3.0 (2026-12-20)
 
 - When Claude asks for a new secret, the request is a box with a line for each field and space between the rules, not one paragraph. It stays until you have answered. The question about the level is shorter.
