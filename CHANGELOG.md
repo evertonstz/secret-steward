@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 (2026-12-20)
+
+- Fix: 0.5.0 did not build with Homebrew, so nobody could install it. Everything new in it arrives with this version.
+
 ## 0.5.0 (2026-12-20)
 
 Everything that asks you something is now one window of the helper. The chat asks nothing any more.
