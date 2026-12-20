@@ -7,7 +7,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use steward_check::job::{Job, Reply};
+use steward_check::{
+    files::Planned,
+    job::{Job, Read, Reply, Request},
+};
 use steward_core::{
     model::Session,
     plug::{Clock, Random, StoreError},
@@ -83,7 +86,12 @@ impl Host for MacHost {
     }
 
     fn check(&self, job: &Job) -> Result<Reply, String> {
-        ask_program(&checker(), &self.data_dir(), job)
+        let request = Request::Ask(Box::new(job.clone()));
+        ask_program(&checker(), &self.data_dir(), &request)
+    }
+
+    fn plan(&self, of: &Read) -> Result<Vec<Planned>, String> {
+        ask_program(&checker(), &self.data_dir(), &Request::Plan(of.clone()))
     }
 
     fn store_exists(&self) -> bool {

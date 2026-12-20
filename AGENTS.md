@@ -26,6 +26,9 @@ Each has a check; `ARCHITECTURE.md` says which. A failing check is never skipped
 - `bench/`: benchmark of the AI checks. It costs money; never part of the gate.
 - `Formula/`: the Homebrew formula. `CONTRIBUTING.md`: setup, releases, installing.
 
+## Never reinvent the wheel
+Before you write a parser, a format, a protocol, a cipher, a matcher or anything else that others have solved, look for a maintained library and try it on our own data. Write your own only when none fits, and say which ones you tried and why in the commit and beside the code. This holds for code that exists too: when you work on such a part, ask again. What is ours is the policy: who may do what, and what the person is asked.
+
 ## Work
 - Load the `develop` skill before the first edit, also for one line. Adding an approver, transport or lock: the `add-plug` skill. Before a release: the `audit` skill.
 - `just ci` is the gate and must pass before every push; `lefthook install` makes git run it. `just --list` shows the rest.

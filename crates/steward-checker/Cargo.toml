@@ -9,10 +9,12 @@ repository.workspace = true
 
 [dependencies]
 steward-check.workspace = true
+brush-parser.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+serde.workspace = true
 steward-core.workspace = true
 
 [lints]

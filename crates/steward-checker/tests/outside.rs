@@ -30,7 +30,8 @@ impl Folder {
     #[allow(clippy::needless_pass_by_value)]
     fn job(&self, checker: Value) -> Value {
         let case = json!({ "v": 1, "command": "made up", "secrets": [], "rules": [], "files": [] });
-        let job = json!({ "checker": checker, "topic": "leak", "case": case, "home": self.0 });
+        let job =
+            json!({ "ask": { "checker": checker, "topic": "leak", "case": case, "home": self.0 } });
         let mut child = Command::new(env!("CARGO_BIN_EXE_steward-checker"))
             .env("MADE_UP", "seen")
             .current_dir(&self.0)

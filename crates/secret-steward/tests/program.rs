@@ -1122,10 +1122,14 @@ fn the_checking_program_gets_a_job_an_empty_folder_and_no_environment() {
         fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         let job = serde_json::from_value(
-            json!({ "checker": { "claude": { "model": "m" } }, "topic": "leak", "home": "/h",
-            "case": { "v": 1, "command": "made up", "secrets": [], "rules": [], "files": [] } }),
+            json!({ "ask": { "checker": { "claude": { "model": "m" } }, "topic": "leak", "home": "/h",
+            "case": { "v": 1, "command": "made up", "secrets": [], "rules": [], "files": [] } } }),
         );
-        secret_steward::looking::ask_program(&program, &below, &job.unwrap())
+        secret_steward::looking::ask_program::<steward_check::job::Reply>(
+            &program,
+            &below,
+            &job.unwrap(),
+        )
     };
     let reply = ask("grep -q 'made up' && printf '{\"answer\":{\"Ok\":{\"why\":\"%s %s %s\"}},\"sha256\":null}' \"$(ls | wc -l | tr -d ' ')\" \"$#\" \"${HOME-none}\"").unwrap();
     assert_eq!(reply.answer.unwrap().why.unwrap(), "0 0 none");
@@ -1137,4 +1141,29 @@ fn the_checking_program_gets_a_job_an_empty_folder_and_no_environment() {
         0,
         "a folder was left"
     );
+}
+
+/// The program that reads commands can hang on one. It is ended, and the window says that nobody read the command.
+#[test]
+fn a_command_that_nobody_can_read_is_said_and_holds_nothing_up() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("checker");
+    fs::write(&program, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let of =
+        serde_json::from_value(json!({ "plan": { "command": "x", "folder": "/w", "home": "/h" } }));
+    let began = Instant::now();
+    let plan = secret_steward::looking::ask_program::<Vec<steward_check::files::Planned>>(
+        &program,
+        dir.path(),
+        &of.unwrap(),
+    );
+    assert!(plan.unwrap_err().contains("too long"));
+    assert!(began.elapsed() < Duration::from_secs(5));
+
+    let w = World::with("always");
+    w.put("no-plan", "");
+    assert_eq!(w.tries("echo a", "yes"), (true, 1));
+    assert!(w.read("asked").contains("Not read"));
 }

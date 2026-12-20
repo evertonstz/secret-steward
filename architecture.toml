@@ -37,7 +37,8 @@ forbidden = [
 [parts.steward-checker]
 uses = ["steward-check"]
 dev = ["steward-core"]
-external = ["serde_json", "sha2"]
+# The parser reads text that others wrote. It stays out of the program that holds open values (D102).
+external = ["brush-parser", "serde_json", "sha2"]
 forbidden = ["println!", "eprintln!", "KeychainStore", "UnixStream", "agent.sock", "env::var"]
 
 [parts.steward-store]
@@ -62,7 +63,7 @@ unsafe = true
 
 [parts.secret-steward]
 uses = ["steward-core", "steward-check", "steward-store", "steward-run", "steward-mac"]
-dev = ["steward-testkit"]
+dev = ["steward-checker", "steward-testkit"]
 external = [
   "anyhow", "argon2", "base64", "clap", "getrandom", "libc", "p256", "rpassword", "sec1", "security-framework", "serde",
   "serde_json", "sha2", "signal-hook", "tempfile", "x509-cert", "zeroize",

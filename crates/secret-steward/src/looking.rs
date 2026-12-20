@@ -13,13 +13,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
 use steward_check::{
     case::{Answer, Case, Topic},
     claude,
     decide::{Heard, Other, decide, needs_second_look, unread_notes},
-    files::{self, FILE_BYTES_MAX, Planned, Use, cut_file, is_source_path},
-    job::{Checker, Job, Reply},
+    files::{self, FILE_BYTES_MAX, FILES_MAX, Planned, Use, cut_file, is_source_path},
+    job::{Checker, Job, Read, Request},
 };
 use steward_core::{
     check::{Looked, Verdict},
@@ -79,7 +80,7 @@ fn read_script(path: &str) -> Option<Text> {
 fn read_scripts(plan: &[Planned]) -> BTreeMap<String, Text> {
     let (send, read) = mpsc::channel();
     let mut count = 0;
-    for p in plan.iter().filter(|p| p.usage == Use::Read) {
+    for p in plan.iter().filter(|p| p.usage == Use::Read).take(FILES_MAX) {
         count += 1;
         let (send, path) = (send.clone(), p.path.clone());
         thread::spawn(move || {
@@ -265,7 +266,14 @@ impl Looking {
             return nobody_looked("the values could not be masked.");
         };
         let home = host.home().to_string_lossy().into_owned();
-        let plan = files::plan(&ask.command, &ask.folder, &home);
+        // A command that cannot be read counts as one with a script nobody saw.
+        let plan = host
+            .plan(&Read {
+                command: command.clone(),
+                folder: ask.folder.clone(),
+                home: home.clone(),
+            })
+            .unwrap_or_else(|_| vec![Planned::unresolved()]);
         let texts = read_scripts(&plan);
         // Masked whole before the cut, or a value across the cut would leave its first part. A script stays out while a
         // secret is locked: a value of that secret could be in it.
@@ -323,15 +331,24 @@ impl Looking {
     }
 }
 
-/// Runs one job in the checking program. It gets no environment and no argument, and a new empty folder below `below`.
-pub fn ask_program(program: &Path, below: &Path, job: &Job) -> Result<Reply, String> {
-    /// Longer than any checker gets inside it.
-    const TIME: Duration = Duration::from_secs(25);
+/// Hands one request to the checking program and ends it when it is late. It gets no environment and no argument, and a new
+/// empty folder below `below`.
+pub fn ask_program<T: DeserializeOwned>(
+    program: &Path,
+    below: &Path,
+    request: &Request,
+) -> Result<T, String> {
+    let time = match request {
+        // Longer than any checker gets inside it.
+        Request::Ask(_) => Duration::from_secs(25),
+        // It takes milliseconds, or for ever.
+        Request::Plan(_) => Duration::from_secs(3),
+    };
     let folder = tempfile::Builder::new()
         .prefix("check")
         .tempdir_in(below)
         .map_err(|_| "there is no folder for it".to_owned())?;
-    let job = serde_json::to_vec(job).map_err(|e| e.to_string())?;
+    let request = serde_json::to_vec(request).map_err(|e| e.to_string())?;
     let mut child = Command::new(program)
         .env_clear()
         .current_dir(folder.path())
@@ -343,14 +360,14 @@ pub fn ask_program(program: &Path, below: &Path, job: &Job) -> Result<Reply, Str
     let (Some(mut to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else {
         return Err("the checking program has no pipe".to_owned());
     };
-    thread::spawn(move || to.write_all(&job));
+    thread::spawn(move || to.write_all(&request));
     let (send, read) = mpsc::channel();
     thread::spawn(move || {
         let mut out = Vec::new();
         let _ = from.read_to_end(&mut out);
         let _ = send.send(out);
     });
-    let out = read.recv_timeout(TIME);
+    let out = read.recv_timeout(time);
     if out.is_err() {
         let _ = child.kill();
     }

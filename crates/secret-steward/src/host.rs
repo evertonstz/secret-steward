@@ -1,6 +1,9 @@
 use std::{fmt::Debug, os::unix::net::UnixStream, path::PathBuf, process::Command};
 
-use steward_check::job::{Job, Reply};
+use steward_check::{
+    files::Planned,
+    job::{Job, Read, Reply},
+};
 use steward_core::{model::Session, service::Ports};
 
 /// The other side of a socket, once it is known to be this same signed program.
@@ -20,6 +23,8 @@ pub trait Host: Send + Sync + Debug + 'static {
     fn is_signed(&self) -> bool;
     /// Asks one checker about one command, in a program of its own.
     fn check(&self, job: &Job) -> Result<Reply, String>;
+    /// Which scripts a command runs, found by the same program.
+    fn plan(&self, of: &Read) -> Result<Vec<Planned>, String>;
     /// Whether a store is kept already, found without reading it. When that cannot be told: `true`.
     fn store_exists(&self) -> bool;
     /// The user's home folder. Never from `HOME`, which the caller can set.

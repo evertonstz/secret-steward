@@ -94,6 +94,18 @@ A window closes by itself 1 minute after you last did something in it, and 9 min
 
 A touch is a finger on Touch ID or the Mac password. It turns on only after the whole window was in sight for a second, and for a long command after you read to its end. A click counts only from your mouse or trackpad: no key says yes, and when macOS says that another program pressed the button, the window asks for a touch instead.
 
+### How a value is protected
+Every value is encrypted with a key of its own. The level decides where that key is:
+
+| Level | Where the key is | Who can open the value |
+|---|---|---|
+| no prompt | Beside the value, in the same Keychain entry | The signed helper, alone |
+| once per session, always ask | Locked in the Mac's security chip | The signed helper, and only with your finger or Mac password |
+
+Think of a safe. macOS opens it only for the program signed with your key. With "no prompt" the box inside has its key taped to it; with the other two, the security chip holds that key. So "no prompt" rests on the Keychain alone: another program cannot read the value, but it can ask the helper to run a command with it, and only the checks stand in the way. Use it for test values.
+
+Storing a new secret takes a click and no touch, because locking opens nothing: a letter goes into a mailbox without the key.
+
 ### Programs
 A list of at most 8: bare names (`psql`) or whole paths. With a list, only a plain call of one of them may use the secret: no pipes, no `&&`, no redirection. A list checks the path of a program, not what is in it: a script that Claude can edit is a weak limit.
 

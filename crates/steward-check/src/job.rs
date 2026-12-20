@@ -46,3 +46,19 @@ pub struct Reply {
     /// The fingerprint of an outside checker's file, as it was before and after it ran. Trust holds for one (D88).
     pub sha256: Option<String>,
 }
+
+/// Which scripts does this command run? The reply is a list of [`crate::files::Planned`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Read {
+    pub command: String,
+    pub folder: String,
+    pub home: String,
+}
+
+/// What `steward-checker` gets: one of these, once.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Request {
+    Ask(Box<Job>),
+    Plan(Read),
+}

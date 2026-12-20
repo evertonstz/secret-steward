@@ -34,6 +34,7 @@ steward-mac.workspace = true
 security-framework.workspace = true
 
 [dev-dependencies]
+steward-checker.workspace = true
 steward-testkit.workspace = true
 toml.workspace = true
 

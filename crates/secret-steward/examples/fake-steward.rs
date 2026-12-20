@@ -2,7 +2,7 @@
 //!
 //! Everything is a file in `$FAKE_STEWARD_DIR`: `answers` (one reaction per line), `asked` (every request text),
 //! `session` (the session every caller belongs to; none when missing), `values` (typed values, one per line),
-//! `jev`, `claude-leak`, `claude-rules`, `program` (what each checker says), `cases` (what they got), `suffixes` (the ends of the next names),
+//! `jev`, `claude-leak`, `claude-rules`, `program` (what each checker says), `cases` (what they got), `no-plan` (nobody can read a command), `suffixes` (the ends of the next names),
 //! `ahead` (seconds the clock runs ahead), `lock-screen` (locks once), `dead` (the session ended), `unsigned`,
 //! `stranger` (the other side of every socket is another program).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -24,8 +24,10 @@ use secret_steward::{
 };
 use steward_check::{
     case::{Answer as Checked, Says, Topic},
-    job::{Checker, Job, Reply},
+    files::Planned,
+    job::{Checker, Job, Read, Reply},
 };
+use steward_checker::plan::plan;
 use steward_core::{
     model::{Data, Session},
     plug::{Answer, Approver, AskError, Clock, Proof, Random, Store, StoreError},
@@ -232,6 +234,12 @@ impl Host for Fake {
             }),
             sha256,
         })
+    }
+    fn plan(&self, of: &Read) -> Result<Vec<Planned>, String> {
+        if read("no-plan").is_some() {
+            return Err("it took too long".into());
+        }
+        Ok(plan(&of.command, &of.folder, &of.home))
     }
     fn store_exists(&self) -> bool {
         dir().join("store.json").exists()

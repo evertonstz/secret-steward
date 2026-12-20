@@ -2,6 +2,7 @@
 paths: ["crates/**"]
 ---
 # Rust rules
+- A hand-written parser, format or algorithm needs a comment that names the crates that were tried and why none fits (`AGENTS.md`, "Never reinvent the wheel").
 - Read `ARCHITECTURE.md` before a design change. New dependency, ours or another crate: `architecture.toml` first, with the maintainer's OK.
 - The core gets time, randomness, storage and people through the traits in `plug.rs`. It never reaches for them.
 - A value is a `Secret`. `expose()` is the only way to its bytes: keep each use short, and never put the result in a message, a log or an error.

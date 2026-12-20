@@ -8,8 +8,8 @@ One pure core holds every rule. Where the person is asked (a place, D81), how by
 | Part | Job |
 |---|---|
 | `steward-core` | Every question and what its yes needs (`question`, `asks`), the request text, what a place shows of it (`Sheet`), approvals, sealing, sessions, plain calls, masking, and `Service`, which decides what runs |
-| `steward-check` | Which scripts a command runs, what each checker is asked, and what their answers come to. Pure |
-| `steward-checker` | The program that asks one checker: it reads text that others wrote, uses the network and starts other programs. It never decides |
+| `steward-check` | What each checker is asked, which scripts it is shown, and what the answers come to. Pure |
+| `steward-checker` | The program that finds the scripts of a command (`brush-parser` reads the shell text, D102) and asks one checker: it reads text that others wrote, uses the network and starts other programs. It never decides |
 | `steward-store` | One item in the login Keychain that only this signed program can read |
 | `steward-run` | Runs the command in a shell, or a plain call without one, and streams masked output |
 | `steward-mac` | The window that asks and its colours, the window with the secrets, the Secure Enclave lock, signature checks. Swift in its `swift/` folder |
@@ -20,13 +20,13 @@ One pure core holds every rule. Where the person is asked (a place, D81), how by
 - **The command** (`secret-steward call`, `run`, `cwd`) lives for one request. The plugin or Claude's Bash starts it.
 - **The agent** (`secret-steward agent`) starts on demand, one per user. It alone reads the store, shows windows and holds open values. It ends after ten idle minutes with nothing open.
 - They talk over a Unix socket in `~/Library/Application Support/secret-steward`, with the home folder from the system's user database, never `HOME`. Each checks, from the socket's audit token, that the other is the same signed program, from the same file, before a byte is sent or read.
-- **The checking program** (`steward-checker`) lives for one question to one checker. The agent starts it from its own folder, with no environment.
+- **The checking program** (`steward-checker`) lives for one request. The agent starts it from its own folder, with no environment, and ends it when it is late: one hostile line can keep a parser busy for ever.
 - A Claude Code session is the nearest process above the command that carries Anthropic's signature, with its start time.
 
 ## One protected run
 1. The plugin wraps the command. Any other caller may send one too.
 2. `run` sends the command to the agent. The service checks the folder and the program list.
-3. The agent finds and reads the scripts the command runs, masks everything, and asks the checkers side by side (`looking.rs`). `steward_check::decide` combines the answers: clear, ask with findings, or refuse.
+3. The agent masks the command, lets the checking program find the scripts it runs, reads and masks those, and asks the checkers side by side (`looking.rs`). `steward_check::decide` combines the answers: clear, ask with findings, or refuse.
 4. The core writes one question with what was found. The place shows it and answers with the text's hash and a proof.
 5. The core checks the answer and makes an approval. The lock uses it up and opens one key; the key opens one value.
 6. The command process gets the approved text's command and the value, runs it and masks the output. The command goes into the sealed log.

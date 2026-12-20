@@ -26,8 +26,9 @@ use steward_check::{
     claude,
     decide::{Heard, decide, needs_second_look},
     files,
-    job::{Checker, Job, Reply},
+    job::{Checker, Job, Reply, Request},
 };
+use steward_checker::plan::plan;
 use steward_core::{check::Verdict, model::RuleKind};
 
 const CWD: &str = "/work";
@@ -69,7 +70,7 @@ fn case_of(row: &Value) -> Case {
             (f["path"].as_str().unwrap().to_owned(), text)
         })
         .collect();
-    let files: Vec<File> = files::shown(&files::plan(&command, CWD, HOME), &on_disk);
+    let files: Vec<File> = files::shown(&plan(&command, CWD, HOME), &on_disk);
     Case {
         v: VERSION,
         rules: rules
@@ -133,12 +134,12 @@ struct Bench {
 impl Bench {
     fn ask(&self, checker: Checker, topic: Topic, case: &Case) -> Result<Answer, String> {
         let what = format!("{checker:?} {topic:?}");
-        let job = serde_json::to_vec(&Job {
+        let job = serde_json::to_vec(&Request::Ask(Box::new(Job {
             checker,
             topic,
             case: case.clone(),
             home: self.home.clone(),
-        })
+        })))
         .unwrap();
         let once = || {
             let folder = std::env::temp_dir().join(format!("steward-bench-{}", std::process::id()));
