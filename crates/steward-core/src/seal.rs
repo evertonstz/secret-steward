@@ -98,6 +98,32 @@ fn with_key(name: &str, sealed: &SealedValue, key: &Secret) -> Result<Secret, Fa
         .map_err(|_| Fail::internal("The stored secret could not be opened."))
 }
 
+/// A key as text, for what is sealed outside the store.
+pub fn new_text_key(random: &dyn Random) -> Result<String, Fail> {
+    new_key(random).map(|k| B64.encode(k.expose()))
+}
+
+/// Seals bytes that are no secret's value.
+pub fn seal_bytes(key: &str, bytes: &[u8], random: &dyn Random) -> Result<Vec<u8>, Fail> {
+    let failed = || Fail::internal("The text could not be sealed.");
+    let mut sealed = fresh(random, NONCE)?;
+    let nonce = XNonce::try_from(sealed.as_slice()).map_err(|_| failed())?;
+    let body = cipher(&Secret::new(decode(key)?))?
+        .encrypt(&nonce, bytes)
+        .map_err(|_| failed())?;
+    sealed.extend(body);
+    Ok(sealed)
+}
+
+pub fn open_bytes(key: &str, sealed: &[u8]) -> Result<Secret, Fail> {
+    let failed = || Fail::internal("The sealed text is damaged.");
+    let (nonce, body) = sealed.split_at_checked(NONCE).ok_or_else(failed)?;
+    cipher(&Secret::new(decode(key)?))?
+        .decrypt(&XNonce::try_from(nonce).map_err(|_| failed())?, body)
+        .map(Secret::new)
+        .map_err(|_| failed())
+}
+
 /// Opens a secret that has no prompt.
 pub fn open_unprotected(name: &str, sealed: &SealedValue) -> Result<Secret, Fail> {
     let key = sealed

@@ -7,16 +7,20 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use steward_check::job::{Job, Reply};
 use steward_core::{
-    Code, Fail, Secret,
     model::Session,
     plug::{Clock, Random, StoreError},
     service::Ports,
 };
-use steward_mac::{EnclaveLock, MacWindow, NoValue};
+use steward_mac::{EnclaveLock, MacWindow};
 use steward_store::KeychainStore;
 
-use crate::host::{Host, Peer};
+use crate::{
+    host::{Host, Peer},
+    looking::{SealedLog, ask_program},
+    setup::checker,
+};
 
 #[derive(Debug)]
 struct SystemClock;
@@ -56,7 +60,8 @@ impl Host for MacHost {
             clock: Arc::new(SystemClock),
             random: Arc::new(SystemRandom),
             store: Arc::new(store()),
-            approver: Arc::new(MacWindow),
+            log: Arc::new(SealedLog(self.data_dir().join("log"))),
+            places: vec![Arc::new(MacWindow)],
             locks: vec![Arc::new(EnclaveLock)],
         }
     }
@@ -77,12 +82,8 @@ impl Host for MacHost {
         steward_mac::is_signed()
     }
 
-    fn type_value(&self, title: &str, subtitle: &str, seconds: u32) -> Result<Secret, Fail> {
-        steward_mac::type_value(title, subtitle, seconds).map_err(|e| match e {
-            NoValue::Cancelled => Fail::new(Code::Declined, "The person cancelled."),
-            NoValue::Timeout => Fail::new(Code::Timeout, "Nobody typed a value in time."),
-            NoValue::Unavailable => Fail::new(Code::Unavailable, "No window can be shown now."),
-        })
+    fn check(&self, job: &Job) -> Result<Reply, String> {
+        ask_program(&checker(), &self.data_dir(), job)
     }
 
     fn store_exists(&self) -> bool {
@@ -98,7 +99,8 @@ impl Host for MacHost {
     }
 
     fn program(&self) -> io::Result<Command> {
-        env::current_exe().map(Command::new)
+        // Links resolved: the agent it starts is the file itself.
+        env::current_exe()?.canonicalize().map(Command::new)
     }
 
     fn installed(&self) -> Command {
@@ -113,6 +115,14 @@ impl Host for MacHost {
                 )
             })
             .into()
+    }
+
+    fn show_secrets(&self, state: &str, opens: bool, act: fn(String)) -> bool {
+        steward_mac::show_secrets(state, opens, act)
+    }
+
+    fn is_showing_secrets(&self) -> bool {
+        steward_mac::is_showing_secrets()
     }
 
     fn main_loop(&self, locked: extern "C" fn()) {

@@ -1,58 +1,59 @@
-// Every change to a secret or a grant: the dialog first, then the helper.
+// Every change to a secret or where it works: the helper asks the person in its own window, and answers.
 import { changeNote, type Delta } from './lib/changes.js'
 import { checkDescription } from './lib/describe.js'
-import { type Dialog, grantDialog, LABELS, levelDialog, removeDialog, ruleAddDialog, ruleKindDialog, ruleRemoveDialog, updateDialog, type Who } from './lib/dialogs.js'
 import { type Answer, type Request, secretOf } from './lib/helper.js'
-import type { LogEntry } from './lib/log.js'
-import { mintName } from './lib/names.js'
-import { checkPrograms, type Grant, isLevel, isUsable, type Level, type Rule, type Secret } from './lib/registry.js'
-import { addRule, checkRule, LEVEL_WORDS, type RuleKind, secretState, type Suggested } from './lib/rules.js'
-import { DENIED_TEXT, denyGrant, KEPT_TEXT, NO_TOUCH_TEXT, unknownSecret } from './lib/text.js'
-import { type $, omitUndefined, record, session } from './engine.js'
-import { closeRequest, showRequest } from './request.js'
-import { call, currentWorkspace, failureText, listing, windowMs } from './steward.js'
+import { checkPrograms, type Grant, isLevel, isUsable, type Secret, type Who } from './lib/registry.js'
+import { checkRule, LEVEL_WORDS, RULES_MAX, type RuleKind, secretState, type Suggested } from './lib/rules.js'
+import { denyGrant, notDone, unknownSecret } from './lib/text.js'
+import { type $, omitUndefined } from './engine.js'
+import { call, currentWorkspace, failureText, listing, WINDOW_MS } from './steward.js'
 import { markTold, reminder } from './told.js'
 
-type Outcome = 'stored' | 'cancelled' | 'timeout' | 'failed'
-let pendingNames = new Set<string>()
+/** A change that was made, with the helper's answer, or why not in the words of whoever asked for it. */
+export type Changed = { ok: true; answer: Extract<Answer, { ok: true }> } | { ok: false; text: string }
 
-/**
- * Shows a confirmation dialog and answers the option the person chose, or undefined when they did not approve: that is logged here,
- * as `entry` with its outcome. The safe option is first, so only a later option approves; a dismissed dialog is a refusal (D24).
- */
-export async function confirm($: $, dialog: Dialog, entry: Omit<LogEntry, 'at'>): Promise<string | undefined> {
-  let refused = 'denied'
-  try {
-    const choice = await $.ui.ask(dialog.question, { options: dialog.options, header: 'Secret' })
-    if (dialog.options.slice(1).includes(choice)) return choice
-  } catch {
-    refused = 'dismissed'
-  }
-  await record($, { ...entry, outcome: `${entry.outcome}${refused}` })
-  return undefined
+const refused = (text: string): Changed => ({ ok: false, text })
+
+/** Sends one change. The question, the person's answer and the change itself are the helper's. */
+export async function change($: $, request: Request, who: Who): Promise<Changed> {
+  const a = await call($, request, WINDOW_MS)
+  if (a.ok) return { ok: true, answer: a }
+  if (a.error === 'unknown_secret' && 'name' in request) return refused(unknownSecret(request.name, who))
+  return refused(notDone(a.error, failureText(a), who))
 }
 
-type Granted = { answer: 'approved'; scope: 'path' | 'repo' } | { answer: 'denied' | 'no-touch' | 'gone' } | { answer: 'failed'; text: string }
+type Extra = { suggested?: readonly Suggested[]; programs?: unknown; level?: unknown }
+type Added = { text: string; stored?: Secret }
 
-/** The grant dialog (D6): asks, and has the helper store the grant when approved. `only` is the scope the person chose in `/secret grant`. */
-export async function askGrant($: $, s: Secret, who: Who, only?: 'path' | 'repo'): Promise<Granted> {
+/** A new secret: one window shows the request, and takes the level, the rules to keep and the value (D4, D20, D35). */
+export async function addSecret($: $, requested: string, description: unknown, by: Who, extra: Extra = {}): Promise<Added> {
+  const described = checkDescription(description)
+  if ('error' in described) return { text: described.error }
+  const programs = checkPrograms(extra.programs)
+  if ('error' in programs) return { text: programs.error }
+  const { level } = extra
+  if (level !== undefined && !isLevel(level)) return { text: 'level must be "open", "session" or "always".' }
+  const l = await listing($)
+  if (!l.ok) return { text: l.text }
+  const suggested = extra.suggested ?? []
   const ws = await currentWorkspace($)
-  const dialog = grantDialog({ name: s.name, description: s.description, home: s.home, root: ws.root, main: ws.mainRoot, who, by: s.describedBy, only })
-  const choice = await confirm($, dialog, { kind: 'grant', names: [s.name], outcome: '', why: who })
-  if (choice === undefined) return { answer: 'denied' }
-  const scope = choice === LABELS.allowRepo && ws.mainRoot !== null ? 'repo' : 'path'
-  const key = scope === 'repo' ? (ws.mainRoot as string) : ws.root
-  // A protected secret may ask for a touch before the helper stores the grant.
-  // The helper refuses a grant that Claude asked for: the person's approval in the dialog above is the decision, so it is theirs.
-  const a = await call($, { op: 'grant', name: s.name, by: 'person', key, kind: scope }, windowMs())
-  if (!a.ok) {
-    // The secret may have been removed while the dialog was open: no grant row for a name that is gone.
-    if (a.error === 'unknown_secret') return { answer: 'gone' }
-    await record($, { kind: 'grant', names: [s.name], outcome: refusedAs(a), why: who })
-    return a.error === 'declined' ? { answer: 'no-touch' } : { answer: 'failed', text: failureText(a) }
-  }
-  await record($, { kind: 'grant', names: [s.name], outcome: scope, why: who })
-  return { answer: 'approved', scope }
+  const r = await change($, omitUndefined({ op: 'add' as const, base: requested, description: described.text, home: ws.root, by, level, programs: programs.programs, rules: suggested.map(x => ({ kind: x.kind, text: x.text })) }), by)
+  if (!r.ok) return { text: r.text }
+  const stored = secretOf(r.answer['secret'])
+  if (stored === undefined) return { text: 'The secret was stored. Call list_secrets for its name.' }
+  if (by === 'agent') markTold([stored])
+  const kept = suggested.length === 0 ? '' : stored.rules.length === 0 ? ' None of your suggested rules were kept.' : ` Rules kept: ${stored.rules.map(x => `${x.id} (${x.kind}) "${x.text}"`).join('; ')}.`
+  const only = stored.programs.length === 0 ? '' : ` Programs: ${stored.programs.join(', ')}.`
+  return { text: `Stored. Use it in Bash as $${stored.name}. You cannot read the value. Level: ${LEVEL_WORDS[stored.level]}.${only}${kept}`, stored }
+}
+
+/** Where the person allowed it: this folder, or all worktrees of the repo. */
+export type Allowed = { ok: true; kind: Grant['kind'] } | { ok: false; text: string }
+
+export async function allowHere($: $, name: string, who: Who, only?: Grant['kind']): Promise<Allowed> {
+  const workspace = await currentWorkspace($)
+  const r = await change($, omitUndefined({ op: 'allow' as const, name, by: who, workspace, only }), who)
+  return r.ok ? { ok: true, kind: r.answer['kind'] === 'repo' ? 'repo' : 'path' } : r
 }
 
 /** Asks for each secret not usable here. Returns a refusal text, or undefined when all may run. */
@@ -60,194 +61,36 @@ export async function ensureGrants($: $, wanted: readonly Secret[], grants: read
   const ws = await currentWorkspace($)
   for (const s of wanted) {
     if (isUsable(s, grants, ws)) continue
-    const r = await askGrant($, s, 'agent')
-    if (r.answer === 'failed') return r.text
-    if (r.answer !== 'approved') return denyGrant(s.name)
-    // The model never sees the dialog: this note is how it learns the grant.
+    const r = await allowHere($, s.name, 'agent')
+    if (!r.ok) return `${denyGrant(s.name)} ${r.text}`
     // One note: the grant, then the secret's description and rules (the model knows the secret only by name until now).
     if (await reminder($, `${changeNote({ kind: 'granted', name: s.name })} ${secretState(s)}`)) markTold([s])
   }
   return undefined
 }
 
-const outcomeOf = (a: Answer): Outcome => (a.ok ? 'stored' : a.error === 'declined' ? 'cancelled' : a.error === 'timeout' ? 'timeout' : 'failed')
-
-/** How a change the helper did not make is logged: a touch or a value the person declined is `denied`, like a dialog. */
-export const refusedAs = (a: Answer & { ok: false }): string => (a.error === 'declined' ? 'denied' : a.error === 'timeout' ? 'timeout' : 'failed')
-
-/** `retry`: the person's command that does the same. Each reader gets their own words. */
-const outcomeText = (o: Outcome, name: string, who: Who, retry: string, done: 'stored' | 'changed' = 'stored', why = ''): string => {
-  const isPerson = who === 'person'
-  switch (o) {
-    case 'stored':
-      return `Stored. Use it in Bash as $${name}. You cannot read the value.`
-    case 'cancelled':
-      return isPerson ? `Nothing was ${done}: you cancelled.` : `The person cancelled; nothing was ${done}. Do not ask again unless they say so.`
-    case 'timeout':
-      return isPerson ? `Nothing was ${done}: no value was typed in time. To try again: ${retry}` : `The person did not answer in time; nothing was ${done}.`
-    case 'failed':
-      return `${why === '' ? 'The helper could not ask for the value.' : why} Nothing was ${done}.${retry === '' ? '' : isPerson ? ` To try again: ${retry}` : ` Ask the person to run: ${retry}`}`
-  }
-}
-
-type Added = { text: string; stored: boolean; name?: string }
-
-/** A new secret: the description, programs and rules are checked here, the person approves (Claude's request) and chooses the level, and the helper takes the value in its own window (D4, D20, D35). */
-export async function addSecret($: $, requested: string, description: unknown, by: Who, extra: { suggested?: readonly Suggested[]; programs?: unknown; level?: unknown; callId?: string } = {}): Promise<Added> {
-  const described = checkDescription(description)
-  if ('error' in described) return { text: described.error, stored: false }
-  const programs = checkPrograms(extra.programs)
-  if ('error' in programs) return { text: programs.error, stored: false }
-  if (extra.level !== undefined && !isLevel(extra.level)) return { text: 'level must be "open", "session" or "always".', stored: false }
-  const suggested = extra.suggested ?? []
-  const l = await listing($)
-  if (!l.ok) return { text: l.text, stored: false }
-  const minted = mintName(requested, new Set([...l.secrets.map(s => s.name), ...pendingNames]), Math.random)
-  if ('error' in minted) return { text: minted.error, stored: false }
-  const { name } = minted
-  pendingNames.add(name)
-  try {
-    const base = name.slice(0, -7)
-    // What the person did not type themselves needs their approval first (D24).
-    const refused = { kind: 'request' as const, names: [name], outcome: '', why: by }
-    let keepChoice: string | undefined = LABELS.keepRules
-    if (by === 'agent') {
-      const asked = omitUndefined({ name, description: described.text, level: extra.level as Level | undefined, programs: programs.programs, rules: suggested })
-      keepChoice = await confirm($, await showRequest($, asked, extra.callId), refused)
-      if (keepChoice === undefined) return { text: outcomeText('cancelled', name, by, ''), stored: false }
-    }
-    // Every creation asks the level, whoever creates the secret (D35).
-    const dialog = levelDialog({ name, ...(extra.level === undefined ? {} : { claude: extra.level as Level }) })
-    const chosen = await confirm($, dialog, refused)
-    if (chosen === undefined) return { text: outcomeText('cancelled', name, by, ''), stored: false }
-    const level = dialog.levels.get(chosen) as Level
-    // Only "Type the value, keep these rules" keeps them; they are stored with the value or not at all.
-    const keep = by === 'agent' && suggested.length > 0 && keepChoice !== LABELS.noRules ? suggested : []
-    const ws = await currentWorkspace($)
-    const a = await call($, { op: 'add', name, base, description: described.text, home: ws.root, by, level, programs: programs.programs, rules: keep.map(r => ({ kind: r.kind, text: r.text })), timeoutSec: session.config.promptTimeoutSec }, windowMs())
-    const outcome = outcomeOf(a)
-    await record($, { kind: 'request', names: [name], outcome: a.ok ? outcome : refusedAs(a), why: by })
-    if (!a.ok) return { text: outcomeText(outcome, name, by, `/secret add ${base} ${described.text}`, 'stored', failureText(a)), stored: false }
-    const entry = secretOf(a['secret'])
-    if (entry !== undefined && by === 'agent') markTold([entry])
-    const kept = suggested.length === 0 ? '' : keep.length === 0 ? ' None of your suggested rules were kept.' : ` Rules kept: ${keep.map((r, i) => `${i + 1} (${r.kind}) "${r.text}"`).join('; ')}.`
-    return { text: `${outcomeText('stored', name, by, '')} Level: ${LEVEL_WORDS[level]}.${programs.programs.length === 0 ? '' : ` Programs: ${programs.programs.join(', ')}.`}${kept}`, stored: true, name }
-  } finally {
-    closeRequest($, extra.callId)
-    pendingNames.delete(name)
-  }
-}
-
-/** The result of a change that needs approval: done, or why not in the words of whoever asked for it. */
-export type Changed = { ok: true } | { ok: false; text: string }
-
-const notChanged = (text: string): Changed => ({ ok: false, text })
-const kept = (who: Who): Changed => notChanged(who === 'person' ? KEPT_TEXT : DENIED_TEXT)
-
-/** A helper refusal of a change: a declined touch is a no like one in the chat, anything else is told in the helper's words. */
-export const failed = (a: Answer, name: string, who: Who): Changed => {
-  if (a.ok) return { ok: true }
-  if (a.error === 'unknown_secret') return notChanged(unknownSecret(name, who))
-  if (a.error === 'declined') return notChanged(who === 'person' ? NO_TOUCH_TEXT : DENIED_TEXT)
-  if (a.error === 'timeout') return notChanged(who === 'person' ? 'Nothing changed: nobody answered in time.' : 'The person did not answer in time; nothing was changed.')
-  return notChanged(`${failureText(a)} Nothing was changed.`)
-}
-
-type Want = { description?: string; value: boolean; level?: Level; programs?: string[] }
-
-/**
- * Changes a secret's description, value, programs or level (D24). Nothing changes unless the dialog is approved and, for a value, the
- * helper's window takes one. The question is about what was asked for and nothing else (D75).
- */
-export async function changeSecret($: $, s: Secret, want: Want, who: Who): Promise<Changed> {
-  const dialog = updateDialog({
-    name: s.name,
-    who,
-    level: s.level,
-    changes: omitUndefined({
-      description: want.description === undefined ? undefined : { from: s.description, by: s.describedBy, to: want.description },
-      value: want.value ? (true as const) : undefined,
-      programs: want.programs === undefined ? undefined : { from: s.programs, to: want.programs },
-      level: want.level === undefined ? undefined : { from: s.level, to: want.level },
-    }),
-  })
-  if ((await confirm($, dialog, { kind: 'update', names: [s.name], outcome: '', why: who })) === undefined) return kept(who)
-  if (want.value) {
-    const a = await call($, { op: 'set_value', name: s.name, by: who, timeoutSec: session.config.promptTimeoutSec }, windowMs())
-    if (!a.ok) {
-      await record($, { kind: 'update', names: [s.name], outcome: refusedAs(a), why: who })
-      return notChanged(a.error === 'unknown_secret' ? unknownSecret(s.name, who) : outcomeText(outcomeOf(a), s.name, who, `/secret value ${s.name}`, 'changed', failureText(a)))
-    }
-  }
-  const edit = omitUndefined({ description: want.description, level: want.level, programs: want.programs })
-  if (Object.keys(edit).length > 0) {
-    const a = await call($, { op: 'edit', name: s.name, by: who, ...edit }, windowMs())
-    if (!a.ok) {
-      await record($, { kind: 'update', names: [s.name], outcome: `${want.value ? 'value stored, rest ' : ''}${refusedAs(a)}`, why: who })
-      const r = failed(a, s.name, who)
-      // The value did change, so the answer may not be that nothing did.
-      return want.value && !r.ok ? notChanged(`The new value was stored, but the rest was not changed. ${a.error === 'declined' ? 'The touch was declined.' : r.text}`) : r
-    }
-  }
-  await record($, { kind: 'update', names: [s.name], outcome: 'approved', why: who })
-  return { ok: true }
-}
-
-export async function removeSecret($: $, s: Secret, who: Who): Promise<Changed> {
-  const dialog = removeDialog({ name: s.name, description: s.description, by: s.describedBy, who, rules: s.rules.length })
-  if ((await confirm($, dialog, { kind: 'remove', names: [s.name], outcome: '', why: who })) === undefined) return kept(who)
-  const a = await call($, { op: 'remove', name: s.name }, windowMs())
-  if (!a.ok) {
-    if (a.error !== 'unknown_secret') await record($, { kind: 'remove', names: [s.name], outcome: refusedAs(a), why: who })
-    return failed(a, s.name, who)
-  }
-  await record($, { kind: 'remove', names: [s.name], outcome: 'approved', why: who })
-  return { ok: true }
-}
-
 export type RuleChange = { op: 'add'; kind: RuleKind; text: unknown } | { op: 'kind'; id: number; kind: RuleKind } | { op: 'rm'; id: number }
+export type RuleChanged = { ok: true; delta: Delta } | { ok: false; text: string }
 
-function ruleDialog(name: string, change: RuleChange, text: string, rule: Rule | undefined, who: Who): Dialog {
-  if (change.op === 'add') return ruleAddDialog({ name, kind: change.kind, text, who })
-  const { text: current, kind, by } = rule as Rule
-  if (change.op === 'kind') return ruleKindDialog({ name, id: change.id, text: current, by, from: kind, to: change.kind })
-  return ruleRemoveDialog({ name, id: change.id, text: current, by, kind })
-}
-
-/** Adds, retypes or deletes one rule (D29). Every path asks first, except the person's own `/secret rule add`. The helper makes the change on the rules it holds now. */
-export async function changeRule($: $, s: Secret, change: RuleChange, who: Who, ask: boolean): Promise<Changed & { delta?: Delta }> {
-  let text = ''
-  let rule: Rule | undefined
-  if (change.op === 'add') {
-    const checked = checkRule(change.text)
-    if ('error' in checked) return notChanged(checked.error)
-    text = checked.text
-    const room = addRule(s.rules, { kind: change.kind, text, by: who, at: 0 })
-    if ('error' in room) return notChanged(room.error)
-  } else {
-    rule = s.rules.find(r => r.id === change.id)
-    if (rule === undefined) return notChanged(`${s.name} has no rule ${change.id}. ${who === 'person' ? `See its rules with /secret rules ${s.name}.` : 'Call list_secrets for its rules.'}`)
-    if (change.op === 'kind' && rule.kind === change.kind) return notChanged(`Rule ${change.id} of ${s.name} is already ${change.kind === 'ask' ? 'an ask' : 'a block'} rule.`)
+/** Adds, retypes or deletes one rule (D29). */
+export async function changeRule($: $, s: Secret, c: RuleChange, who: Who): Promise<RuleChanged> {
+  const { name } = s
+  if (c.op === 'add') {
+    const checked = checkRule(c.text)
+    if ('error' in checked) return { ok: false, text: checked.error }
+    if (s.rules.length >= RULES_MAX) return { ok: false, text: `this secret already has ${RULES_MAX} rules, the limit.` }
+    const r = await change($, { op: 'rule_add', name, by: who, kind: c.kind, text: checked.text }, who)
+    if (!r.ok) return r
+    const id = typeof r.answer['id'] === 'number' ? r.answer['id'] : 0
+    return { ok: true, delta: { kind: 'rule-added', name, id, rule: c.kind, text: checked.text } }
   }
-  const entry = { kind: 'update' as const, names: [s.name], outcome: '', why: `rule ${change.op} by ${who}` }
-  if (ask && (await confirm($, ruleDialog(s.name, change, text, rule, who), entry)) === undefined) return kept(who)
-  const request: Request =
-    change.op === 'add' ? { op: 'rule_add', name: s.name, by: who, kind: change.kind, text } : change.op === 'kind' ? { op: 'rule_kind', name: s.name, by: who, id: change.id, kind: change.kind } : { op: 'rule_remove', name: s.name, by: who, id: change.id }
-  const a = await call($, request, windowMs())
-  if (!a.ok) {
-    await record($, { kind: 'update', names: [s.name], outcome: refusedAs(a), why: entry.why })
-    return failed(a, s.name, who)
+  const rule = s.rules.find(r => r.id === c.id)
+  if (rule === undefined) return { ok: false, text: `${name} has no rule ${c.id}. ${who === 'person' ? `See its rules with /secret rules ${name}.` : 'Call list_secrets for its rules.'}` }
+  if (c.op === 'rm') {
+    const r = await change($, { op: 'rule_remove', name, by: who, id: c.id }, who)
+    return r.ok ? { ok: true, delta: { kind: 'rule-removed', name, id: c.id } } : r
   }
-  await record($, { kind: 'update', names: [s.name], outcome: `rule-${change.op}`, why: who })
-  const delta: Delta =
-    change.op === 'add'
-      ? { kind: 'rule-added', name: s.name, id: typeof a['id'] === 'number' ? a['id'] : (secretOf(a['secret'])?.rules.at(-1)?.id ?? 0), rule: change.kind, text }
-      : change.op === 'kind'
-        ? { kind: 'rule-kind', name: s.name, id: change.id, rule: change.kind }
-        : { kind: 'rule-removed', name: s.name, id: change.id }
-  return { ok: true, delta }
-}
-
-export function resetSecrets(): void {
-  pendingNames = new Set()
+  if (rule.kind === c.kind) return { ok: false, text: `Rule ${c.id} of ${name} is already ${c.kind === 'ask' ? 'an ask' : 'a block'} rule.` }
+  const r = await change($, { op: 'rule_kind', name, by: who, id: c.id, kind: c.kind }, who)
+  return r.ok ? { ok: true, delta: { kind: 'rule-kind', name, id: c.id, rule: c.kind } } : r
 }

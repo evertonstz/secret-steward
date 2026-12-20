@@ -77,6 +77,7 @@ fn main() -> Result<(), String> {
         "LocalAuthentication",
         "LocalAuthenticationEmbeddedUI",
         "Security",
+        "SwiftUI",
     ] {
         println!("cargo:rustc-link-lib=framework={f}");
     }

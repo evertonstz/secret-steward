@@ -1,7 +1,7 @@
 import { isName } from './names.js'
+import { visible } from './visible.js'
 import { checkPrograms, type Level, LEVELS, type Secret } from './registry.js'
-import { isKind, LEVEL_WORDS, type RuleKind } from './rules.js'
-import { LEVEL_MEANS, programsText } from './dialogs.js'
+import { isKind, LEVEL_MEANS, LEVEL_WORDS, type RuleKind } from './rules.js'
 
 export type Parsed =
   | { kind: 'add'; base: string; description: string }
@@ -11,7 +11,12 @@ export type Parsed =
   | { kind: 'rm'; name: string }
   | { kind: 'edit'; name: string; description: string }
   | { kind: 'set'; name: string }
-  | { kind: 'log'; n: number }
+  | { kind: 'window' }
+  | { kind: 'log' }
+  | { kind: 'checkers' }
+  | { kind: 'checker-key' }
+  | { kind: 'checker-add'; name: string; path: string }
+  | { kind: 'checker-trust' | 'checker-rm'; name: string }
   | { kind: 'rules'; name: string }
   | { kind: 'rule-add'; name: string; rule: RuleKind; text: string }
   | { kind: 'rule-kind'; name: string; id: number; rule: RuleKind }
@@ -23,7 +28,6 @@ export type Parsed =
   | { kind: 'help' }
   | { kind: 'error'; error: string }
 
-const DEFAULT_LOG = 20
 const NAME_USAGE = 'with a full name such as GITHUB_TOKEN_x7k2p9 (see /secret list)'
 const RULE_USAGE = [
   `/secret rule add <NAME> block|ask <text>, ${NAME_USAGE}`,
@@ -46,9 +50,9 @@ export const COMMANDS: { group: string; commands: Command[] }[] = [
   {
     group: 'Add and see',
     commands: [
+      { usage: '/secret', does: 'open a window with your secrets, to see and change them' },
       { usage: '/secret add <BASE_NAME> <what it is for>', does: 'store a new secret; you type the value in a window' },
       { usage: '/secret list', does: 'the secrets, and what limits each one' },
-      { usage: '/secret log [n]', does: 'the last decisions, without values' },
     ],
   },
   {
@@ -79,6 +83,16 @@ export const COMMANDS: { group: string; commands: Command[] }[] = [
     ],
   },
   { group: 'After a refusal', commands: [{ usage: '/secret run-once', does: 'let the last refused command run one time, unchanged, within 10 minutes' }] },
+  {
+    group: 'What checks your commands',
+    commands: [
+      { usage: '/secret checkers', does: 'what checks a command that uses a secret' },
+      { usage: '/secret checker key', does: 'type a key for Jev, a second opinion' },
+      { usage: '/secret checker add <name> <path>', does: 'let a program of yours check commands too; it can only stop them' },
+      { usage: '/secret checker trust <name>', does: 'let it also clear a command, until its file changes' },
+      { usage: '/secret checker rm <name>', does: 'remove it; jev removes the key' },
+    ],
+  },
 ]
 
 const EXAMPLES = ['/secret add GITHUB_TOKEN repo scope, for gh', '/secret programs GITHUB_TOKEN_x7k2p9 any']
@@ -103,6 +117,17 @@ export function showSetting(s: Pick<Secret, 'name' | 'level' | 'programs'>, what
     ...(limited ? [`  /secret programs ${s.name} any: any program may use it`] : []),
     `  /secret programs ${s.name} <program>...: only the programs you name${limited ? ', in place of this list' : ''}`,
   ].join('\n')
+}
+
+const programsText = (programs: readonly string[]): string => programs.map(p => visible(p, 'path')).join(', ')
+
+const CHECKER_USAGE = ['/secret checker key', '/secret checker add <name> <path>', '/secret checker trust <name>', '/secret checker rm <name>'].join('\n')
+
+function parseChecker([sub, name, path, ...more]: string[]): Parsed {
+  if (sub === 'key' && name === undefined) return { kind: 'checker-key' }
+  if (sub === 'add' && name !== undefined && path !== undefined) return { kind: 'checker-add', name, path: [path, ...more].join(' ') }
+  if ((sub === 'trust' || sub === 'rm') && name !== undefined && path === undefined) return { kind: `checker-${sub}`, name }
+  return { kind: 'error', error: `usage:\n${CHECKER_USAGE}` }
 }
 
 const isId = (v: string | undefined): v is string => v !== undefined && /^[1-9]\d*$/.test(v)
@@ -171,12 +196,14 @@ export function parseCommand(args: string): Parsed {
       if (name === undefined || !isName(name)) return { kind: 'error', error: `usage: /secret ${verb} <NAME>${verb === 'grant' ? ' [repo]' : ''}, ${NAME_USAGE}` }
       return verb === 'grant' ? { kind: 'grant', name, repo: rest[1] === 'repo' } : { kind: verb, name }
     }
-    case 'log': {
-      if (rest[0] === undefined) return { kind: 'log', n: DEFAULT_LOG }
-      const n = Number(rest[0])
-      if (!Number.isInteger(n) || n < 1) return { kind: 'error', error: 'usage: /secret log [n], n a positive whole number' }
-      return { kind: 'log', n }
-    }
+    case 'log':
+      return { kind: 'log' }
+    case 'checkers':
+      return { kind: 'checkers' }
+    case 'checker':
+      return parseChecker(rest)
+    case '':
+      return { kind: 'window' }
     default:
       return { kind: 'help' }
   }

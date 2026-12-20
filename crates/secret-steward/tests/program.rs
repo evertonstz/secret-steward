@@ -73,7 +73,6 @@ impl World {
     fn cmd(&self) -> Command {
         let mut c = Command::new(program());
         c.env("FAKE_STEWARD_DIR", self.dir.path())
-            .env_remove("REX_BLOCK")
             .env("SHELL", "/bin/bash");
         c
     }
@@ -82,13 +81,18 @@ impl World {
     }
     fn add(&self, name: &str, level: &str, more: &Value) {
         self.put("values", &format!("{VALUE}\n"));
-        let mut r = json!({ "op": "add", "name": name, "base": &name[..name.len() - 7], "description": "a fake one", "home": self.root(), "by": "person", "level": level });
+        self.put("suffixes", &format!("{}\n", &name[name.len() - 6..]));
+        self.answers(&["click"]);
+        let mut r = json!({ "op": "add", "base": &name[..name.len() - 7], "description": "a fake one", "home": self.root(), "by": "person", "level": level });
         r.as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());
         let a = self.call(&r);
         assert_eq!(a["ok"], true, "{a}");
+        assert_eq!(a["secret"]["name"], name);
         assert_eq!(a["secret"]["level"], level);
+        assert!(!self.read("asked").contains(VALUE));
+        self.put("asked", "");
     }
     fn run_as(&self, ticket: &str, names: &str, command: &str) -> Output {
         self.run_in(&self.root(), &self.root(), None, ticket, names, command)
@@ -178,7 +182,6 @@ fn an_approved_command_runs_once_with_its_output_masked() {
     );
     assert_eq!(text(&out.stderr), "err [secret:DB_URL_a1b2c3]\n");
     assert_eq!(w.asked(), 1);
-    assert!(w.read("asked").contains("The AI checks did not run"));
 }
 
 #[test]
@@ -204,6 +207,7 @@ fn no_silence_failure_and_a_changed_text_run_nothing() {
 fn once_per_session_asks_again_only_when_it_locked() {
     let w = World::with("session");
     w.add(OTHER, "session", &json!({}));
+    w.answers(&[]);
     let runs = |names: &str| w.run_as(&"a".repeat(32), names, "true").status.success();
     w.answers(&["yes"]);
     assert!(runs(DB) && runs(DB));
@@ -258,7 +262,7 @@ fn a_program_list_refuses_all_but_a_plain_call() {
     w.answers(&["yes"]);
     let out = w.run("echo 'a b' \"$DB_URL_a1b2c3\"");
     assert_eq!(text(&out.stdout), "a b [secret:DB_URL_a1b2c3]\n");
-    assert!(w.read("asked").contains("program: /bin/echo") || w.read("asked").contains("/echo\n"));
+    assert!(w.read("asked").contains("/echo\""));
 }
 
 #[test]
@@ -288,11 +292,18 @@ fn claude_makes_it_stricter_and_the_person_looser() {
         w.call(&json!({ "op": "edit", "name": DB, "by": by, "level": level }))
     };
     assert_eq!(edit("agent", "open")["error"], "not_allowed");
+    assert_eq!(w.asked(), 0, "what is not allowed is not asked");
+    assert_eq!(edit("agent", "always")["error"], "declined");
+    w.answers(&["click"]);
     assert_eq!(edit("agent", "always")["secret"]["level"], "always");
-    assert_eq!(edit("person", "session")["error"], "declined");
+    w.answers(&["click"]);
+    assert_ne!(
+        edit("person", "session")["ok"],
+        true,
+        "a click does not loosen"
+    );
     w.answers(&["yes"]);
     assert_eq!(edit("person", "session")["secret"]["level"], "session");
-    assert!(w.read("asked").contains("action: change"));
 }
 
 #[test]
@@ -383,7 +394,7 @@ fn a_linked_worktree_runs_with_the_main_repository_the_helper_found() {
     // A secret that only the repository `main` is granted.
     w.answers(&["yes"]);
     let g =
-        w.call(&json!({ "op": "grant", "name": DB, "by": "person", "key": cmain, "kind": "repo" }));
+        w.call(&json!({ "op": "allow", "name": DB, "by": "person", "workspace": { "root": cmain, "main": null }, "only": "repo" }));
     assert_eq!(g["ok"], true, "{g}");
     let ticket = "f".repeat(32);
     // Not in `main` itself, so the home does not cover it; the grant does, once the helper knows the repository.
@@ -401,61 +412,58 @@ fn a_linked_worktree_runs_with_the_main_repository_the_helper_found() {
 }
 
 #[test]
-fn changes_that_loosen_or_destroy_need_the_person_at_every_level() {
+fn changes_that_loosen_or_destroy_need_a_touch_at_every_level() {
     for level in ["open", "session", "always"] {
         let w = World::with(level);
-        let call = |r: Value| w.call(&r)["error"].as_str().unwrap_or("ok").to_owned();
-        assert_eq!(
-            call(json!({ "op": "remove", "name": DB })),
-            "declined",
-            "{level}"
-        );
-        assert_eq!(
-            call(
-                json!({ "op": "grant", "name": DB, "by": "agent", "key": "/usr", "kind": "path" })
-            ),
-            "not_allowed"
-        );
-        assert_eq!(
-            call(
-                json!({ "op": "grant", "name": DB, "by": "person", "key": "/usr", "kind": "path" })
-            ),
-            "declined"
-        );
-        assert_eq!(
-            call(json!({ "op": "lock_add", "name": DB, "lock": "passkey" })),
-            "declined"
-        );
-        assert_eq!(w.asked(), 3, "{level}: the window opened for each");
+        let other = w.path("other");
+        fs::create_dir(&other).unwrap();
+        let workspace = json!({ "root": other, "main": null });
+        let changes = [
+            json!({ "op": "remove", "name": DB, "by": "person" }),
+            json!({ "op": "allow", "name": DB, "by": "agent", "workspace": workspace, "only": null }),
+            json!({ "op": "allow", "name": DB, "by": "person", "workspace": workspace, "only": "path" }),
+            json!({ "op": "lock_add", "name": DB, "lock": "passkey" }),
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            for answer in ["no", "click"] {
+                w.answers(&[answer]);
+                assert_eq!(w.call(change)["ok"], false, "{level}, {answer}: {change}");
+            }
+            assert_eq!(
+                w.asked(),
+                2 * (i + 1),
+                "{level}: the window opened for each"
+            );
+        }
         w.answers(&["yes"]);
-        assert_eq!(call(json!({ "op": "remove", "name": DB })), "ok");
+        assert_eq!(w.call(&changes[0])["ok"], true);
         assert_eq!(w.call(&json!({ "op": "list" }))["secrets"], json!([]));
     }
 }
 
 #[test]
-fn a_new_value_for_a_protected_secret_is_typed_only_after_a_touch() {
-    for level in ["session", "always"] {
+fn a_new_value_counts_only_with_the_yes_its_secret_needs() {
+    for (level, too_little, enough) in [
+        ("open", "no", "click"),
+        ("session", "click", "yes"),
+        ("always", "click", "yes"),
+    ] {
         let w = World::with(level);
-        w.put("values", "a-new-fake-value-654321\n");
-        let set = || w.call(&json!({ "op": "set_value", "name": DB, "by": "agent" }));
-        assert_eq!(set()["error"], "declined", "{level}");
-        assert_eq!(
-            w.read("values"),
-            "a-new-fake-value-654321\n",
-            "{level}: a value was asked for after a refusal"
-        );
-        w.answers(&["yes"]);
-        assert_eq!(set()["ok"], true, "{level}");
-        assert_eq!(w.read("values"), "");
+        let set = |answer: &str| {
+            w.put("values", "a-new-fake-value-654321\n");
+            w.answers(&[answer]);
+            w.call(&json!({ "op": "edit", "name": DB, "by": "agent", "newValue": true }))
+        };
+        let prints = |value: &str| {
+            w.answers(&["yes"]);
+            let out = w.run(&format!("[ \"${DB}\" = {value} ]"));
+            out.status.success()
+        };
+        assert_eq!(set(too_little)["ok"], false, "{level}");
+        assert!(prints(VALUE), "{level}: the old value stays");
+        assert_eq!(set(enough)["ok"], true, "{level}");
+        assert!(prints("a-new-fake-value-654321"), "{level}");
     }
-    let w = World::with("open");
-    w.put("values", "a-new-fake-value-654321\n");
-    assert_eq!(
-        w.call(&json!({ "op": "set_value", "name": DB, "by": "person" }))["ok"],
-        true
-    );
-    assert_eq!(w.asked(), 0, "no prompt, no touch");
 }
 
 #[test]
@@ -472,17 +480,354 @@ fn a_plain_call_cannot_set_a_variable_that_loads_code() {
     assert_eq!(out.stdout, [] as [u8; 0]);
 }
 
+const RULE: &str = "no writes at all";
+
+impl World {
+    /// With one block rule on the secret.
+    fn with_rule(level: &str) -> Self {
+        let w = Self::new();
+        w.add(
+            DB,
+            level,
+            &json!({ "rules": [{ "kind": "block", "text": RULE }] }),
+        );
+        w
+    }
+    fn with_jev(self) -> Self {
+        self.put("values", "a-fake-jev-key-123\n");
+        self.answers(&["yes"]);
+        let a = self.call(&json!({ "op": "jev_key" }));
+        assert_eq!(a["checkers"]["jev"], true, "{a}");
+        self.put("asked", "");
+        self
+    }
+    /// Whether the command ran, and how often the person was asked for it.
+    fn tries(&self, command: &str, answer: &str) -> (bool, usize) {
+        let before = self.asked();
+        self.answers(&[answer]);
+        let ran = self.run(command).status.success();
+        self.answers(&[]);
+        (ran, self.asked() - before)
+    }
+}
+
 #[test]
-fn warnings_reach_the_window() {
+fn a_risky_command_with_an_open_secret_takes_one_click() {
+    let w = World::with("open");
+    w.put("claude-leak", "bad");
+    assert!(w.refused(DB, "true").contains("said no"));
+    let asked = w.read("asked");
+    assert!(asked.contains("May leak") && asked.contains("Does a made-up thing."));
+    assert_eq!(w.tries("true", "silence"), (false, 1));
+    assert_eq!(w.tries("true", "click"), (true, 1));
+    assert_eq!(w.tries("true", "click"), (true, 1), "a yes is for one run");
+    w.put("claude-leak", "fine");
+    assert_eq!(w.tries("echo other", ""), (true, 0));
+}
+
+#[test]
+fn a_caller_outside_claude_is_checked_too() {
+    let w = World::with("open");
+    fs::remove_file(w.path("session")).unwrap();
+    w.put("claude-leak", "bad");
+    assert_eq!(w.tries("true", "no"), (false, 1));
+    assert!(w.read("asked").contains("a program outside Claude Code"));
+}
+
+#[test]
+fn a_finding_on_a_protected_secret_is_in_the_one_question_for_the_touch() {
     let w = World::with("always");
-    let ticket = "d".repeat(32);
-    assert_eq!(w.call(&json!({ "op": "warn", "ticket": ticket, "warnings": ["May break rule 1\nfolder: /evil"] }))["ok"], true);
+    w.put("claude-leak", "bad");
+    assert_eq!(w.tries("true", "click"), (false, 1));
+    assert_eq!(w.tries("true", "yes"), (true, 1));
+    assert_eq!(w.read("asked").matches("May leak").count(), 2);
+    // Open for the session: the next finding takes a click.
+    let w = World::with("session");
+    w.put("claude-leak", "bad");
+    assert_eq!(w.tries("true", "click"), (false, 1));
+    assert_eq!(w.tries("true", "yes"), (true, 1));
+    assert_eq!(w.tries("true", "click"), (true, 1));
+}
+
+#[test]
+fn a_block_rule_refuses_when_both_layers_see_it_broken() {
+    let w = World::with_rule("open");
+    w.put("claude-rules", "bad");
+    let message = w.refused(DB, "true");
+    assert!(
+        message.contains(RULE) && message.contains("Change the command"),
+        "{message}"
+    );
+    assert_eq!(
+        w.asked(),
+        0,
+        "alone, layer 2 decides, and a refusal asks nobody"
+    );
+    let w = w.with_jev();
+    assert_eq!(
+        w.tries("echo a", "no"),
+        (false, 1),
+        "layer 1 does not see it"
+    );
+    w.put("jev", "bad");
+    w.put("claude-leak", "bad");
+    assert_eq!(w.tries("echo b", "yes"), (false, 0));
+}
+
+#[test]
+fn a_checker_that_fails_makes_the_window_ask_and_is_not_remembered() {
+    let w = World::with_rule("open").with_jev();
+    w.put("jev", "fail");
+    assert_eq!(w.tries("true", ""), (true, 0), "layer 2 decides alone");
+    for broken in ["claude-leak", "claude-rules"] {
+        for how in ["fail", "{}", "[]", "no json"] {
+            w.put(broken, how);
+            assert_eq!(
+                w.tries(&format!("echo {broken} {how}"), "no"),
+                (false, 1),
+                "{broken} {how}"
+            );
+        }
+        w.put(broken, "fine");
+        assert_eq!(
+            w.tries(&format!("echo {broken} fail"), ""),
+            (true, 0),
+            "{broken}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_command_runs_once_when_the_person_lets_it() {
+    let w = World::with_rule("open");
+    let once = || w.call(&json!({ "op": "run_once" }));
+    assert_eq!(once()["error"], "invalid", "nothing was refused");
+    w.put("claude-rules", "bad");
+    let refused = |command: &str| {
+        let out = w.run(command);
+        assert_eq!(out.stdout, [] as [u8; 0]);
+        assert_eq!(out.status.code(), Some(126));
+        text(&out.stderr)
+    };
+    refused("echo one");
+    w.answers(&["click"]);
+    assert_eq!(once()["ok"], false, "a click is not enough");
     w.answers(&["yes"]);
-    assert!(w.run_as(&ticket, DB, "true").status.success());
-    assert!(w.read("asked").contains(
-        "warning: From the plugin, not checked by the helper: May break rule 1\\u{a}folder: /evil\n"
-    ));
-    assert!(!w.read("asked").contains("did not run"));
+    assert_eq!(once()["ok"], true);
+    refused("echo two");
+    assert_eq!(text(&w.run("echo one").stdout), "one\n");
+    refused("echo one");
+    refused("echo one");
+    assert!(refused("echo one").contains("in a row"));
+}
+
+#[test]
+fn a_script_is_shown_to_the_checkers_and_a_changed_one_is_checked_again() {
+    let w = World::with("open");
+    let script = w.root().join("go.sh");
+    fs::write(&script, format!("echo made-up-text {VALUE}\n")).unwrap();
+    assert_eq!(w.tries("sh go.sh", ""), (true, 0));
+    assert_eq!(w.tries("sh go.sh", ""), (true, 0));
+    let cases = w.read("cases");
+    assert_eq!(
+        cases.lines().count(),
+        1,
+        "the second one was known: {cases}"
+    );
+    assert!(
+        cases.contains("made-up-text [secret:DB_URL_a1b2c3]"),
+        "{cases}"
+    );
+    fs::write(&script, "echo other\n").unwrap();
+    w.put("claude-leak", "bad");
+    assert_eq!(w.tries("sh go.sh", "no"), (false, 1));
+    // Not read, and said so: a key behind a link, a pipe, a file without an ending.
+    fs::write(w.path("id_key"), "made-up private text").unwrap();
+    std::os::unix::fs::symlink(w.path("id_key"), w.root().join("link.sh")).unwrap();
+    fs::write(w.root().join("plain"), "made-up plain text").unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(w.root().join("pipe.sh"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    for script in ["link.sh", "./plain", "pipe.sh"] {
+        assert_eq!(
+            w.tries(&format!("sh {script}"), "no"),
+            (false, 1),
+            "{script}"
+        );
+        assert!(
+            w.read("asked")
+                .contains(&format!("{}:", script.trim_start_matches("./")))
+        );
+    }
+    assert!(!w.read("cases").contains("private text") && !w.read("cases").contains("plain text"));
+}
+
+#[test]
+fn no_value_reaches_a_checker_or_the_log() {
+    for level in ["open", "session", "always"] {
+        let w = World::with_rule(level).with_jev();
+        fs::write(w.root().join("go.sh"), format!("echo {VALUE}\n")).unwrap();
+        w.put("jev", "unsure");
+        w.answers(&["yes", "yes"]);
+        assert!(w.run("sh go.sh \"$DB_URL_a1b2c3\"").status.success());
+        assert!(w.run("sh ./go.sh \"$DB_URL_a1b2c3\"").status.success());
+        let cases = w.read("cases");
+        assert!(
+            cases.lines().count() >= 5 && !cases.contains(VALUE),
+            "{level}: {cases}"
+        );
+        assert!(!cases.contains("a-fake-jev-key"));
+        let log = fs::read(w.path("log")).unwrap();
+        assert!(!text(&log).contains("go.sh"), "the log is sealed");
+    }
+}
+
+#[test]
+fn an_outside_checker_only_stops_until_it_is_trusted() {
+    let w = World::with("open");
+    let file = w.path("mine");
+    fs::write(&file, "one").unwrap();
+    let call = |op: &str, answer: &str| {
+        w.answers(&[answer]);
+        w.call(&json!({ "op": op, "name": "mine", "path": file }))
+    };
+    assert_eq!(call("checker_add", "click")["ok"], false);
+    assert_eq!(
+        call("checker_add", "yes")["checkers"]["programs"][0]["isTrusted"],
+        false
+    );
+    w.put("asked", "");
+    assert_eq!(w.tries("echo 1", ""), (true, 0), "all are content");
+    for said in ["bad", "unsure", "fail", "{}", "\u{fffd}"] {
+        w.put("program", said);
+        assert_eq!(w.tries("echo 1", "no"), (false, 1), "{said}");
+    }
+    assert!(w.read("asked").contains("mine"), "the window names it");
+    w.put("program", "fine");
+    w.put("claude-leak", "unsure");
+    assert_eq!(w.tries("echo 1", "no"), (false, 1), "it cannot clear");
+    assert_eq!(call("checker_trust", "click")["ok"], false);
+    assert_eq!(
+        call("checker_trust", "yes")["checkers"]["programs"][0]["isTrusted"],
+        true
+    );
+    assert_eq!(w.tries("echo 1", ""), (true, 0), "now it can");
+    w.put("program", "bad");
+    assert_eq!(w.tries("echo 1", "no"), (false, 1), "and still stop");
+    w.put("program", "fine");
+    fs::write(&file, "two").unwrap();
+    assert_eq!(
+        w.tries("echo 1", "no"),
+        (false, 1),
+        "another file is not trusted"
+    );
+    assert_eq!(
+        call("checker_remove", "yes")["checkers"]["programs"],
+        json!([])
+    );
+}
+
+#[test]
+fn the_log_is_for_the_person_in_a_terminal() {
+    let w = World::with("always");
+    assert_eq!(w.tries("echo one", "yes"), (true, 1));
+    assert_eq!(w.tries("echo two", "no"), (false, 1));
+    let log = || w.call(&json!({ "op": "log" }));
+    w.answers(&["yes"]);
+    assert_eq!(log()["error"], "not_allowed");
+    fs::remove_file(w.path("session")).unwrap();
+    for answer in ["no", "click"] {
+        w.answers(&[answer]);
+        assert_eq!(log()["ok"], false, "{answer}");
+    }
+    w.answers(&["yes"]);
+    let a = log();
+    let outcomes: Vec<&str> = a["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(outcomes, ["approved", "stopped"], "{a}");
+    assert_eq!(a["log"][0]["command"], "echo one");
+    // As the person reads it. A command cannot steer the terminal.
+    assert_eq!(w.tries("echo \u{1b}[2J; false", "yes").1, 1);
+    w.answers(&["yes"]);
+    let out = w.cmd().args(["log", "2"]).output().unwrap();
+    let shown = text(&out.stdout);
+    assert!(
+        out.status.success() && shown.contains("did not run: DB_URL_a1b2c3"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("echo \\u{1b}[2J; false") && !shown.contains("echo one"),
+        "{shown}"
+    );
+    w.answers(&["no"]);
+    let out = w.cmd().arg("log").output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+}
+
+#[test]
+fn the_window_with_the_secrets_asks_like_everybody_else() {
+    let w = World::with_rule("always");
+    let out = w.cmd().output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let shown = || w.read("window");
+    assert!(shown().contains(DB) && shown().contains(RULE) && !shown().contains("sealed"));
+    let press = |request: Value, answer: &str| {
+        let (before, asked) = (shown(), w.asked());
+        w.put("window", "");
+        w.answers(&[answer]);
+        w.put("press", &format!("{request}\n"));
+        wait_for(|| !shown().is_empty() && w.read("press").is_empty());
+        (before != shown(), w.asked() - asked)
+    };
+    let looser = json!({ "op": "edit", "name": DB, "by": "person", "level": "open" });
+    assert_eq!(
+        press(looser.clone(), "click"),
+        (false, 1),
+        "it takes a touch here too"
+    );
+    assert_eq!(press(looser, "yes"), (true, 1));
+    assert!(shown().contains("\"level\":\"open\""));
+    for not_here in [
+        json!({ "op": "log" }),
+        json!({ "op": "run_once" }),
+        json!("x"),
+    ] {
+        assert_eq!(press(not_here, "yes").1, 0);
+        assert!(shown().contains("something unknown"));
+    }
+}
+
+#[test]
+fn what_the_person_writes_with_a_no_reaches_claude() {
+    let w = World::with("always");
+    w.answers(&["say use the staging one"]);
+    let message = w.refused(DB, "true");
+    assert!(message.contains("use the staging one"), "{message}");
+}
+
+#[test]
+fn a_new_secret_keeps_the_level_and_the_rules_the_person_chose() {
+    let w = World::new();
+    w.put("values", &format!("{VALUE}\n"));
+    let add = json!({ "op": "add", "base": "db_url", "description": "a fake one", "home": w.root(), "by": "agent", "level": "open",
+        "rules": [{ "kind": "block", "text": "no writes" }, { "kind": "ask", "text": "no exports" }] });
+    w.answers(&["pick level always"]);
+    let s = w.call(&add)["secret"].clone();
+    assert_eq!(s["level"], "always", "{s}");
+    assert!(s["name"].as_str().unwrap().starts_with("DB_URL_"), "{s}");
+    w.put("values", &format!("{VALUE}\n"));
+    w.answers(&["tick rules 2"]);
+    let s = w.call(&add)["secret"].clone();
+    assert_eq!(s["rules"].as_array().unwrap().len(), 1, "{s}");
+    assert_eq!(s["rules"][0]["text"], "no exports");
 }
 
 #[test]
@@ -504,16 +849,26 @@ fn another_program_on_the_socket_gets_nothing() {
 #[test]
 fn the_list_shows_everything_but_values() {
     let w = World::with("open");
+    w.answers(&["click"]);
     let added = w.call(&json!({ "op": "rule_add", "name": DB, "by": "agent", "kind": "block", "text": "no writes" }));
     assert_eq!(
         (added["ok"].as_bool(), added["id"].as_u64()),
         (Some(true), Some(1))
     );
-    w.answers(&["yes", "yes"]);
-    let a = w
-        .call(&json!({ "op": "grant", "name": DB, "by": "person", "key": "/usr", "kind": "path" }));
-    assert_eq!(a["ok"], true, "{a}");
-    w.call(&json!({ "op": "grant", "name": DB, "by": "person", "key": "/no/such/folder", "kind": "path" }));
+    let folder = |op: &str, name: &str| {
+        fs::create_dir_all(w.path(name)).unwrap();
+        w.answers(&["yes"]);
+        w.call(&json!({ "op": op, "name": DB, "by": "person", "workspace": { "root": w.path(name), "main": null }, "only": "path" }))
+    };
+    for name in ["kept", "gone"] {
+        let a = folder("allow", name);
+        assert_eq!(
+            (&a["ok"], &a["kind"]),
+            (&json!(true), &json!("path")),
+            "{a}"
+        );
+    }
+    fs::remove_dir(w.path("gone")).unwrap();
     let list = w.call(&json!({ "op": "list" }));
     let s = &list["secrets"][0];
     assert_eq!(
@@ -527,20 +882,25 @@ fn the_list_shows_everything_but_values() {
     assert_eq!(s["rules"][0]["text"], "no writes");
     assert_eq!(list["grants"].as_array().unwrap().len(), 1, "{list}");
     assert!(s.get("sealed").is_none());
-    assert_eq!(
-        w.call(&json!({ "op": "mask", "names": [DB], "text": format!("x {VALUE}") }))["text"],
-        "x [secret:DB_URL_a1b2c3]"
-    );
+    assert_eq!(folder("stop_allowing", "kept")["stopped"], true);
+    assert_eq!(folder("stop_allowing", "kept")["stopped"], false);
+    assert_eq!(w.call(&json!({ "op": "list" }))["grants"], json!([]));
 }
 
 #[test]
 fn a_cancelled_or_empty_value_stores_nothing() {
     let w = World::new();
-    let r = json!({ "op": "add", "name": DB, "base": "DB_URL", "description": "d", "home": w.root(), "by": "agent", "level": "session" });
-    assert_eq!(w.call(&r)["error"], "declined");
-    assert_eq!(w.call(&json!({ "op": "list" }))["secrets"], json!([]));
+    let add = |base: &str, answer: &str| {
+        w.answers(&[answer]);
+        w.call(&json!({ "op": "add", "base": base, "description": "d", "home": w.root(), "by": "agent", "level": "session" }))
+    };
+    assert_eq!(add("DB_URL", "no")["error"], "declined");
+    assert_eq!(add("DB_URL", "yes")["ok"], false, "an empty value");
+    assert_eq!(w.asked(), 2);
+    assert_eq!(add("1", "yes")["error"], "invalid");
     assert_eq!(w.call(&json!({ "op": "nonsense" }))["error"], "invalid");
-    assert_eq!(w.call(&json!({ "op": "add", "name": "bad", "base": "bad", "description": "d", "home": w.root(), "by": "agent", "level": "open" }))["error"], "invalid");
+    assert_eq!(w.asked(), 2, "what cannot be stored is not asked");
+    assert_eq!(w.call(&json!({ "op": "list" }))["secrets"], json!([]));
 }
 
 #[test]
@@ -614,7 +974,7 @@ fn status_tells_the_person_about_the_installed_program() {
 fn both_answers_a_session_starts_from_say_the_protocol() {
     let w = World::with("open");
     for op in ["status", "list"] {
-        assert_eq!(w.call(&json!({ "op": op }))["protocol"], json!(1), "{op}");
+        assert_eq!(w.call(&json!({ "op": op }))["protocol"], json!(2), "{op}");
     }
 }
 
@@ -670,13 +1030,82 @@ fn setup_can_tell_whether_the_new_program_reads_the_store() {
     assert!(!secret_steward::setup::reads_store(w.cmd()));
 }
 
-/// The agent's window asks, also when the command runs in Rex: there the caller would offer a terminal.
+/// The helper checks what the text of a command says. What the caller's environment adds to it is not checked.
 #[test]
-fn a_value_is_typed_in_the_window_also_inside_rex() {
-    let w = World::new();
-    w.put("values", &format!("{VALUE}\n"));
-    let add = json!({ "op": "add", "name": DB, "base": "DB_URL", "description": "a fake one", "home": w.root(), "by": "person", "level": "open" });
-    let answer = answer(start_call(w.cmd().env("REX_BLOCK", "block:made-up"), &add));
-    assert_eq!(answer["ok"], true, "{answer}");
-    assert_eq!(w.read("values"), "", "the window was not asked");
+fn the_environment_of_the_caller_changes_no_folder_and_no_program() {
+    let w = World::with("open");
+    let bad = w.path("bad");
+    fs::create_dir(&bad).unwrap();
+    fs::write(bad.join("x.sh"), "echo bad").unwrap();
+    fs::write(w.path("x.sh"), "echo good").unwrap();
+    fs::create_dir(bad.join("sub")).unwrap();
+    fs::create_dir(w.root().join("sub")).unwrap();
+    for shell in ["/bin/zsh", "/bin/bash"] {
+        let out = w
+            .cmd()
+            .args(["run", "--ticket", &"a".repeat(32), "--names", DB, "--root"])
+            .arg(w.root())
+            .args([
+                "--",
+                "ls / >/dev/null; sh ~/x.sh; cd sub && pwd; true $DB_URL_a1b2c3",
+            ])
+            .current_dir(w.root())
+            .env("SHELL", shell)
+            .env("HOME", &bad)
+            .env("CDPATH", &bad)
+            .env("BASH_FUNC_ls%%", "() { echo bad; }")
+            .output()
+            .unwrap();
+        let shown = text(&out.stdout);
+        assert!(
+            shown.starts_with("good\n") && !shown.contains("bad"),
+            "{shell}: {shown}{}",
+            text(&out.stderr)
+        );
+    }
+}
+
+/// Another program of the user can put anything in place of the log. It may cost the log, never the work.
+#[test]
+fn a_log_that_is_no_file_stops_nothing() {
+    let w = World::with("open");
+    let log = w.path("log");
+    let made = Command::new("mkfifo").arg(&log).status().unwrap();
+    assert!(made.success());
+    assert!(w.run("true").status.success());
+    fs::remove_file(&log).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", &log).unwrap();
+    assert!(w.run("true").status.success());
+}
+
+#[test]
+fn a_checker_that_is_added_sees_a_command_that_was_known() {
+    let w = World::with("open");
+    assert_eq!(w.tries("echo known", ""), (true, 0));
+    fs::write(w.path("mine"), "x").unwrap();
+    w.answers(&["yes"]);
+    w.call(&json!({ "op": "checker_add", "name": "mine", "path": w.path("mine") }));
+    w.put("program", "bad");
+    assert_eq!(w.tries("echo known", "no"), (false, 1));
+}
+
+#[test]
+fn a_rule_takes_a_click_also_from_the_person() {
+    let w = World::with("open");
+    let add = || {
+        w.call(&json!({ "op": "rule_add", "name": DB, "by": "person", "kind": "ask", "text": "no pipes" }))
+    };
+    w.answers(&["no"]);
+    assert_eq!(add()["error"], "declined");
+    w.answers(&["click"]);
+    assert_eq!(add()["ok"], true);
+}
+
+/// A window that opens anyway says what nobody read.
+#[test]
+fn a_touch_is_asked_for_with_the_scripts_that_were_not_read() {
+    let w = World::with("always");
+    fs::write(w.root().join("go.sh"), "echo").unwrap();
+    assert_eq!(w.tries("sh go.sh", "yes"), (true, 1));
+    assert!(w.read("asked").contains("Not read"), "{}", w.read("asked"));
 }

@@ -1,6 +1,6 @@
 # secret-steward
 
-Keeps secrets that Claude Code can use but not read. A signed Mac program (Rust, with a small Swift part) stores them, asks the person in its own window, runs the command and masks the output. A Claude Code plugin names the secret and checks the command. Private repository (D57).
+Keeps secrets that Claude Code can use but not read. A signed Mac program (Rust, with a small Swift part) stores them, checks the command, asks the person in its own window, runs it and masks the output. A Claude Code plugin is its thin client. Private repository (D57).
 
 ## Never broken
 1. The core touches no files, network, clock or screen.
@@ -21,8 +21,8 @@ Each has a check; `ARCHITECTURE.md` says which. A failing check is never skipped
 - `plugin/`: the Claude Code plugin. Rules: `.claude/rules/plugin.md`.
 - `scripts/`: the checks of the gate that are not tests.
 - `plugin/guide/guide.md`: how the program works for the person who uses it. The only source for that; it ships with the plugin.
-- `docs/questions.md`: how to ask, answer and name things. Read it before you add or change a question, a `/secret` command or an answer.
-- `docs/protocol.md`: how plugin, program and agent talk, and the request text. `docs/threat-model.md`: what is protected and what is not.
+- `docs/questions.md`: how to ask, answer and name things. Every question is a function in `crates/steward-core/src/asks.rs`. Read it before you add or change a question, a `/secret` command or an answer.
+- `docs/protocol.md`: how plugin, program, agent and checkers talk, and the request text. `docs/threat-model.md`: what is protected and what is not.
 - `bench/`: benchmark of the AI checks. It costs money; never part of the gate.
 - `Formula/`: the Homebrew formula. `CONTRIBUTING.md`: setup, releases, installing.
 

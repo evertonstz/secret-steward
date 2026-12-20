@@ -458,6 +458,16 @@ fn files(program: &Path, share: &Path, identity: &Identity, stage: &Path) -> Res
         is_program: true,
         ..Item::new(to_sign, PROGRAM.into(), &signed)
     }];
+    // Not signed with the person's key, on purpose: it reads what others wrote, and must be no one the Keychain or the
+    // agent's socket knows. What keeps it whole is the folder, which only root can write.
+    let checker = [program.with_file_name(CHECKER), share.join(CHECKER)]
+        .into_iter()
+        .find(|p| p.is_file())
+        .context("the checking program is missing: install the new version again")?;
+    items.push(Item {
+        is_program: true,
+        ..Item::read(checker, format!("bin/{CHECKER}"))?
+    });
     collect(&share.join("plugin"), "marketplace/plugin", &mut items)?;
     items.push(Item::read(
         share.join(".claude-plugin/marketplace.json"),
@@ -551,6 +561,14 @@ fn signature_check(certificate_sha1: &str) -> String {
 }
 
 const PROGRAM: &str = "bin/secret-steward";
+/// The program that asks one checker. It lies beside the helper.
+const CHECKER: &str = "steward-checker";
+
+/// Where setup put the checking program. Never found from the path this program was started by: that can be a link in a
+/// folder of anybody, with another program beside it.
+pub fn checker() -> PathBuf {
+    Path::new(INSTALLED).join("bin").join(CHECKER)
+}
 
 /// Whether Claude Code already has managed settings from somebody else. Its built-in guard is on then, and stays on.
 fn has_other_policy(claude: &Path) -> bool {

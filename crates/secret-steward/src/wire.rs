@@ -12,12 +12,8 @@ use steward_core::{
     model::{GrantKind, Level, RuleKind, Who, Workspace},
 };
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 const LINE_MAX: u64 = 16 * 1024 * 1024;
-
-const fn five_minutes() -> u32 {
-    300
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NewRule {
@@ -48,31 +44,26 @@ impl Line {
     }
 }
 
-/// What the plugin may ask for, through `secret-steward call`.
+/// What a client may ask for, through `secret-steward call`. Whatever needs the person opens a window here, so an answer
+/// can take a while.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum Call {
     Status,
     List,
+    /// Opens the window with the secrets, and answers at once.
+    Window,
     Add {
-        name: String,
         base: String,
         description: String,
         home: String,
         by: Who,
-        level: Level,
+        /// What Claude suggests. The person chooses.
+        level: Option<Level>,
         #[serde(default)]
         programs: Vec<String>,
         #[serde(default)]
         rules: Vec<NewRule>,
-        #[serde(default = "five_minutes")]
-        timeout_sec: u32,
-    },
-    SetValue {
-        name: String,
-        by: Who,
-        #[serde(default = "five_minutes")]
-        timeout_sec: u32,
     },
     Edit {
         name: String,
@@ -80,6 +71,8 @@ pub enum Call {
         description: Option<String>,
         level: Option<Level>,
         programs: Option<Vec<String>>,
+        #[serde(default)]
+        new_value: bool,
     },
     RuleAdd {
         name: String,
@@ -98,28 +91,40 @@ pub enum Call {
         by: Who,
         id: u32,
     },
-    Grant {
+    Allow {
         name: String,
         by: Who,
-        key: String,
-        kind: GrantKind,
+        workspace: Workspace,
+        /// The reach the person named. Without it the window offers both.
+        only: Option<GrantKind>,
     },
-    Revoke {
+    StopAllowing {
         name: String,
+        by: Who,
         workspace: Workspace,
     },
     Remove {
         name: String,
+        by: Who,
     },
-    Warn {
-        ticket: String,
-        #[serde(default)]
-        warnings: Vec<String>,
+    /// Lets the last refused command of this session run one time.
+    RunOnce,
+    Checkers,
+    /// The person types Jev's key in the window.
+    JevKey,
+    CheckerAdd {
+        name: String,
+        path: String,
     },
-    Mask {
-        names: Vec<String>,
-        text: String,
+    CheckerTrust {
+        name: String,
     },
+    /// An outside checker, or Jev's key with the name `jev`.
+    CheckerRemove {
+        name: String,
+    },
+    /// The last commands that used a secret. Never for a Claude Code session.
+    Log,
     LockAdd {
         name: String,
         lock: String,
@@ -146,14 +151,8 @@ pub struct RunMessage {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Body {
-    /// `rex`: the caller can open a Rex terminal for typing a value.
-    Call {
-        call: Call,
-        rex: bool,
-    },
+    Call(Call),
     Run(RunMessage),
-    /// From `secret-steward type`: a terminal is ready for the value of this ticket.
-    Typing(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]

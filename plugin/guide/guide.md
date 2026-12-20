@@ -3,12 +3,12 @@
 For anyone who uses it, and for Claude when it helps them. It describes what the installed version does. `<NAME>` is the full name of a secret, such as `GITHUB_TOKEN_x7k2p9`.
 
 - [In short](#in-short)
-- [How do I](#how-do-i): add, use, limit, lift a limit, get past a refusal, update
+- [How do I](#how-do-i): add, use, limit, lift a limit, get past a refusal, choose what checks, see the log, update
 - [When something stops](#when-something-stops)
-- [Reference](#reference): levels, programs, rules, folders, commands, questions, what Claude can do, limits
+- [Reference](#reference): levels, programs, rules, folders, checks, commands, questions, what Claude can do, limits
 
 ## In short
-A secret has a name that Claude can see and a value that it cannot. Claude writes `GH_TOKEN="$GITHUB_TOKEN_x7k2p9" gh api user`; a signed program on the Mac (the helper) asks you when it must, puts the value in, runs the command and hides the value in the output.
+A secret has a name that Claude can see and a value that it cannot. Claude writes `GH_TOKEN="$GITHUB_TOKEN_x7k2p9" gh api user`; a signed program on the Mac (the helper) checks the command, asks you when it must, puts the value in, runs the command and hides the value in the output.
 
 Four things limit each secret, and each works on its own:
 
@@ -19,18 +19,18 @@ Four things limit each secret, and each works on its own:
 | Rules | What may a command do with it? |
 | Folders | Where may Claude use it? |
 
-Only you can make a limit looser: you type the command, answer the question and touch.
+Every question comes in the helper's own window, which grows out of the notch. Some need a click, some your touch; a no is always one click. Only you can make a limit looser, and that always takes a touch.
 
 ## How do I
 
 ### Add a secret
-Type `/secret add GITHUB_TOKEN repo scope, for gh`, choose when it asks for your touch, and type the value into the helper's window. Or let Claude ask: its request stands in a box with everything it proposes, and you choose "Type the value, keep these rules", "Type the value, without rules" or "Don't add". Never type a value into the chat.
+Type `/secret add GITHUB_TOKEN repo scope, for gh`. One window asks when it should want your touch and takes the value. Or let Claude ask: the same window then shows what Claude proposes, with a tick beside each rule you may keep. Never type a value into the chat.
 
-### See my secrets
-`/secret list` shows the secrets that work in this folder with their limits, and the names of the others.
+### See and change my secrets
+Type `/secret`, or `secret-steward` in a terminal. A window shows every secret with its limits and changes any of them. `/secret list` prints the secrets of this folder in the chat.
 
 ### Let any program use a secret
-`/secret programs <NAME> any`, then choose "Let any program use it". The level does not change. With "no prompt" nothing then asks you before a command gets the value: the AI checks read what Claude runs, and another program on your Mac can ask the helper without them. Consider `/secret level <NAME> always`.
+`/secret programs <NAME> any`, then choose "Let any program use it". The level does not change.
 
 ### Allow only some programs
 `/secret programs <NAME> psql /opt/tools/report`. This replaces the list: name every program that may stay. `/secret programs <NAME>` shows the list now.
@@ -51,7 +51,15 @@ Type `/secret grant <NAME>` there, or `/secret grant <NAME> repo` for all worktr
 `/secret run-once` shows the last refused command and lets exactly that one run, one time, within 10 minutes. If it is refused often, change the rule instead.
 
 ### Use a secret in a script
-The script does not see the secret by itself: pass it on the same line, `TOKEN="$<NAME>" ./report.sh`. Give the script an ending that says its type (`.sh`, `.py`) and run it by its plain path. The rules check then reads it. A script with no ending is never opened, because a key file has none either, and the red box says "Not read".
+The script does not see the secret by itself: pass it on the same line, `TOKEN="$<NAME>" ./report.sh`. Give the script an ending that says its type (`.sh`, `.py`) and run it by its plain path. The checks then read it. A script with no ending is never opened, because a key file has none either, and the window says "Not read".
+
+### Choose what checks my commands
+Claude checks through your own Claude Code, with nothing to set up. `/secret checker key` adds Jev, a service of TypeSafe, as a second opinion: it settles the clearest commands at once, about 1 in 10, and a block rule then refuses only when both agree. It needs a key from them. `/secret checkers` shows what is in use.
+
+A program of your own can check too: `/secret checker add <name> <path>`. It reads one command as JSON and answers with JSON. At first it can only make the window ask you. With `/secret checker trust <name>` it can also clear a command that the built-in checks are not sure about, until its file changes. It never clears one that they call risky.
+
+### See what ran
+Type `secret-steward log` in a terminal outside Claude Code, and touch. It prints the last 20 commands that used a secret, what was found and what you answered; `secret-steward log 200` prints all that are kept. At most 200 are kept, with no values. No window and no chat shows it.
 
 ### Update
 Run `brew upgrade evertonstz/secret-steward/secret-steward`, then `secret-steward setup` in a terminal outside Claude, with the same passphrase. While `setup` runs, macOS may show one box that asks for your Mac password to open `secret-steward` in the Keychain: choose Always Allow in that one. Choose Deny if a second box appears, or one at any other time: another program can use the same name. Then type `/reload-plugins` in each open session. Until `setup` has run, the earlier version keeps working. `secret-steward status` shows which version is installed.
@@ -63,16 +71,16 @@ Run `brew upgrade evertonstz/secret-steward/secret-steward`, then `secret-stewar
 
 | You see | It means | What to do |
 |---|---|---|
-| A red box and "Run this command?" | A check found a risk, or could not tell. The box says why | Read the command. "Run it once" or "Don't run it"; you can also type what Claude should do instead |
-| "Could not check 1 rule", "Not read" | The check did not see a script | Read the script yourself, or give it an ending |
+| "Run this command?" with "May leak" or "May break" | A check found a risk | Read the command. "Run it once" or "Don't run it"; you can also type what Claude should do instead |
+| "Not sure", "May not follow", "Could not check" | No check could tell, or one did not answer. The window says why | Read the command yourself |
+| "Not read" | A script that no check could read | Read the script yourself, or give it an ending |
 | "refused" | The command breaks a block rule, or sends the value to a host that is not its own service | Let Claude change the command, or `/secret run-once` |
-| "Nothing changed: you kept it as it was." | The first option was chosen, or the question was closed | Run it again and choose the other option |
-| "Nothing changed: the touch was declined." | The chat said yes, the window said no | Run it again and touch |
+| "Nothing changed: you kept it as it was." | The first option was chosen, or the window was closed | Run it again and choose the other option |
 | A command that uses a program not on the list is refused | The program list | `/secret programs <NAME>` shows the way to change it |
 | "the secret helper is missing, too old, not set up or not signed" | The program on the Mac does not answer | `secret-steward setup` in a terminal |
 | "this session runs an older secret-steward plugin" | The helper was updated after this session began | `/reload-plugins` |
 
-A question that nobody answers is a no: after 1 minute in the helper's window, after 5 minutes when it waits for a value.
+A window closes by itself 1 minute after you last did something in it, and 9 minutes after it opened in any case. That is a no. When several questions wait, they come one after the other, and the window says how many are left.
 
 ## Reference
 
@@ -80,28 +88,33 @@ A question that nobody answers is a no: after 1 minute in the helper's window, a
 
 | Level | Typed as | What happens |
 |---|---|---|
-| no prompt | `no-prompt` | Commands run with no touch. Any program of yours could use the secret through the helper |
-| once per session | `once` | The first command waits for a touch, then the secret stays open for this Claude session. It locks again when the screen locks and after 30 minutes unused |
-| always ask | `always` | Every command waits for a touch, in a window that shows it whole. What the checks found stands in that window |
+| no prompt | `no-prompt` | Commands run with no touch. A risky one waits for your click. Any program of yours could use the secret through the helper |
+| once per session | `once` | The first command waits for a touch, then the secret stays open for this Claude session, and a risky command waits for a click. It locks again when the screen locks and after 30 minutes unused |
+| always ask | `always` | Every command waits for a touch, in a window that shows it whole with what the checks found |
 
-A touch is a finger on Touch ID or the Mac password. It turns on only after the whole window was in sight for a second, and for a long command after you read to its end.
+A touch is a finger on Touch ID or the Mac password. It turns on only after the whole window was in sight for a second, and for a long command after you read to its end. A click counts only from your mouse or trackpad: no key says yes, and when macOS says that another program pressed the button, the window asks for a touch instead.
 
 ### Programs
 A list of at most 8: bare names (`psql`) or whole paths. With a list, only a plain call of one of them may use the secret: no pipes, no `&&`, no redirection. A list checks the path of a program, not what is in it: a script that Claude can edit is a weak limit.
 
 ### Rules
-At most 8 for each secret, one line of at most 240 characters. A **block rule** refuses a command that breaks it. An **ask rule** stops it for your OK. AI checks read the command, and the scripts it runs where they can. They can stop a command or warn, never approve one, and they can be wrong.
+At most 8 for each secret, one line of at most 240 characters. A **block rule** refuses a command that breaks it. An **ask rule** stops it for your OK.
 
 ### Folders
 A secret works in the folder where it was added and the folders below it. Anywhere else you allow it first.
+
+### Checks
+The helper checks every command before a value opens, whoever sent it. That takes about 3 seconds; the same command with the same scripts is not checked twice. The checks get the command, your rules and the scripts it runs, never a value. They can stop a command or warn, never approve one that needs you, and they can be wrong. With Jev, a block rule refuses only when both built-in checks agree, else the window asks; without it, Claude decides alone. "A model says" in a window is a model's one-line summary of the command, and it can be wrong.
+
+What is checked leaves your Mac: it goes to Anthropic through your Claude Code, to TypeSafe when Jev has a key, and to a program of yours when you added one.
 
 ### Commands
 
 | Command | What it does |
 |---|---|
-| `/secret add <BASE_NAME> <what it is for>` | Stores a new secret. The plugin adds a suffix to the name |
+| `/secret` | Opens the window with your secrets |
+| `/secret add <BASE_NAME> <what it is for>` | Stores a new secret. The helper adds a suffix to the name |
 | `/secret list` | The secrets, and what limits each one |
-| `/secret log [n]` | The last decisions, without values. At most 200 are kept |
 | `/secret describe <NAME> <what it is for>` | Changes the description, at most 160 characters |
 | `/secret value <NAME>` | Takes a new value under the same name |
 | `/secret rm <NAME>` | Deletes the secret, its value and its rules |
@@ -109,35 +122,55 @@ A secret works in the folder where it was added and the folders below it. Anywhe
 | `/secret programs <NAME> <program>...` | Only these programs may use it. With only a name: what is set now |
 | `/secret programs <NAME> any` | Any program may use it |
 | `/secret rules <NAME>` | Its rules, with their numbers |
-| `/secret rule add <NAME> block\|ask <text>` | Adds a rule. The only change that asks nothing when you type it |
+| `/secret rule add <NAME> block\|ask <text>` | Adds a rule |
 | `/secret rule kind <NAME> <id> block\|ask` | Makes a rule a block rule or an ask rule |
 | `/secret rule rm <NAME> <id>` | Deletes a rule |
 | `/secret grant <NAME> [repo]` | Allows it in this folder, or in all worktrees of this repository |
 | `/secret revoke <NAME>` | Stops allowing it in this folder |
 | `/secret run-once` | Lets the last refused command run one time |
+| `/secret checkers` | What checks your commands |
+| `/secret checker key` | Takes a key for Jev |
+| `/secret checker add <name> <path>` | Adds a program of yours as a checker |
+| `/secret checker trust <name>` | Lets it clear a command too, until its file changes |
+| `/secret checker rm <name>` | Removes it; `jev` removes the key |
 
 Older names still work: `edit` is now `describe`, `set` is `value`, `allow` is `run-once`.
 
-### Questions and their options
-The first option changes nothing. Enter picks it.
+In a terminal:
 
-| Question | Options |
+| Command | What it does |
 |---|---|
-| Add the secret? | "Don't add" · "Type the value" · "Type the value, keep these rules" · "Type the value, without rules" |
-| When should it ask for your touch? | "Don't add" · "Once per session" · "Always ask" · "No prompt" |
-| Change when it asks for your touch? | "Keep the level" · "Change the level" |
-| Let any program use it? Allow it only with these? | "Keep the programs as they are" · "Let any program use it" · "Allow only the new list" |
-| Change the description? | "Keep the description" · "Use the new description" |
-| Type a new value? | "Keep the value" · "Type a new value" |
-| Several changes that Claude asks for at once | "Keep all of it as it is" · "Make all these changes" |
-| Add a rule? | "Don't add the rule" · "Add the rule" |
-| Make it an ask rule, or a block rule? | "Keep it a block rule" · "Make it an ask rule" · "Keep it an ask rule" · "Make it a block rule" |
-| Delete a rule? | "Keep the rule" · "Delete the rule" |
-| Delete the secret? | "Keep the secret" · "Delete the secret and its value" |
-| Allow it in this folder, here, or in all worktrees of this repo? | "Don't allow" · "Allow in this folder" · "Allow in all worktrees of this repo" |
-| Stop allowing it here? | "Keep it allowed" · "Stop allowing it here" |
-| Let the refused command run once? | "Keep it refused" · "Run it once" |
-| Run this command? | "Don't run it" · "Run it once" |
+| `secret-steward` | Opens the window with your secrets |
+| `secret-steward log [count]` | The last commands that used a secret. It asks for your touch, and refuses inside Claude Code |
+| `secret-steward status` | The installed version, and whether an update waits |
+| `secret-steward setup` | Signs and installs the program. Run it after every install or upgrade |
+| `secret-steward uninstall` | Removes the program and the plugin. The secrets stay |
+
+### Questions and their options
+The first option changes nothing. Escape picks it.
+
+| Question | Options | A yes needs |
+|---|---|---|
+| Run this command? | "Don't run it" · "Run it once" · "Run it and keep the secret open" | A touch while the secret is locked, a click when only a risk was found |
+| Add the secret? | "Don't add it" · "Store it" | A click |
+| Let the refused command run once? | "Keep it refused" · "Let it run once" | A touch |
+| Change when it asks for your touch? | "Keep the level" · "Change the level" | A click for a stricter level, a touch for a looser one |
+| Let any program use it? Allow it only with these? | "Keep the programs as they are" · "Let any program use it" · "Allow only the new list" | A click for a shorter list, else a touch |
+| Change the description? | "Keep the description" · "Use the new description" | A click |
+| Type a new value? | "Keep the value" · "Store the new value" | A touch, for "no prompt" a click |
+| Several changes that Claude asks for at once | "Keep all of it as it is" · "Make all these changes" | What the strongest of them needs |
+| Add a rule? | "Don't add the rule" · "Add the rule" | A click |
+| Make it an ask rule, or a block rule? | "Keep it a block rule" · "Make it an ask rule" · "Keep it an ask rule" · "Make it a block rule" | A touch for an ask rule, a click for a block rule |
+| Delete a rule? | "Keep the rule" · "Delete the rule" | A touch |
+| Delete the secret? | "Keep the secret" · "Delete the secret and its value" | A touch |
+| Allow it here? You choose this folder or all worktrees | "Don't allow it" · "Allow it" | A touch |
+| Stop allowing it here? | "Keep it allowed" · "Stop allowing it here" | A click |
+| Add a checker? | "Don't add it" · "Add the checker" | A touch |
+| Trust the checker? | "Let it only stop commands" · "Trust it" | A touch |
+| Remove the checker? | "Keep the checker" · "Remove the checker" | A touch |
+| Use Jev with this key? | "Keep it as it is" · "Use this key" | A touch |
+| Show the log of commands? | "Don't show it" · "Show it" | A touch |
+| Add or remove a lock? No command does this yet | "Keep the locks as they are" · "Add the lock" · "Keep the lock" · "Remove the lock" | A touch |
 
 ### What Claude can do
 Claude never sees a value. Each of its changes asks you first.
@@ -151,7 +184,7 @@ Claude never sees a value. Each of its changes asks you first.
 | `request_grant` | Asks to use a secret in this folder |
 | `add_rule` | Proposes a rule |
 
-Claude cannot make a level or a program list looser, change or delete a rule, or run a refused command. It tells you the command to type.
+Claude cannot make a level or a program list looser, change or delete a rule, run a refused command, change what checks, or read the log. It tells you the command to type.
 
 ### What it does not protect against
 A program you approved can misuse the value it gets. The output is searched for the value itself (from 4 bytes on) and its base64, hex and URL forms (from 8 bytes on), not for other credentials in an answer. The repository's threat model has the whole list.

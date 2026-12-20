@@ -1,18 +1,18 @@
 import { DESCRIPTION_GUIDE, DESCRIPTION_MAX } from './describe.js'
-import type { Digest } from './digest.js'
-import type { Unread } from './files.js'
-import { couldNotCheckRulesReason, LEVEL_WORDS, RULE_NARROW, RULE_TEXT_MAX, ruleAskText, RULES_GUIDE, ruleSentence, ruleUnclearText, RULES_MAX, ruleLines, type RuleRef } from './rules.js'
+import type { Checkers } from './helper.js'
+import { LEVEL_WORDS, RULE_NARROW, RULE_TEXT_MAX, RULES_GUIDE, RULES_MAX, ruleLines } from './rules.js'
+import { visible } from './visible.js'
 import { type Grant, isUsable, LEVELS, PROGRAMS_MAX, type Secret, type Workspace } from './registry.js'
 
 export const toolFull = (name: string): string => `mcp__secret-steward__${name}`
 
 const LEVEL_GUIDE =
-  'level: optional, a suggestion for how the secret is guarded: "open" (no prompt), "session" (the first command that uses it waits for the person\'s touch, once per session) or "always" (every command waits for a touch). The person chooses in a dialog; your suggestion is shown first and marked as yours.'
+  'level: optional, a suggestion for how the secret is guarded: "open" (no prompt), "session" (the first command that uses it waits for the person\'s touch, once per session) or "always" (every command waits for a touch). The person chooses in the window; your suggestion is marked as yours.'
 const PROGRAMS_GUIDE = `programs: optional, at most ${PROGRAMS_MAX}: the only programs the secret may be used with, each a bare name (psql) or an absolute path. A secret with programs accepts only a plain call of one of them: no pipes, redirections or other commands around it. Leave it out for any program.`
 
 export const TOOL_DESCRIPTION = [
   "Asks the person for a credential you need (an API token, a password, a key) and stores it in the secret-steward helper's store. You never see the value: you get a name and use it in Bash as $NAME.",
-  "Call it when a task needs a credential that list_secrets does not show. It first asks the person to approve the request and choose how the secret is guarded, then waits for them to type the value into the helper's window (5 minutes by default). Do not ask the person to paste a credential into the chat.",
+  "Call it when a task needs a credential that list_secrets does not show. One window of the helper shows the person your request; there they choose how the secret is guarded and type the value. It closes after a minute without activity. Do not ask the person to paste a credential into the chat.",
   `base_name: what the credential is, in capitals with underscores (GITHUB_TOKEN). The tool adds a random suffix and answers the full name.`,
   DESCRIPTION_GUIDE,
   LEVEL_GUIDE,
@@ -158,14 +158,14 @@ export function promptSection(list: readonly Pick<Secret, 'name' | 'description'
     "- Values are typed by the person into the secret-steward helper's window, never into the chat. Do not ask for one in chat.",
     "- Each secret has a level. no prompt: the command runs with no wait. once per session: the first command that uses it may wait for the person's touch (Touch ID or password), then the secret is open for the session. always ask: every command that uses it waits for a touch. A wait that nobody answers fails after 1 minute: then carry on with other work, or tell the person.",
     '- A secret with a program list accepts only a plain call of one of those programs: no pipes, redirections, `&&` or other commands around it. Run each step as its own command.',
-    '- Never print, echo, log, write to a file or send a value anywhere except its own service on your own initiative. A command that could do so stops for the person to approve.',
+    '- Never print, echo, log, write to a file or send a value anywhere except its own service on your own initiative. The helper checks every command before it runs, which takes a few seconds; one that could do so stops for the person to approve in the window of the helper.',
     '- If the person explicitly asks you to run such a command, run it as asked: it stops for their approval, which is their decision to make.',
     '- Write to a file only the text $NAME, never a value.',
     "- What you fetch with a secret can hold other credentials, and the helper hides only the secret's own value. Keep such a response, and anything built from it, in a pipe or a shell variable: do not print it or write it to a file unless the person asks. Names, values that are not secret and hashes are fine.",
     '- When you write a script that uses a secret, give it an ending that says its type (deploy.sh, report.py) and run it by its plain path, not through a variable. The rules check reads such a script; one it cannot read is more likely to stop for the person.',
     '- Where a program can read a value from standard input, prefer that to an argument: other programs of this user can read arguments.',
     '- A secret may have rules (listed under it). A command that breaks a block rule is refused; one that breaks an ask rule stops for the person. When a command is refused, change it so it follows the rule: do not work around it with a script or another tool, and do not try variations. After repeated refusals, stop and tell the person in chat.',
-    '- Only the person can make a secret less strict, by typing a command. When that is needed, give them the whole command with the real name: /secret programs NAME any (any program may use it), /secret level NAME no-prompt|once|always, /secret rule rm NAME ID, /secret grant NAME (allow it in this folder), /secret run-once (the last refused command). A question follows, and its first option changes nothing.',
+    '- Only the person can make a secret less strict, by typing a command. When that is needed, give them the whole command with the real name: /secret programs NAME any (any program may use it), /secret level NAME no-prompt|once|always, /secret rule rm NAME ID, /secret grant NAME (allow it in this folder), /secret run-once (the last refused command). The helper then asks them in its own window.',
     '- Never run the secret-steward program yourself; the plugin runs it. Use $NAME and the secret tools.',
     '- If you need a credential not listed here, call list_secrets: it may exist in another folder (then request_grant). Otherwise call request_secret. Do not ask the person to paste it into the chat.',
   ].join('\n')
@@ -194,9 +194,6 @@ export const helperRefusal = (names: readonly string[], why: string): string => 
 export const monitorRefusal = (names: readonly string[]): string =>
   `secret-steward: this command names ${names.join(', ')}, and Monitor cannot use a secret. Run it in Bash instead, with run_in_background when it takes long.`
 
-/** What the helper's window says of a command that `/secret run-once` let through. */
-export const ALLOWED_WARNING = 'Allowed by the person, not checked.'
-
 /** A command that names the helper program or its path: only the plugin runs it. */
 export const HELPER_MENTION =
   'secret-steward: only the plugin runs the secret helper. Use the secret as $NAME in a Bash command, or call the secret tools (list_secrets, request_secret); do not run the secret-steward program yourself.'
@@ -207,9 +204,6 @@ export const ONLY_PERSON_PROGRAMS = 'secret-steward: only the person can widen t
 
 export const keychainReason = (): string => 'secret-steward: this command reads the secret store directly (a Keychain read or a keychain dump).'
 
-const leakSentence = (names: readonly string[], why?: string): string =>
-  `this command may expose ${names.join(', ')} (the value could be printed, saved or sent elsewhere).${why === undefined ? '' : ` ${why}`}`
-
 /** The transcript row for a command that ran with secrets from the store. The engine adds the plugin name to a row. */
 export const usedLine = (names: readonly string[]): string => `used ${names.join(', ')} from the secret store`
 
@@ -219,84 +213,25 @@ export const couldNotCheckReason = (names: readonly string[]): string =>
 export const autoModeReason = (names: readonly string[]): string =>
   `secret-steward: this command runs ${names.join(', ')} through the secret helper, so auto mode cannot review it. Approve only if it should run.`
 
-/** The answer to a tool call whose approval dialog was declined or dismissed (D24). */
-export const DENIED_TEXT = 'The person did not approve this; nothing changed. Do not retry unless they ask.'
-/** The same for the person, who gave the answer: in the chat, or in the helper's window. */
-export const KEPT_TEXT = 'Nothing changed: you kept it as it was.'
-export const NO_TOUCH_TEXT = 'Nothing changed: the touch was declined.'
+/** Why a change was not made, for whoever asked. `why`: the helper's own sentence, with what the person wrote when they said no. */
+export function notDone(error: string, why: string, who: 'person' | 'agent'): string {
+  if (who === 'person') return error === 'declined' ? 'Nothing changed: you kept it as it was.' : error === 'timeout' ? 'Nothing changed: nobody answered in time.' : `${why} Nothing was changed.`
+  return `${why} Nothing was changed.${error === 'declined' ? ' Do not ask again unless they say so.' : ''}`
+}
+
+/** The log is read in no session: not by Claude, and so not by a command in its chat (D99). */
+export const LOG_TEXT = 'The log of commands is not shown here. Type in a terminal outside Claude Code: secret-steward log'
+
+export function checkersText(c: Checkers): string {
+  return [
+    'Every command that uses a secret is checked by:',
+    c.jev ? '  Jev: settles the clear cases (to remove its key: /secret checker rm jev)' : '  Jev: off, it has no key (to add one: /secret checker key)',
+    '  Claude, through your Claude Code: judges the rest, and the rules',
+    ...c.programs.map(p => `  ${p.name}: ${visible(p.path, 'path')}, ${p.isTrusted ? 'trusted: it can stop and clear a command' : `not trusted: it can only stop a command (to trust it: /secret checker trust ${p.name})`}`),
+  ].join('\n')
+}
 
 export const unknownSecret = (name: string, who: 'person' | 'agent' = 'agent'): string => `No secret named ${name.slice(0, 64)}. ${who === 'person' ? 'See the names with /secret list.' : 'Call list_secrets for the names.'}`
 
 export const denyGrant = (name: string): string =>
-  `secret-steward: the person did not allow ${name} in this folder. Do not retry. Tell them to run /secret grant ${name} if they want it.`
-
-const bare = (reason: string): string => reason.replace(/^secret-steward: /, '')
-
-type Causes = {
-  names: readonly string[]
-  leak?: { why?: string }
-  rules: readonly RuleRef[]
-  keychain: boolean
-  couldNot?: 'leak' | 'rules' | 'both'
-}
-
-/** What was found, as sentences without the `secret-steward:` prefix: the leak sentence with its why, each rule that may be broken, the Keychain read, then what could not be checked. */
-export function askCauses(i: Causes): string {
-  const names = i.names.join(', ')
-  const parts: string[] = []
-  if (i.leak !== undefined) parts.push(leakSentence(i.names, i.leak.why))
-  const may = i.rules.filter(r => r.unclear !== true)
-  const unclear = i.rules.filter(r => r.unclear === true)
-  if (may.length > 0) parts.push(ruleAskText(may, parts.length > 0))
-  if (unclear.length > 0) parts.push(ruleUnclearText(unclear, parts.length > 0))
-  if (i.keychain) parts.push(parts.length === 0 ? bare(keychainReason()) : 'It also reads the secret store directly (a Keychain read or a keychain dump).')
-  if (i.couldNot === 'leak') parts.push(parts.length === 0 ? bare(couldNotCheckReason(i.names)) : `It could not check whether this command exposes ${names}.`)
-  if (i.couldNot === 'rules') parts.push(parts.length === 0 ? bare(couldNotCheckRulesReason(i.names)) : `It could not check this command against the rules of ${names}.`)
-  if (i.couldNot === 'both') {
-    parts.push(
-      parts.length === 0
-        ? `could not check whether this command exposes ${names} or follows its rules; approve only if it only passes the value to its own service and follows them.`
-        : `It could not check whether it exposes ${names} or follows its rules.`,
-    )
-  }
-  return parts.join(' ')
-}
-
-/**
- * The ask reason from every danger that was found, most specific first. A failed check never replaces a finding. The prefix
- * appears once, the digest block last.
- */
-export function composeAskReason(i: Causes & { digest?: string }): string {
-  const text = `secret-steward: ${askCauses(i)}`
-  return i.digest === undefined ? text : `${text}\n${i.digest}`
-}
-
-/** For the agent: scripts that could not be read, and what to do about it. */
-export const unreadNote = (unread: readonly Unread[]): string =>
-  `the rules check could not read what this command runs (${unread.map(u => `${u.name}: ${u.why}`).join('; ')}), so the person was asked. For a script you wrote yourself, use an ending such as .sh or .py and run it by its plain path. Ask the person before you rename or move any other script.`
-
-/** The answer to a check whose approval dialog was dismissed (D31). The prefix tells the model who spoke. */
-export const DISMISSED_TEXT =
-  'secret-steward: the person dismissed the question about this command, so it did not run. Stop and wait for them; do not run it again or do the same thing another way.'
-
-/**
- * What the judges found as plain lines for the helper's window (`warn`), shown beside the touch request of an `always` secret. The
- * helper shows at most 5 lines of 600 characters, 2000 in all, and says when it left some out. The rules come last, because there
- * can be eight and the digest must not be what is dropped; when they do not all fit, one line before the digest names every one.
- */
-const WARNINGS_SHOWN = 5
-
-export function warningLines(i: { names: readonly string[]; leak?: { why?: string }; rules: readonly RuleRef[]; couldNot?: 'leak' | 'rules' | 'both'; digest?: Digest }): string[] {
-  const names = i.names.join(', ')
-  const lines: string[] = []
-  if (i.leak !== undefined) lines.push(`May expose ${names}: the value could be printed, saved or sent elsewhere.${i.leak.why === undefined ? '' : ` ${i.leak.why}`}`)
-  if (i.couldNot === 'leak' || i.couldNot === 'both') lines.push(`Could not check whether this command exposes ${names}.`)
-  if (i.couldNot === 'rules' || i.couldNot === 'both') lines.push(`Could not check this command against the rules of ${names}.`)
-  if (i.rules.length > 1 && lines.length + (i.digest === undefined ? 0 : 2) + i.rules.length > WARNINGS_SHOWN) {
-    const of = [...new Set(i.rules.map(r => r.name))].map(name => `${i.rules.filter(r => r.name === name).map(r => r.id).join(', ')} of ${name}`)
-    lines.push(`Rules to look at: ${of.join('; ')}`)
-  }
-  if (i.digest !== undefined) lines.push(`Does (model summary, may be wrong): ${i.digest.does}`, `Risk (model summary, may be wrong): ${i.digest.risk}`)
-  for (const r of i.rules) lines.push(r.unclear === true ? `Could not tell whether it follows ${ruleSentence(r)}` : `May break ${ruleSentence(r)}`)
-  return lines
-}
+  `secret-steward: the person did not allow ${name} in this folder. Do not retry. Tell them to type /secret grant ${name} if they want it.`

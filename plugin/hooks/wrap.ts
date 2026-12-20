@@ -2,7 +2,6 @@
 import type { ToolCallResult } from 'claude-code'
 import { unwrapCommand, wrapCommand } from './lib/helper.js'
 import { findNames } from './lib/names.js'
-import type { Level } from './lib/registry.js'
 import { helperRefusal, monitorRefusal, usedLine } from './lib/text.js'
 import type { $ } from './engine.js'
 import { ensureGrants } from './secrets.js'
@@ -11,7 +10,7 @@ import { staleNotes } from './told.js'
 
 const USED_ROW_EVERY_MS = 10_000
 /** What the plugin remembers of one command it wrapped: its ticket is how the helper and the later hooks find it again. */
-export type Ticketed = { ticket: string; command: string; wrapped: string; names: string[]; levels: Record<string, Level> }
+export type Ticketed = { ticket: string; command: string; wrapped: string; names: string[] }
 const TICKETS_MAX = 500
 
 // Invariant: one entry per injected secret name, the ms its used row last printed, pruned once older than
@@ -40,7 +39,7 @@ export async function injectBash($: $, e: BashCall, next: (e: BashCall) => Promi
   // No --main: the helper finds the main worktree itself, and a wrong one is refused.
   const wrapped = wrapCommand({ ticket, names, root: ws.root, main: null, command: e.command })
   if (tickets.size >= TICKETS_MAX) tickets.delete(tickets.keys().next().value as string)
-  tickets.set(ticket, { ticket, command: e.command, wrapped, names, levels: Object.fromEntries(named.map(s => [s.name, s.level])) })
+  tickets.set(ticket, { ticket, command: e.command, wrapped, names })
   // `run_in_background` stays as the model set it: the helper masks the stream itself.
   return next({ ...e, command: wrapped })
 }

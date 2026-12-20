@@ -12,6 +12,31 @@ pub const RULES_MAX: usize = 8;
 pub const PROGRAMS_MAX: usize = 8;
 pub const PROGRAM_MAX: usize = 1024;
 pub const VALUE_MAX: usize = 64 * 1024;
+pub const CHECKERS_MAX: usize = 4;
+/// The name of the built-in checker that needs a key.
+pub const JEV: &str = "jev";
+
+/// An outside checker. Its name stands in the window beside its findings, so it can hold no sentence and cannot pass for a
+/// built-in one.
+pub fn check_checker(name: &str, path: &str) -> Result<(), Fail> {
+    let is_plain = (2..=24).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !is_plain {
+        return Err(Fail::invalid(
+            "A checker's name is 2 to 24 letters, digits, - or _.",
+        ));
+    }
+    if [JEV, "claude", "haiku", "secret-steward"].contains(&name.to_ascii_lowercase().as_str()) {
+        return Err(Fail::invalid(format!("The name {name} is taken.")));
+    }
+    if path.chars().count() > PROGRAM_MAX || path.chars().any(is_hidden) {
+        return Err(Fail::invalid("The path of the checker is not plain text."));
+    }
+    check_folder(path)
+        .map_err(|_| Fail::invalid("The checker must be an absolute path without \"..\"."))
+}
 
 fn trim(path: &str) -> &str {
     if path.len() > 1 {
@@ -127,6 +152,26 @@ fn one_line(what: &str, text: &str, max: usize) -> Result<(), Fail> {
         )));
     }
     Ok(())
+}
+
+/// The base of a new name, from what was typed: capitals, and without a suffix in the shape of ours. The suffix must hold
+/// a digit: else the last word of `API_SECRET` would be cut off.
+pub fn clean_base(typed: &str) -> Result<String, Fail> {
+    let upper = typed.trim().to_ascii_uppercase();
+    let base = match upper.rsplit_once('_') {
+        Some((base, end))
+            if end.len() == 6
+                && end.chars().all(|c| c.is_ascii_alphanumeric())
+                && end.contains(|c: char| c.is_ascii_digit()) =>
+        {
+            base
+        }
+        _ => &upper,
+    };
+    check_name(&format!("{base}_aaaaaa"), base).map_err(|_| {
+        Fail::invalid("The base name must be 2 to 41 characters: capital letters, digits and underscores, starting with a letter, for example GITHUB_TOKEN.")
+    })?;
+    Ok(base.to_owned())
 }
 
 /// `BASE_xxxxxx`: the shape the plugin looks for in a command.

@@ -1,18 +1,19 @@
-// The calls to the helper: who it is, what it holds, masking (docs/protocol.md), and the workspace.
+// The calls to the helper: who it is, what it holds (docs/protocol.md), and the workspace.
 import { type Answer, HELPER, type Listing, listingOf, parseAnswer, type Request, tooOld, updateOf, usedAsVariable } from './lib/helper.js'
-import { type Level, type Secret, stricter, type Workspace } from './lib/registry.js'
+import type { Workspace } from './lib/registry.js'
 import { HELPER_SETUP, OLD_TIP, PLUGIN_OLD, updateTip } from './lib/text.js'
 import { type $, session } from './engine.js'
 
-/** A call to the helper that waits for nobody: status, list, warn, mask. */
+/** A call to the helper that waits for nobody: status, list. */
 const CALL_MS = 20_000
 /** The question at session start, which must not hold the session up. */
 export const START_MS = 3_000
 
-/** Remove, set_value, grant and every looser change open the helper's approval window at any level: they wait as long as a typed value does. */
-export const windowMs = (): number => session.config.promptTimeoutSec * 1000 + TYPING_MARGIN_MS
-/** Added to the prompt timeout for a call that opens the helper's window: typing, or the approval that may come first. */
-const TYPING_MARGIN_MS = 90_000
+/**
+ * A call that opens a window. The helper ends it: one minute after the last activity in the window, nine at most. Other
+ * questions may stand in line before it; the engine lets no process run longer than this.
+ */
+export const WINDOW_MS = 10 * 60_000
 /** The workspace of the session's project root, kept until the root changes. */
 let workspace: { folder: string; found: Workspace } | undefined
 // A downloaded version that waits for setup, as the helper last told, and the one this session was shown.
@@ -36,10 +37,12 @@ export async function currentWorkspace($: $): Promise<Workspace> {
 
 /** One request to the helper, over `secret-steward call` (docs/protocol.md). Never throws: a helper that is missing or silent is an `unavailable` answer with `dead` set. */
 export async function call($: $, request: Request, timeoutMs: number = CALL_MS): Promise<Answer> {
+  const began = await $.clock.now()
   try {
     const r = await $.process.run([HELPER, 'call'], { stdin: JSON.stringify(request), timeoutMs })
     return parseAnswer(r.stdout)
   } catch {
+    if ((await $.clock.now()) - began >= timeoutMs) return { ok: false, error: 'timeout', message: 'Nobody answered in time.' }
     // The error text could carry the request; none of it is kept.
     return { ok: false, error: 'unavailable', message: 'The helper could not be started.', dead: true }
   }
@@ -101,27 +104,10 @@ export async function listing($: $): Promise<Live> {
   return { ok: true, ...l }
 }
 
-/** `text` with each value replaced by `[secret:NAME]`, by the helper. `undefined` when a named secret is locked (it could not be masked). Throws when the helper cannot answer. */
-export async function maskTry($: $, names: readonly string[], text: string): Promise<string | undefined> {
-  if (text === '' || names.length === 0) return text
-  const a = await call($, { op: 'mask', names: [...names], text })
-  if (!a.ok) throw new Error('the helper could not mask the text')
-  return a['complete'] === true && typeof a['text'] === 'string' ? a['text'] : undefined
-}
-
 export const randomTicket = (): string => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
 
 /** True when the helper listed this name earlier, or the command uses it as $NAME: with the helper down those are the commands to refuse. */
 export const surelySecret = (command: string, name: string): boolean => seen.has(name) || usedAsVariable(command, name)
-
-/** The strictest level of these secrets and of `extra`. */
-export const strictest = (secrets: readonly Secret[], extra: readonly Level[] = []): Level => [...secrets.map(s => s.level), ...extra].reduce<Level>((a, b) => stricter(a, b), 'open')
-
-/** Model text, masked before anyone sees it: `session.redact`, then the helper's `mask`. A locked secret cannot be masked; the redacted text alone stands (the model that wrote it never saw a value). Throws when the helper cannot answer. */
-export async function maskedModelText($: $, names: readonly string[], text: string): Promise<string> {
-  const redacted = await $.session.redact(text)
-  return (await maskTry($, names, redacted)) ?? redacted
-}
 
 export function resetSteward(): void {
   workspace = undefined

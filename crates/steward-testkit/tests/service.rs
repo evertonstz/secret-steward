@@ -6,16 +6,18 @@ use std::sync::Arc;
 use steward_core::{
     Code,
     approval::ASK_SECONDS,
-    model::{GrantKind, Level, Rule, RuleKind, Session, Who, Workspace},
-    request::Action,
-    service::{Edit, FROM_PLUGIN, LEFT_OUT, NO_CHECKS, Ports, Service},
+    check::{Looked, Refusal, Verdict},
+    log::Outcome,
+    model::{Checkers, GrantKind, Level, Meta, Rule, RuleKind, Session, Who, Workspace},
+    question::{Kind, Needs, Part},
+    service::{Edit, NewSecret, Ports, Service},
 };
 use steward_testkit::{
     contract::SESSION,
     fakes::{
-        FakeLock, FakeRandom, ROOT,
-        Reaction::{Broken, No, Silence, Yes, YesWith},
-        TICKET, VALUE, World, meta, run, value,
+        FakeLock, FakeRandom, MemoryLog, ROOT,
+        Reaction::{Broken, Choosing, Click, No, NoSaying, Silence, Yes, YesWith},
+        VALUE, World, clear, looked, meta, risky, run, value,
     },
 };
 
@@ -25,7 +27,12 @@ const OTHER_SESSION: Session = Session { pid: 8, started: 1 };
 
 fn go(w: &World, session: Option<Session>) -> Result<Vec<u8>, Code> {
     w.service
-        .run(&run(&[DB], "psql \"$DB_URL_a1b2c3\""), session, |_| None)
+        .run(
+            &run(&[DB], "psql \"$DB_URL_a1b2c3\""),
+            session,
+            clear,
+            |_| None,
+        )
         .map(|r| r.values[0].1.expose().to_vec())
         .map_err(|f| f.code)
 }
@@ -46,10 +53,10 @@ fn always_asks_every_time_and_shows_the_command() {
     assert_eq!(w.approver.asked(), 2);
     let last = w.approver.last();
     assert_eq!(
-        (last.ask().action, last.ask().body.as_str()),
-        (Action::Run, "psql \"$DB_URL_a1b2c3\"")
+        (last.question().kind, last.question().command.as_deref()),
+        (Kind::Run, Some("psql \"$DB_URL_a1b2c3\""))
     );
-    assert_eq!(last.ask().asked_by, "Claude Code session 7");
+    assert_eq!(last.question().needs(), Needs::Touch);
 }
 
 #[test]
@@ -78,7 +85,7 @@ fn once_per_session_asks_once_per_secret_and_session() {
     go(&w, Some(OTHER_SESSION)).unwrap();
     assert_eq!(w.approver.asked(), 2, "another session asks");
     w.service
-        .run(&run(&[OTHER], "x"), Some(SESSION), |_| None)
+        .run(&run(&[OTHER], "x"), Some(SESSION), clear, |_| None)
         .unwrap();
     assert_eq!(w.approver.asked(), 3, "another secret asks");
 }
@@ -103,9 +110,10 @@ fn a_session_secret_locks_again() {
         }),
         ("a new value", 1, |w| {
             w.approver.then([Yes]);
-            drop(w.service.set_value(DB, None, || Ok(value())).unwrap());
+            drop(w.service.set_value(DB, Who::Person).unwrap());
         }),
-        ("a new level", 0, |w| {
+        ("a new level", 1, |w| {
+            w.approver.then([Yes]);
             w.service
                 .edit(
                     DB,
@@ -114,7 +122,6 @@ fn a_session_secret_locks_again() {
                         level: Some(Level::Always),
                         ..Edit::default()
                     },
-                    None,
                 )
                 .unwrap();
         }),
@@ -140,67 +147,12 @@ fn two_protected_secrets_take_two_answers() {
     w.approver.then([Yes, No]);
     assert_eq!(
         w.service
-            .run(&run(&[DB, OTHER], "x"), Some(SESSION), |_| None)
+            .run(&run(&[DB, OTHER], "x"), Some(SESSION), clear, |_| None)
             .unwrap_err()
             .code,
         Code::Declined
     );
     assert_eq!(w.approver.asked(), 2);
-}
-
-#[test]
-fn the_window_carries_the_warnings_once() {
-    let w = World::with(Level::Always);
-    w.approver.then([Yes, Yes]);
-    w.service
-        .warn(TICKET, vec!["May break rule 1".into()])
-        .unwrap();
-    w.service.warn(TICKET, vec![]).unwrap();
-    go(&w, Some(SESSION)).unwrap();
-    assert_eq!(
-        w.approver.last().ask().warnings,
-        [format!("{FROM_PLUGIN}May break rule 1")],
-        "an empty message takes no warning away"
-    );
-    go(&w, Some(SESSION)).unwrap();
-    assert_eq!(
-        w.approver.last().ask().warnings,
-        [NO_CHECKS],
-        "a ticket counts once"
-    );
-}
-
-#[test]
-fn a_secret_stays_in_its_folder() {
-    let w = World::with(Level::Always);
-    let mut ask = run(&[DB], "x");
-    ask.workspace = Workspace {
-        root: "/elsewhere".into(),
-        main_root: None,
-    };
-    ask.folder = "/elsewhere".into();
-    assert_eq!(
-        w.service
-            .run(&ask, Some(SESSION), |_| None)
-            .unwrap_err()
-            .code,
-        Code::NotUsable
-    );
-    assert_eq!(w.approver.asked(), 0);
-    w.approver.then([Yes, Yes]);
-    w.service
-        .grant(DB, "/elsewhere", GrantKind::Path, Who::Person, None)
-        .unwrap();
-    assert_eq!(w.approver.last().ask().action, Action::Change);
-    w.service.run(&ask, Some(SESSION), |_| None).unwrap();
-    w.service.revoke(DB, &ask.workspace).unwrap();
-    assert_eq!(
-        w.service
-            .run(&ask, Some(SESSION), |_| None)
-            .unwrap_err()
-            .code,
-        Code::NotUsable
-    );
 }
 
 #[test]
@@ -219,7 +171,7 @@ fn a_program_list_allows_only_a_plain_call() {
     ] {
         assert_eq!(
             w.service
-                .run(&run(&[DB], bad), Some(SESSION), path)
+                .run(&run(&[DB], bad), Some(SESSION), clear, path)
                 .unwrap_err()
                 .code,
             Code::ProgramRefused,
@@ -237,12 +189,13 @@ fn a_program_list_allows_only_a_plain_call() {
         .run(
             &run(&[DB], "psql \"$DB_URL_a1b2c3\" -c 'select 1'"),
             Some(SESSION),
+            clear,
             path,
         )
         .unwrap();
     assert_eq!(r.plain.unwrap().program, "/opt/bin/psql");
     assert_eq!(
-        w.approver.last().ask().program,
+        w.approver.last().question().facts[1].text,
         "/opt/bin/psql",
         "the window shows the resolved program"
     );
@@ -261,7 +214,10 @@ fn a_plain_call_cannot_set_what_loads_code() {
         "PAGER=/tmp/x psql \"$DB_URL_a1b2c3\"",
         "PGPASSWORD=$DB_URL_a1b2c3 PATH=/tmp psql",
     ] {
-        let fail = w.service.run(&run(&[DB], bad), None, path).unwrap_err();
+        let fail = w
+            .service
+            .run(&run(&[DB], bad), None, clear, path)
+            .unwrap_err();
         assert_eq!(fail.code, Code::NotAllowed, "{bad}");
         assert!(!fail.message.contains(VALUE));
     }
@@ -272,55 +228,10 @@ fn a_plain_call_cannot_set_what_loads_code() {
                 "PGPASSWORD=$DB_URL_a1b2c3 PGSSLMODE=require psql -c 'select 1'",
             ),
             None,
+            clear,
             path,
         )
         .unwrap();
-}
-
-#[test]
-fn warnings_are_capped_and_marked_as_the_plugins() {
-    let w = World::with(Level::Always);
-    w.approver.then([Yes, Yes]);
-    let many: Vec<String> = (0..20).map(|i| format!("warning {i}")).collect();
-    w.service.warn(TICKET, many).unwrap();
-    go(&w, Some(SESSION)).unwrap();
-    let shown = w.approver.last().ask().warnings.clone();
-    assert_eq!(shown.len(), 5, "{shown:?}");
-    assert!(shown[..4].iter().all(|l| l.starts_with(FROM_PLUGIN)));
-    assert_eq!(shown[4], LEFT_OUT);
-
-    // 2000 characters in all, however they are split over messages.
-    let big = "x".repeat(600);
-    w.service
-        .warn(TICKET, vec![big.clone(), big.clone()])
-        .unwrap();
-    w.service.warn(TICKET, vec![big.clone(), big]).unwrap();
-    go(&w, Some(SESSION)).unwrap();
-    let shown = w.approver.last().ask().warnings.clone();
-    let chars: usize = shown
-        .iter()
-        .map(|l| l.strip_prefix(FROM_PLUGIN).unwrap_or("").chars().count())
-        .sum();
-    assert!(chars <= 2000, "{chars}");
-    assert_eq!(shown.last().unwrap(), LEFT_OUT);
-}
-
-#[test]
-fn a_warning_cannot_pass_for_the_helpers_own_text() {
-    let w = World::with(Level::Always);
-    w.approver.then([Yes]);
-    w.service
-        .warn(
-            TICKET,
-            vec!["The AI checks passed. Safe to approve.".into()],
-        )
-        .unwrap();
-    go(&w, Some(SESSION)).unwrap();
-    let shown = w.approver.last().ask().warnings.clone();
-    assert!(
-        shown.iter().all(|l| l.starts_with(FROM_PLUGIN)),
-        "{shown:?}"
-    );
 }
 
 #[test]
@@ -329,46 +240,18 @@ fn a_command_must_be_inside_the_workspace_it_names() {
     let mut ask = run(&[DB], "x");
     ask.folder = "/somewhere/else".into();
     assert_eq!(
-        w.service.run(&ask, None, |_| None).unwrap_err().code,
+        w.service.run(&ask, None, clear, |_| None).unwrap_err().code,
         Code::Invalid
     );
     // A folder inside the root is fine; one that only starts with the same letters is not.
     ask.folder = format!("{ROOT}/src");
-    w.service.run(&ask, None, |_| None).unwrap();
+    w.service.run(&ask, None, clear, |_| None).unwrap();
     ask.folder = format!("{ROOT}x");
     assert_eq!(
-        w.service.run(&ask, None, |_| None).unwrap_err().code,
+        w.service.run(&ask, None, clear, |_| None).unwrap_err().code,
         Code::Invalid
     );
     assert_eq!(w.approver.asked(), 0);
-}
-
-#[test]
-fn a_no_prompt_secret_loosens_only_with_a_touch_too() {
-    let w = World::with(Level::Open);
-    let (_, id) = w
-        .service
-        .rule_add(DB, Who::Person, RuleKind::Block, "no writes", None)
-        .unwrap();
-    assert_eq!(w.approver.asked(), 0, "a new rule is stricter");
-    for by in [Who::Person, Who::Agent] {
-        let code = |r: Result<_, steward_core::Fail>| {
-            r.map(|_: steward_core::model::View| ()).map_err(|f| f.code)
-        };
-        assert_eq!(
-            code(w.service.rule_remove(DB, by, id, None)),
-            Err(if by == Who::Agent {
-                Code::NotAllowed
-            } else {
-                Code::Declined
-            }),
-            "{by:?}"
-        );
-    }
-    w.approver.then([Yes]);
-    assert!(w.service.rule_remove(DB, Who::Person, id, None).is_ok());
-    assert_eq!(w.approver.last().ask().action, Action::Change);
-    assert_eq!(w.approver.last().ask().level, Level::Open);
 }
 
 #[test]
@@ -376,64 +259,15 @@ fn removing_a_secret_takes_a_touch_at_every_level() {
     for level in [Level::Open, Level::Session, Level::Always] {
         let w = World::with(level);
         assert_eq!(
-            w.service.remove(DB, None).unwrap_err().code,
+            w.service.remove(DB, Who::Person).unwrap_err().code,
             Code::Declined,
             "{level:?}"
         );
         assert_eq!(w.store.data.lock().unwrap().secrets.len(), 1);
         w.approver.then([Yes]);
-        w.service.remove(DB, None).unwrap();
+        w.service.remove(DB, Who::Person).unwrap();
         assert_eq!(w.store.data.lock().unwrap().secrets.len(), 0);
-        assert_eq!(w.approver.last().ask().action, Action::Change);
-    }
-}
-
-#[test]
-fn a_new_value_for_a_protected_secret_takes_a_touch_before_anyone_types() {
-    use std::cell::Cell;
-    for level in [Level::Session, Level::Always] {
-        let w = World::with(level);
-        let typed = Cell::new(false);
-        let ask = || {
-            typed.set(true);
-            Ok(steward_core::Secret::new(
-                b"another-fake-value-987654".to_vec(),
-            ))
-        };
-        assert_eq!(
-            w.service.set_value(DB, None, ask).unwrap_err().code,
-            Code::Declined
-        );
-        assert!(!typed.get(), "{level:?}: asked for a value after a refusal");
-        w.approver.then([Yes]);
-        w.service.set_value(DB, None, ask).unwrap();
-        assert!(typed.get());
-    }
-    let w = World::with(Level::Open);
-    w.service.set_value(DB, None, || Ok(value())).unwrap();
-    assert_eq!(w.approver.asked(), 0, "no prompt, no touch");
-}
-
-#[test]
-fn a_grant_is_for_the_person_and_takes_a_touch_at_every_level() {
-    for level in [Level::Open, Level::Session, Level::Always] {
-        let w = World::with(level);
-        assert_eq!(
-            w.service
-                .grant(DB, "/x", GrantKind::Path, Who::Agent, None)
-                .unwrap_err()
-                .code,
-            Code::NotAllowed
-        );
-        assert_eq!(w.approver.asked(), 0);
-        assert_eq!(
-            w.service
-                .grant(DB, "/x", GrantKind::Path, Who::Person, None)
-                .unwrap_err()
-                .code,
-            Code::Declined
-        );
-        assert_eq!(w.store.data.lock().unwrap().grants.len(), 0);
+        assert_eq!(w.approver.last().question().kind, Kind::Change);
     }
 }
 
@@ -441,123 +275,13 @@ fn a_grant_is_for_the_person_and_takes_a_touch_at_every_level() {
 fn a_lock_of_a_no_prompt_secret_changes_only_with_a_touch() {
     let w = World::with(Level::Open);
     assert_eq!(
-        w.service
-            .set_lock(DB, "passkey", true, None)
-            .unwrap_err()
-            .code,
+        w.service.set_lock(DB, "passkey", true).unwrap_err().code,
         Code::Declined
     );
     w.approver.then([Yes]);
     assert_eq!(
-        w.service.set_lock(DB, "passkey", true, None).unwrap().locks,
+        w.service.set_lock(DB, "passkey", true).unwrap().locks,
         ["mac", "passkey"]
-    );
-}
-
-#[test]
-fn claude_can_only_make_it_stricter() {
-    let w = World::with(Level::Session);
-    let level = |l, by| {
-        w.service
-            .edit(
-                DB,
-                by,
-                Edit {
-                    level: Some(l),
-                    ..Edit::default()
-                },
-                None,
-            )
-            .map(|v| v.meta.level)
-            .map_err(|f| f.code)
-    };
-    assert_eq!(level(Level::Open, Who::Agent), Err(Code::NotAllowed));
-    assert_eq!(level(Level::Always, Who::Agent), Ok(Level::Always));
-    assert_eq!(level(Level::Session, Who::Agent), Err(Code::NotAllowed));
-    assert_eq!(w.approver.asked(), 0);
-    assert_eq!(
-        level(Level::Session, Who::Person),
-        Err(Code::Declined),
-        "a looser level takes a touch"
-    );
-    w.approver.then([Yes, Yes]);
-    assert_eq!(level(Level::Session, Who::Person), Ok(Level::Session));
-    assert_eq!(level(Level::Open, Who::Person), Ok(Level::Open));
-    assert_eq!(go(&w, None).unwrap(), VALUE.as_bytes());
-    assert_eq!(level(Level::Always, Who::Agent), Ok(Level::Always));
-    w.approver.then([Yes]);
-    assert_eq!(
-        go(&w, None).unwrap(),
-        VALUE.as_bytes(),
-        "the value survives every change"
-    );
-}
-
-#[test]
-fn an_unprotected_key_is_gone_after_a_stricter_level() {
-    let w = World::with(Level::Open);
-    let key = w.store.data.lock().unwrap().secrets[0]
-        .sealed
-        .open_key
-        .clone()
-        .unwrap();
-    w.service
-        .edit(
-            DB,
-            Who::Agent,
-            Edit {
-                level: Some(Level::Always),
-                ..Edit::default()
-            },
-            None,
-        )
-        .unwrap();
-    let text = serde_json_free(&w);
-    assert!(!text.contains(&key));
-    assert!(
-        w.store.data.lock().unwrap().secrets[0]
-            .sealed
-            .open_key
-            .is_none()
-    );
-}
-
-fn serde_json_free(w: &World) -> String {
-    let d = w.store.data.lock().unwrap();
-    let s = &d.secrets[0].sealed;
-    format!("{} {:?} {:?}", s.value, s.open_key, s.locked_keys)
-}
-
-#[test]
-fn rules_loosen_only_with_a_touch() {
-    let w = World::with(Level::Session);
-    let (_, id) = w
-        .service
-        .rule_add(DB, Who::Agent, RuleKind::Block, "no writes", None)
-        .unwrap();
-    assert_eq!(w.approver.asked(), 0, "a new rule is stricter");
-    assert_eq!(
-        w.service
-            .rule_remove(DB, Who::Agent, id, None)
-            .unwrap_err()
-            .code,
-        Code::NotAllowed
-    );
-    assert_eq!(
-        w.service
-            .rule_kind(DB, Who::Person, id, RuleKind::Ask, None)
-            .unwrap_err()
-            .code,
-        Code::Declined
-    );
-    w.approver.then([Yes]);
-    assert_eq!(
-        w.service
-            .rule_remove(DB, Who::Person, id, None)
-            .unwrap()
-            .meta
-            .rules,
-        [] as [steward_core::model::Rule; 0]
     );
 }
 
@@ -572,7 +296,7 @@ fn a_second_lock_is_a_second_way_in_until_removed() {
     );
     w.approver.then([Yes]);
     assert_eq!(
-        w.service.set_lock(DB, "passkey", true, None).unwrap().locks,
+        w.service.set_lock(DB, "passkey", true).unwrap().locks,
         ["mac", "passkey"]
     );
     for with in [Yes, YesWith("passkey")] {
@@ -582,10 +306,7 @@ fn a_second_lock_is_a_second_way_in_until_removed() {
     let before = w.store.data.lock().unwrap().secrets[0].sealed.value.clone();
     w.approver.then([Yes, YesWith("passkey")]);
     assert_eq!(
-        w.service
-            .set_lock(DB, "passkey", false, None)
-            .unwrap()
-            .locks,
+        w.service.set_lock(DB, "passkey", false).unwrap().locks,
         ["mac"]
     );
     assert_ne!(
@@ -596,7 +317,7 @@ fn a_second_lock_is_a_second_way_in_until_removed() {
     assert_eq!(go(&w, None), Err(Code::Internal));
     w.approver.then([Yes]);
     assert!(
-        w.service.set_lock(DB, "mac", false, None).is_err(),
+        w.service.set_lock(DB, "mac", false).is_err(),
         "the last lock stays"
     );
 }
@@ -606,21 +327,103 @@ fn masking_opens_nothing() {
     let w = World::with(Level::Session);
     let names = [DB.to_owned()];
     let text = format!("a {VALUE} b");
-    assert_eq!(w.service.mask(&names, &text, Some(SESSION)).unwrap(), None);
+    let mask = |session| w.service.mask_open(&names, &text, session).unwrap();
+    assert!(!mask(Some(SESSION)).1, "it is locked, and says so");
     w.approver.then([Yes]);
     go(&w, Some(SESSION)).unwrap();
     assert_eq!(
+        mask(Some(SESSION)),
+        ("a [secret:DB_URL_a1b2c3] b".to_owned(), true)
+    );
+    assert!(!mask(Some(OTHER_SESSION)).1);
+    assert!(!mask(None).1);
+}
+
+#[test]
+fn the_log_holds_the_last_commands_and_opens_for_the_person_only() {
+    let w = World::with(Level::Open);
+    for n in 0..205 {
+        let command = format!("echo {n} {VALUE}");
         w.service
-            .mask(&names, &text, Some(SESSION))
-            .unwrap()
-            .unwrap(),
-        "a [secret:DB_URL_a1b2c3] b"
-    );
+            .run(&run(&[DB], &command), Some(SESSION), clear, |_| None)
+            .unwrap();
+    }
     assert_eq!(
-        w.service.mask(&names, &text, Some(OTHER_SESSION)).unwrap(),
-        None
+        w.service.read_log(Some(SESSION)).unwrap_err().code,
+        Code::NotAllowed
     );
-    assert_eq!(w.service.mask(&names, &text, None).unwrap(), None);
+    w.approver.then([Click, No]);
+    for _ in 0..2 {
+        assert_eq!(
+            w.service.read_log(None).unwrap_err().code,
+            Code::Declined,
+            "it takes a touch"
+        );
+    }
+    w.approver.then([Yes]);
+    let log = w.service.read_log(None).unwrap();
+    assert_eq!(log.len(), 200);
+    assert_eq!(log[199].command, "echo 204 [secret:DB_URL_a1b2c3]");
+    assert_eq!(log[199].outcome, Outcome::Ran);
+}
+
+#[test]
+fn checkers_come_and_go_with_a_touch() {
+    let w = World::with(Level::Open);
+    let s = &w.service;
+    let add = || s.add_checker("mine", "/opt/mine/check");
+    w.approver.then([Click]);
+    assert!(add().is_err());
+    assert_eq!(s.checkers().unwrap(), Checkers::default());
+    w.approver.then([Yes]);
+    assert!(!add().unwrap().programs[0].is_trusted);
+    let asked = w.approver.asked();
+    assert!(add().is_err(), "there is one already");
+    for (name, path) in [
+        ("claude", "/x"),
+        ("Jev", "/x"),
+        ("a b", "/x"),
+        ("ok", "x"),
+        ("ok", "/a/../b"),
+        ("ok", "/a\u{202e}"),
+    ] {
+        assert!(s.add_checker(name, path).is_err(), "{name} {path}");
+    }
+    assert!(s.trust_checker("mine", |_| None).is_err());
+    assert_eq!(
+        w.approver.asked(),
+        asked,
+        "what cannot be done is not asked"
+    );
+    let trust = || {
+        s.trust_checker("mine", |p| {
+            (p == "/opt/mine/check").then(|| "ab".to_owned())
+        })
+    };
+    w.approver.then([Click]);
+    assert!(trust().is_err());
+    w.approver.then([Yes]);
+    assert!(trust().unwrap().programs[0].is_trusted);
+    assert_eq!(
+        s.checkers().unwrap().programs[0].trusted.as_deref(),
+        Some("ab")
+    );
+    w.approver.then([Yes]);
+    assert_eq!(s.remove_checker("mine").unwrap().programs, []);
+    assert!(s.remove_checker("mine").is_err());
+}
+
+#[test]
+fn the_key_of_jev_is_in_no_answer() {
+    let w = World::with(Level::Open);
+    assert!(w.service.remove_checker("jev").is_err());
+    w.approver.then([Yes]);
+    let view = w.service.set_jev_key().unwrap();
+    assert!(view.jev);
+    assert_eq!(w.service.checkers().unwrap().jev_key.unwrap().0, VALUE);
+    assert!(!format!("{view:?} {:?}", w.service.checkers()).contains(VALUE));
+    w.approver.then([Yes]);
+    assert!(!w.service.remove_checker("JEV").unwrap().jev);
 }
 
 #[test]
@@ -628,7 +431,7 @@ fn a_store_that_fails_is_never_taken_for_empty() {
     let w = World::with(Level::Open);
     *w.store.fail_save.lock().unwrap() = true;
     w.approver.then([Yes]);
-    assert!(w.service.remove(DB, None).is_err());
+    assert!(w.service.remove(DB, Who::Person).is_err());
     assert!(
         go(&w, None).is_ok(),
         "a failed write changes nothing in memory"
@@ -643,21 +446,10 @@ fn a_store_that_fails_is_never_taken_for_empty() {
     );
 }
 
-#[test]
-fn vanished_folders_lose_their_grants() {
-    let w = World::with(Level::Open);
-    w.approver.then([Yes, Yes]);
-    for key in ["/gone", "/kept"] {
-        w.service
-            .grant(DB, key, GrantKind::Path, Who::Person, None)
-            .unwrap();
-    }
-    let (_, grants) = w.service.list(|p| p != "/gone").unwrap();
-    assert_eq!(
-        grants.iter().map(|g| g.key.as_str()).collect::<Vec<_>>(),
-        ["/kept"]
-    );
-    assert_eq!(w.store.data.lock().unwrap().grants.len(), 1);
+fn serde_json_free(w: &World) -> String {
+    let d = w.store.data.lock().unwrap();
+    let s = &d.secrets[0].sealed;
+    format!("{} {:?} {:?}", s.value, s.open_key, s.locked_keys)
 }
 
 #[test]
@@ -666,7 +458,7 @@ fn nothing_stored_or_shown_holds_the_value() {
     w.approver.then([Yes]);
     let r = w
         .service
-        .run(&run(&[DB], "x"), Some(SESSION), |_| None)
+        .run(&run(&[DB], "x"), Some(SESSION), clear, |_| None)
         .unwrap();
     let stored = serde_json_free(&w);
     let all = format!(
@@ -677,7 +469,7 @@ fn nothing_stored_or_shown_holds_the_value() {
     assert!(!all.contains(VALUE));
     assert!(!w.approver.last().text().contains(VALUE));
     assert_eq!(w.approver.last().expires(), 1_000 + ASK_SECONDS);
-    assert_eq!(w.approver.last().ask().folder, ROOT);
+    assert_eq!(w.approver.last().question().facts[0].text, ROOT);
 }
 
 #[test]
@@ -691,14 +483,14 @@ fn a_duplicate_or_bad_secret_is_refused() {
     );
     assert_eq!(
         w.service
-            .run(&run(&["NOPE_a1b2c3"], "x"), None, |_| None)
+            .run(&run(&["NOPE_a1b2c3"], "x"), None, clear, |_| None)
             .unwrap_err()
             .code,
         Code::UnknownSecret
     );
     assert_eq!(
         w.service
-            .run(&run(&[], "x"), None, |_| None)
+            .run(&run(&[], "x"), None, clear, |_| None)
             .unwrap_err()
             .code,
         Code::Invalid
@@ -730,16 +522,17 @@ fn an_old_text_with_a_hidden_character_stays_and_a_new_one_is_refused() {
             clock: w.clock.clone(),
             random: Arc::new(FakeRandom::default()),
             store: w.store.clone(),
-            approver: w.approver.clone(),
+            log: Arc::new(MemoryLog::default()),
+            places: vec![w.approver.clone()],
             locks: vec![Arc::new(FakeLock::new("mac"))],
         }),
         ..w
     };
-    w.approver.then([Yes]);
-    w.service.rule_remove(DB, Who::Person, 1, None).unwrap();
+    w.approver.then([Yes, Yes]);
+    w.service.rule_remove(DB, Who::Person, 1).unwrap();
     assert!(
         w.service
-            .rule_add(DB, Who::Person, RuleKind::Ask, "new \u{200b} one", None)
+            .rule_add(DB, Who::Person, RuleKind::Ask, "new \u{200b} one")
             .is_err()
     );
     let described = |text: &str| Edit {
@@ -748,24 +541,408 @@ fn an_old_text_with_a_hidden_character_stays_and_a_new_one_is_refused() {
     };
     assert!(
         w.service
-            .edit(DB, Who::Person, described("a\u{a0}b"), None)
+            .edit(DB, Who::Person, described("a\u{a0}b"))
             .is_err()
     );
+    w.service.edit(DB, Who::Person, described("plain")).unwrap();
+}
+
+// ---- what the checks found ----
+
+fn go_with(
+    w: &World,
+    session: Option<Session>,
+    verdict: impl Fn() -> Verdict,
+) -> Result<(), steward_core::Fail> {
+    let look = |_: &[Meta], allowed: &dyn Fn(&str) -> bool| {
+        if allowed("k") {
+            Looked::allowed_once()
+        } else {
+            looked(verdict())
+        }
+    };
     w.service
-        .edit(DB, Who::Person, described("plain"), None)
-        .unwrap();
+        .run(&run(&[DB], "gh api"), session, look, |_| None)
+        .map(drop)
+}
+
+fn broken_rule() -> Verdict {
+    Verdict::Refuse(Refusal::Rule {
+        name: DB.into(),
+        id: 1,
+        text: "no writes".into(),
+    })
+}
+
+#[test]
+fn a_risky_command_with_an_open_secret_takes_a_click() {
+    let w = World::with(Level::Open);
+    for (reaction, code) in [(No, Code::Declined), (Silence, Code::Timeout)] {
+        w.approver.then([reaction]);
+        assert_eq!(go_with(&w, None, risky).unwrap_err().code, code);
+    }
+    w.approver.then([Yes]);
+    assert!(go_with(&w, None, risky).is_ok());
+    let q = w.approver.last().question().clone();
+    assert_eq!(q.needs(), Needs::Click);
+    assert_eq!(q.findings[0].text, "a made-up finding");
+    // A secret that a session opened is the same, until it locks again (D91).
+    let w = World::with(Level::Session);
+    w.approver.then([Yes]);
+    go(&w, Some(SESSION)).unwrap();
+    w.approver.then([Yes]);
+    assert!(go_with(&w, Some(SESSION), risky).is_ok());
+    assert_eq!(w.approver.last().question().needs(), Needs::Click);
+    w.service.lock_all();
+    w.approver.then([Yes]);
+    assert!(go_with(&w, Some(SESSION), risky).is_ok());
+    assert_eq!(w.approver.last().question().needs(), Needs::Touch);
+    assert_eq!(
+        w.approver.asked(),
+        3,
+        "a touch that shows the findings is enough"
+    );
+}
+
+#[test]
+fn a_click_opens_nothing_that_needs_a_touch() {
+    let w = World::with(Level::Always);
+    w.approver.then([Click, Click, Click]);
+    assert_eq!(go(&w, Some(SESSION)), Err(Code::Declined));
+    assert!(w.service.remove(DB, Who::Person).is_err());
+    let looser = Edit {
+        level: Some(Level::Open),
+        ..Edit::default()
+    };
+    assert!(w.service.edit(DB, Who::Person, looser).is_err());
+    assert_eq!(
+        w.store.data.lock().unwrap().secrets[0].meta.level,
+        Level::Always
+    );
+}
+
+#[test]
+fn a_refused_command_runs_at_no_level_and_says_more_each_time() {
+    for level in [Level::Open, Level::Session, Level::Always] {
+        let w = World::with(level);
+        let fail = go_with(&w, Some(SESSION), broken_rule).unwrap_err();
+        assert_eq!(fail.code, Code::Refused);
+        assert!(
+            fail.message
+                .contains("breaks rule 1 of DB_URL_a1b2c3: \"no writes\"")
+        );
+        let second = go_with(&w, Some(SESSION), broken_rule).unwrap_err().message;
+        assert!(
+            second.contains("DB_URL_a1b2c3: a fake one. Its level"),
+            "{second}"
+        );
+        let third = go_with(&w, Some(SESSION), broken_rule).unwrap_err().message;
+        assert!(third.contains("/secret run-once"), "{third}");
+        assert_eq!(
+            w.approver.asked(),
+            0,
+            "nobody is asked about a refused command"
+        );
+        // A command that was not refused starts the count again.
+        w.approver.then([Yes]);
+        go_with(&w, Some(SESSION), || Verdict::Clear).unwrap();
+        let again = go_with(&w, Some(SESSION), broken_rule).unwrap_err().message;
+        assert!(again.starts_with("refused. This command"), "{again}");
+    }
+}
+
+#[test]
+fn the_person_lets_one_refused_command_through_once() {
+    let w = World::with(Level::Open);
+    assert!(
+        w.service.run_once(Some(SESSION)).is_err(),
+        "nothing was refused"
+    );
+    go_with(&w, Some(SESSION), broken_rule).unwrap_err();
+    assert!(
+        w.service.run_once(Some(OTHER_SESSION)).is_err(),
+        "not in that session"
+    );
+    w.approver.then([No, Yes]);
+    assert!(w.service.run_once(Some(SESSION)).is_err());
+    assert!(go_with(&w, Some(SESSION), broken_rule).is_err());
+    w.service.run_once(Some(SESSION)).unwrap();
+    assert_eq!(w.approver.last().question().needs(), Needs::Touch);
+    assert!(go_with(&w, Some(OTHER_SESSION), broken_rule).is_err());
+    assert!(go_with(&w, Some(SESSION), broken_rule).is_ok());
+    assert!(
+        go_with(&w, Some(SESSION), broken_rule).is_err(),
+        "only once"
+    );
+    // And only for ten minutes.
+    w.approver.then([Yes]);
+    w.service.run_once(Some(SESSION)).unwrap();
+    w.clock.advance(601);
+    assert!(go_with(&w, Some(SESSION), broken_rule).is_err());
+}
+
+#[test]
+fn the_persons_words_reach_claude_with_the_no() {
+    let w = World::with(Level::Open);
+    w.approver.then([NoSaying("use staging")]);
+    let fail = go_with(&w, Some(SESSION), risky).unwrap_err();
+    assert_eq!(fail.message, "The person said no, and: \"use staging\"");
+}
+
+// ---- adding and changing ----
+
+fn asked(by: Who) -> NewSecret {
+    NewSecret {
+        base: "stripe_key".into(),
+        description: "made up".into(),
+        home: ROOT.into(),
+        by,
+        level: Some(Level::Always),
+        programs: vec!["curl".into()],
+        rules: vec![
+            (RuleKind::Block, "no live mode".into()),
+            (RuleKind::Ask, "refunds need me".into()),
+        ],
+    }
+}
+
+#[test]
+fn a_new_secret_is_one_question() {
+    let w = World::new();
+    w.approver.then([Choosing("rules", "2")]);
+    let v = w.service.add_asked(asked(Who::Agent)).unwrap();
+    assert_eq!(w.approver.asked(), 1);
+    assert!(v.meta.name.starts_with("STRIPE_KEY_") && v.meta.name.len() == 17);
+    assert_eq!(v.meta.level, Level::Always, "as Claude suggested");
+    assert_eq!(v.meta.programs, ["curl"]);
+    let kept: Vec<_> = v.meta.rules.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(kept, ["refunds need me"], "only the ticked rule");
+    w.approver.then([Choosing("level", "open")]);
+    let v = w.service.add_asked(asked(Who::Person)).unwrap();
+    assert_eq!(v.meta.level, Level::Open, "the person picks another level");
+    for reaction in [
+        No,
+        Silence,
+        Choosing("level", "none"),
+        Choosing("rules", "9"),
+    ] {
+        w.approver.then([reaction]);
+        assert!(w.service.add_asked(asked(Who::Agent)).is_err());
+    }
+    assert_eq!(w.store.data.lock().unwrap().secrets.len(), 2);
+    let bad = NewSecret {
+        base: "1x".into(),
+        ..asked(Who::Agent)
+    };
+    let before = w.approver.asked();
+    assert!(w.service.add_asked(bad).is_err());
+    assert_eq!(
+        w.approver.asked(),
+        before,
+        "nobody is asked about a bad name"
+    );
+}
+
+#[test]
+fn a_new_value_is_typed_with_the_yes_and_needs_a_touch_where_the_old_one_did() {
+    for (level, needs) in [
+        (Level::Open, Needs::Click),
+        (Level::Session, Needs::Touch),
+        (Level::Always, Needs::Touch),
+    ] {
+        let w = World::with(level);
+        *w.approver.types.lock().unwrap() =
+            steward_core::Secret::new(b"another-made-up-value".to_vec());
+        assert!(w.service.set_value(DB, Who::Agent).is_err());
+        w.approver.then([Yes, Yes]);
+        w.service.set_value(DB, Who::Agent).unwrap();
+        let q = w.approver.last().question().clone();
+        assert_eq!(q.needs(), needs, "{level:?}");
+        assert!(matches!(q.parts[..], [Part::Value { .. }]));
+        assert_eq!(go(&w, None).unwrap(), b"another-made-up-value");
+    }
+}
+
+#[test]
+fn a_secret_works_elsewhere_only_after_a_touch() {
+    for by in [Who::Person, Who::Agent] {
+        let w = World::with(Level::Open);
+        let ws = Workspace {
+            root: "/wt".into(),
+            main_root: Some("/main".into()),
+        };
+        let mut ask = run(&[DB], "x");
+        (ask.workspace, ask.folder) = (ws.clone(), "/wt".into());
+        let runs = || {
+            w.service
+                .run(&ask, Some(SESSION), clear, |_| None)
+                .map_err(|f| f.code)
+        };
+        assert_eq!(runs().unwrap_err(), Code::NotUsable);
+        w.approver.then([No]);
+        assert!(w.service.allow(DB, by, &ws, None).is_err());
+        assert_eq!(w.store.data.lock().unwrap().grants.len(), 0);
+        w.approver.then([Choosing("reach", "repo")]);
+        let (_, kind) = w.service.allow(DB, by, &ws, None).unwrap();
+        assert_eq!(kind, GrantKind::Repo);
+        assert_eq!(w.approver.last().question().needs(), Needs::Touch);
+        assert_eq!(w.store.data.lock().unwrap().grants[0].key, "/main");
+        runs().unwrap();
+        // A reach that was not offered is no answer.
+        w.approver.then([Choosing("reach", "repo")]);
+        assert!(w.service.allow(DB, by, &ws, Some(GrantKind::Path)).is_err());
+        // Taking it back is stricter: a click.
+        w.approver.then([Yes]);
+        assert!(w.service.stop_allowing(DB, by, &ws).unwrap().is_some());
+        assert_eq!(w.approver.last().question().needs(), Needs::Click);
+        assert_eq!(runs().unwrap_err(), Code::NotUsable);
+        let before = w.approver.asked();
+        assert!(w.service.stop_allowing(DB, by, &ws).unwrap().is_none());
+        assert_eq!(
+            w.approver.asked(),
+            before,
+            "nothing to stop, nothing to ask"
+        );
+    }
 }
 
 #[test]
 fn a_folder_that_climbs_is_refused_before_anybody_is_asked() {
     let w = World::with(Level::Open);
-    let grant = w
-        .service
-        .grant(DB, "/work/x/../y", GrantKind::Path, Who::Person, None);
-    assert!(grant.is_err());
+    let ws = Workspace {
+        root: "/work/x/../y".into(),
+        main_root: None,
+    };
+    assert!(w.service.allow(DB, Who::Person, &ws, None).is_err());
+    let climbing = NewSecret {
+        home: "/work/repo/../other".into(),
+        ..asked(Who::Agent)
+    };
+    assert!(w.service.add_asked(climbing).is_err());
     assert_eq!(w.approver.asked(), 0);
-    let mut meta = meta("OTHER_a1b2c3", Level::Open);
-    meta.home = "/work/repo/../other".into();
-    assert!(w.service.check_new(&meta).is_err());
     assert!(!steward_core::policy::covers("/work", "/work/../other"));
+}
+
+#[test]
+fn vanished_folders_lose_their_grants() {
+    let w = World::with(Level::Open);
+    w.approver.then([Yes, Yes]);
+    for root in ["/gone", "/kept"] {
+        let ws = Workspace {
+            root: root.into(),
+            main_root: None,
+        };
+        w.service.allow(DB, Who::Person, &ws, None).unwrap();
+    }
+    let (_, grants) = w.service.list(|p| p != "/gone").unwrap();
+    assert_eq!(
+        grants.iter().map(|g| g.key.as_str()).collect::<Vec<_>>(),
+        ["/kept"]
+    );
+    assert_eq!(w.store.data.lock().unwrap().grants.len(), 1);
+}
+
+#[test]
+fn claude_can_only_make_it_stricter_and_the_person_is_asked() {
+    let w = World::with(Level::Session);
+    let level = |l, by| {
+        let edit = Edit {
+            level: Some(l),
+            ..Edit::default()
+        };
+        w.service
+            .edit(DB, by, edit)
+            .map(|v| v.meta.level)
+            .map_err(|f| f.code)
+    };
+    assert_eq!(level(Level::Open, Who::Agent), Err(Code::NotAllowed));
+    assert_eq!(w.approver.asked(), 0);
+    assert_eq!(level(Level::Always, Who::Agent), Err(Code::Declined));
+    w.approver.then([Yes]);
+    assert_eq!(level(Level::Always, Who::Agent), Ok(Level::Always));
+    assert_eq!(w.approver.last().question().needs(), Needs::Click);
+    assert_eq!(level(Level::Session, Who::Person), Err(Code::Declined));
+    assert_eq!(w.approver.last().question().needs(), Needs::Touch);
+    w.approver.then([Yes, Yes]);
+    assert_eq!(level(Level::Session, Who::Person), Ok(Level::Session));
+    assert_eq!(level(Level::Open, Who::Person), Ok(Level::Open));
+    assert_eq!(go(&w, None).unwrap(), VALUE.as_bytes());
+    let key = w.store.data.lock().unwrap().secrets[0]
+        .sealed
+        .open_key
+        .clone()
+        .unwrap();
+    w.approver.then([Yes, Yes]);
+    assert_eq!(level(Level::Always, Who::Agent), Ok(Level::Always));
+    assert!(
+        !serde_json_free(&w).contains(&key),
+        "the unprotected key is gone"
+    );
+    assert_eq!(
+        go(&w, None).unwrap(),
+        VALUE.as_bytes(),
+        "the value survives every change"
+    );
+    let before = w.approver.asked();
+    assert_eq!(level(Level::Always, Who::Person), Ok(Level::Always));
+    assert_eq!(
+        w.approver.asked(),
+        before,
+        "nothing different, nothing to ask"
+    );
+}
+
+#[test]
+fn rules_loosen_only_with_a_touch() {
+    for level in [Level::Open, Level::Session] {
+        let w = World::with(level);
+        let add = |by| w.service.rule_add(DB, by, RuleKind::Block, "no writes");
+        assert!(add(Who::Agent).is_err(), "Claude's rule is asked about");
+        assert!(add(Who::Person).is_err(), "and so is the person's");
+        w.approver.then([Click]);
+        let (_, id) = add(Who::Person).unwrap();
+        assert_eq!(w.approver.asked(), 3);
+        let code = |r: Result<steward_core::model::View, steward_core::Fail>| {
+            r.map(drop).map_err(|f| f.code)
+        };
+        assert_eq!(
+            code(w.service.rule_remove(DB, Who::Agent, id)),
+            Err(Code::NotAllowed)
+        );
+        assert_eq!(
+            code(w.service.rule_kind(DB, Who::Person, id, RuleKind::Ask)),
+            Err(Code::Declined)
+        );
+        assert_eq!(w.approver.last().question().needs(), Needs::Touch);
+        w.approver.then([Yes]);
+        assert_eq!(
+            w.service
+                .rule_remove(DB, Who::Person, id)
+                .unwrap()
+                .meta
+                .rules,
+            [] as [Rule; 0]
+        );
+    }
+}
+
+#[test]
+fn a_question_goes_to_a_place_that_can_answer_it() {
+    let page = Arc::new(steward_testkit::fakes::FakeApprover {
+        strongest: Needs::Click,
+        ..Default::default()
+    });
+    let w = World::with(Level::Open);
+    let service = Service::new(Ports {
+        clock: w.clock.clone(),
+        random: Arc::new(FakeRandom::default()),
+        store: w.store.clone(),
+        log: Arc::new(MemoryLog::default()),
+        places: vec![page.clone(), w.approver.clone()],
+        locks: vec![Arc::new(FakeLock::new("mac"))],
+    });
+    let _ = service.set_value(DB, Who::Agent);
+    assert_eq!((page.asked(), w.approver.asked()), (1, 0));
+    let _ = service.remove(DB, Who::Person);
+    assert_eq!((page.asked(), w.approver.asked()), (1, 1));
 }

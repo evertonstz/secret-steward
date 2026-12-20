@@ -2,43 +2,47 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use crate::{
     Code, Fail, Secret,
-    approval::{Approval, Desk},
-    mask::Masker,
+    approval::{Approval, Consent, Desk, Given},
+    asks,
+    check::{Looked, Refusal, Verdict},
+    log::{LogEntry, Outcome},
     model::{
-        Data, Entry, Grant, GrantKind, Level, Meta, Rule, RuleKind, Session, View, Who, Workspace,
+        Data, Entry, Grant, GrantKind, Key, Level, Meta, Rule, RuleKind, Session, View, Who,
+        Workspace,
     },
     open::OpenValues,
     plain::{self, PlainCall},
-    plug::{Approver, Clock, Lock, Random, Store},
+    plug::{Approver, Clock, Lock, LogFile, Random, Store},
     policy,
-    request::{Action, Ask, Request},
+    question::{Filled, Finding, Needs, Question},
+    request::Request,
     seal,
-    sheet::CLAUDE,
 };
 
-const CHECK_SECONDS: u64 = 15 * 60;
-const CHECKS_MAX: usize = 500;
-/// At most this many warnings are shown, and this many characters in all: the window must stay readable, and the
-/// Touch ID control must stay in view.
-const WARNINGS_MAX: usize = 5;
-const WARNINGS_CHARS: usize = 2000;
-const WARNING_MAX: usize = 600;
-pub const NO_CHECKS: &str = "The AI checks did not run for this command.";
-/// In front of every warning that a caller sent: the helper cannot tell whether it is true, and says so.
-pub const FROM_PLUGIN: &str = "From the plugin, not checked by the helper: ";
-pub const LEFT_OUT: &str = "More warnings from the plugin were left out.";
+mod extras;
+
+/// How a Claude Code session is named in a request.
+const CLAUDE: &str = "Claude Code session ";
+/// A command let through after a refusal may run for this long (D29).
+const ALLOW_SECONDS: u64 = 10 * 60;
+const NAME_TRIES: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct Ports {
     pub clock: Arc<dyn Clock>,
     pub random: Arc<dyn Random>,
     pub store: Arc<dyn Store>,
-    pub approver: Arc<dyn Approver>,
+    pub log: Arc<dyn LogFile>,
+    /// Where the person can be asked, the preferred one first (D81).
+    pub places: Vec<Arc<dyn Approver>>,
     /// The first one protects new secrets.
     pub locks: Vec<Arc<dyn Lock>>,
 }
@@ -48,37 +52,40 @@ struct State {
     data: Option<Data>,
     open: OpenValues,
     desk: Desk,
-    /// What the plugin's checks found, by ticket, until the command runs.
-    checks: HashMap<String, Check>,
+    /// The last refused command of each session, and how many were refused in a row.
+    refused: HashMap<Option<Session>, Refused>,
+    /// Commands the person let through once.
+    allowed: Vec<Allowed>,
+}
+
+#[derive(Debug, Clone)]
+struct Refused {
+    command: String,
+    secret: String,
+    key: String,
+    refusal: Refusal,
+    is_unread: bool,
+    streak: u32,
 }
 
 #[derive(Debug)]
-struct Check {
-    warnings: Vec<String>,
-    at: u64,
-    /// Something did not fit the caps.
-    left_out: bool,
+struct Allowed {
+    session: Option<Session>,
+    command: String,
+    key: String,
+    until: u64,
 }
 
-impl Check {
-    /// What the window shows: at most `WARNINGS_MAX` lines, each marked as the plugin's.
-    fn shown(&self) -> Vec<String> {
-        let keep = if self.left_out {
-            WARNINGS_MAX - 1
-        } else {
-            WARNINGS_MAX
-        };
-        let mut out: Vec<String> = self
-            .warnings
-            .iter()
-            .take(keep)
-            .map(|w| format!("{FROM_PLUGIN}{w}"))
-            .collect();
-        if self.left_out {
-            out.push(LEFT_OUT.to_owned());
-        }
-        out
-    }
+/// A new secret as it was asked for. The helper gives it its name.
+#[derive(Debug, Clone)]
+pub struct NewSecret {
+    pub base: String,
+    pub description: String,
+    pub home: String,
+    pub by: Who,
+    pub level: Option<Level>,
+    pub programs: Vec<String>,
+    pub rules: Vec<(RuleKind, String)>,
 }
 
 #[derive(Debug)]
@@ -87,6 +94,10 @@ pub struct Service {
     state: Mutex<State>,
     /// One question at a time: the minute of a request starts when its window can show.
     asking: Mutex<()>,
+    /// Questions that wait for their turn.
+    waiting: AtomicUsize,
+    /// The log is read and written whole.
+    logging: Mutex<()>,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +126,8 @@ pub struct Edit {
     pub description: Option<String>,
     pub level: Option<Level>,
     pub programs: Option<Vec<String>>,
+    /// The person types a new value in the same question.
+    pub new_value: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -135,12 +148,17 @@ impl Service {
             ports,
             state: Mutex::default(),
             asking: Mutex::default(),
+            waiting: AtomicUsize::default(),
+            logging: Mutex::default(),
         }
     }
 
-    /// The turn to ask the person something. A window for a value takes it too: two at once would hide one another.
-    pub fn turn(&self) -> MutexGuard<'_, ()> {
-        lock(&self.asking)
+    /// The turn to ask the person something: two windows at once would hide one another.
+    fn turn(&self) -> MutexGuard<'_, ()> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let turn = lock(&self.asking);
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        turn
     }
 
     fn now(&self) -> u64 {
@@ -196,18 +214,69 @@ impl Service {
         self.data()?.entry(name).cloned()
     }
 
-    /// Asks the person about one request. The caller holds `asking`.
-    fn ask(&self, ask: Ask) -> Result<(Request, Approval), Fail> {
+    /// Asks the person, at the first place that can give the yes this question needs (D81). The caller holds `asking`.
+    fn ask(&self, question: Question) -> Result<(Request, Given, Filled), Fail> {
+        let needs = question.needs();
+        let place = self
+            .ports
+            .places
+            .iter()
+            .find(|p| p.strongest() >= needs)
+            .ok_or_else(|| {
+                Fail::new(
+                    Code::Unavailable,
+                    "There is no place to ask the person for this.",
+                )
+            })?;
         let mut nonce = [0; 16];
         self.ports
             .random
             .fill(&mut nonce)
             .map_err(|_| Fail::internal("No random bytes are available."))?;
-        let request = lock(&self.state).desk.issue(ask, nonce, self.now());
-        let answer = self.ports.approver.ask(&request);
+        let request = lock(&self.state).desk.issue(question, nonce, self.now())?;
+        let answer = place.ask(&request, self.waiting.load(Ordering::SeqCst));
         let now = self.now();
-        let approval = lock(&self.state).desk.check(&request, answer, now)?;
-        Ok((request, approval))
+        let (given, filled) = lock(&self.state).desk.check(&request, answer, now)?;
+        Ok((request, given, filled))
+    }
+
+    /// A yes that a lock can open with. A question that needs less is a mistake here, and is refused.
+    fn ask_touch(&self, question: Question) -> Result<(Request, Approval, Filled), Fail> {
+        if question.needs() != Needs::Touch {
+            return Err(Fail::internal("This question asks for too little."));
+        }
+        match self.ask(question)? {
+            (request, Given::Lock(approval), filled) => Ok((request, approval, filled)),
+            (_, Given::Click(_), _) => Err(Fail::new(
+                Code::Declined,
+                "This needs a touch, not a click.",
+            )),
+        }
+    }
+
+    /// A yes where a click is enough. One that came with a lock's proof, as another device sends it, counts once that
+    /// lock has opened.
+    fn ask_click(&self, question: Question) -> Result<(Consent, Filled), Fail> {
+        if question.needs() != Needs::Click {
+            return Err(Fail::internal("This question needs more than a click."));
+        }
+        let (_, given, filled) = self.ask(question)?;
+        let consent = match given {
+            Given::Click(consent) => consent,
+            Given::Lock(approval) => {
+                let name = approval.secret().to_owned();
+                let all: Vec<String> = self.locks().iter().map(|l| l.id().to_owned()).collect();
+                seal::prove(
+                    &name,
+                    &all,
+                    &self.locks(),
+                    self.ports.random.as_ref(),
+                    approval,
+                )?;
+                Desk::consent_of_a_proven_yes()
+            }
+        };
+        Ok((consent, filled))
     }
 
     // ---- reading ----
@@ -224,75 +293,67 @@ impl Service {
         Ok((data.secrets.iter().map(Entry::view).collect(), data.grants))
     }
 
-    /// Masks values in a text. `None` when a named secret is locked now.
-    pub fn mask(
-        &self,
-        names: &[String],
-        text: &str,
-        session: Option<Session>,
-    ) -> Result<Option<String>, Fail> {
-        let mut values = Vec::new();
-        for name in names {
-            let entry = self.entry(name)?;
-            let value = match entry.meta.level {
-                Level::Open => Some(Arc::new(seal::open_unprotected(name, &entry.sealed)?)),
-                Level::Session => {
-                    session.and_then(|s| lock(&self.state).open.take_out(s, name, self.now()))
-                }
-                Level::Always => None,
-            };
-            let Some(value) = value else { return Ok(None) };
-            values.push((name.clone(), value));
-        }
-        let masked = Masker::new(values.iter().map(|(n, v)| (n.as_str(), v.as_ref())))
-            .whole(text.as_bytes());
-        Ok(Some(String::from_utf8_lossy(&masked).into_owned()))
+    /// The value, when it opens without asking anybody.
+    fn open_now(&self, name: &str, session: Option<Session>) -> Result<Option<Arc<Secret>>, Fail> {
+        let entry = self.entry(name)?;
+        Ok(match entry.meta.level {
+            Level::Open => Some(Arc::new(seal::open_unprotected(name, &entry.sealed)?)),
+            Level::Session => {
+                session.and_then(|s| lock(&self.state).open.take_out(s, name, self.now()))
+            }
+            Level::Always => None,
+        })
     }
 
     // ---- running ----
 
-    /// The plugin's checks are done for this ticket. They can only add warnings (D39).
-    pub fn warn(&self, ticket: &str, warnings: Vec<String>) -> Result<(), Fail> {
-        check_ticket(ticket)?;
-        let now = self.now();
-        let mut state = lock(&self.state);
-        state.checks.retain(|_, c| c.at + CHECK_SECONDS > now);
-        if state.checks.len() >= CHECKS_MAX {
-            return Err(Fail::internal("Too many commands are waiting."));
-        }
-        let check = state
-            .checks
-            .entry(ticket.to_owned())
-            .or_insert_with(|| Check {
-                warnings: Vec::new(),
-                at: now,
-                left_out: false,
-            });
-        // Added to, never replaced: a later message cannot take a warning away.
-        let mut chars: usize = check.warnings.iter().map(|w| w.chars().count()).sum();
-        for w in warnings {
-            let w: String = w.trim().chars().take(WARNING_MAX).collect();
-            if w.is_empty() {
-                continue;
-            }
-            let n = w.chars().count();
-            if check.warnings.len() >= WARNINGS_MAX || chars + n > WARNINGS_CHARS {
-                check.left_out = true;
-            } else {
-                chars += n;
-                check.warnings.push(w);
-            }
-        }
-        Ok(())
-    }
-
-    /// Decides whether a command may run, asks the person where a secret needs it, and opens the secrets.
-    /// `resolve` finds a program on the caller's PATH.
+    /// Decides whether a command may run, asks the person where a secret or a finding needs it, and opens the secrets.
+    ///
+    /// `look` checks the command, whoever sent it. It gets the secrets, and a way to ask whether the person let exactly
+    /// this command through (by its key). `resolve` finds a program on the caller's PATH.
     pub fn run(
         &self,
         ask: &RunAsk,
         session: Option<Session>,
+        look: impl FnOnce(&[Meta], &dyn Fn(&str) -> bool) -> Looked,
         resolve: impl Fn(&str) -> Option<String>,
+    ) -> Result<Run, Fail> {
+        let mut why = Vec::new();
+        let mut is_asked = false;
+        let run = self.decide_run(ask, session, look, resolve, &mut why, &mut is_asked);
+        let outcome = match &run {
+            Ok(_) if is_asked => Outcome::Approved,
+            Ok(_) => Outcome::Ran,
+            Err(f) if f.code == Code::Refused => Outcome::Refused,
+            Err(f) => {
+                why.push(f.message.clone());
+                Outcome::Stopped
+            }
+        };
+        // A command that names no secret of this store is none of the log's business.
+        if !matches!(&run, Err(f) if matches!(f.code, Code::UnknownSecret | Code::Invalid)) {
+            let entry = LogEntry {
+                at: 0,
+                asked_by: name_of(session),
+                folder: ask.folder.clone(),
+                names: ask.names.clone(),
+                command: ask.command.clone(),
+                outcome,
+                why,
+            };
+            self.record(entry, session);
+        }
+        run
+    }
+
+    fn decide_run(
+        &self,
+        ask: &RunAsk,
+        session: Option<Session>,
+        look: impl FnOnce(&[Meta], &dyn Fn(&str) -> bool) -> Looked,
+        resolve: impl Fn(&str) -> Option<String>,
+        why: &mut Vec<String>,
+        is_asked: &mut bool,
     ) -> Result<Run, Fail> {
         check_ticket(&ask.ticket)?;
         if ask.names.is_empty() || ask.names.len() > 16 {
@@ -325,8 +386,50 @@ impl Service {
             .as_ref()
             .map_or(ask.shell.as_str(), |p| p.program.as_str())
             .to_owned();
-        let found = lock(&self.state).checks.remove(&ask.ticket);
-        let warnings = found.map_or_else(|| vec![NO_CHECKS.to_owned()], |c| c.shown());
+        let metas: Vec<Meta> = entries.iter().map(|e| e.meta.clone()).collect();
+        let looked = look(&metas, &|key| self.take_allowed(session, &ask.command, key));
+        let findings = match looked.verdict {
+            Verdict::Clear => Vec::new(),
+            Verdict::Ask(findings) => findings,
+            Verdict::Refuse(refusal) => {
+                why.push(refusal.short());
+                let refused = Refused {
+                    command: ask.command.clone(),
+                    secret: match &refusal {
+                        Refusal::Rule { name, .. } => name.clone(),
+                        Refusal::Foreign { .. } => ask.names[0].clone(),
+                    },
+                    key: looked.key,
+                    refusal,
+                    is_unread: looked.is_unread,
+                    streak: 0,
+                };
+                return Err(self.refuse(refused, session, &metas));
+            }
+        };
+        why.extend(findings.iter().map(|f| format!("{}: {}", f.label, f.text)));
+        lock(&self.state)
+            .refused
+            .entry(session)
+            .and_modify(|r| r.streak = 0);
+        // A finding needs a yes. A note only stands beside what is asked anyway.
+        let is_fine = findings.is_empty();
+        let shown: Vec<Finding> = findings.into_iter().chain(looked.notes).collect();
+        let asked_by = name_of(session);
+        let facts = |name, level, is_open| asks::RunFacts {
+            secret: name,
+            level,
+            is_open,
+            program: &program,
+            folder: &ask.folder,
+            asked_by: &asked_by,
+            is_claude: session.is_some(),
+            command: &ask.command,
+            findings: &shown,
+            does: looked.does.as_deref(),
+        };
+        // A window that asks for a touch shows the findings too. Without one they need a yes of their own.
+        let mut is_shown = is_fine;
 
         let mut values = Vec::new();
         let mut command = ask.command.clone();
@@ -351,18 +454,12 @@ impl Service {
                 values.push((name.clone(), value));
                 continue;
             }
-            let (request, approval) = self.ask(Ask {
-                action: Action::Run,
-                secret: name.clone(),
-                level: entry.meta.level,
-                program: program.clone(),
-                folder: ask.folder.clone(),
-                asked_by: name_of(session),
-                warnings: warnings.clone(),
-                body: ask.command.clone(),
-            })?;
+            let question = asks::run(&facts(name, entry.meta.level, false));
+            let (request, approval, _) = self.ask_touch(question)?;
+            is_shown = true;
+            *is_asked = true;
             // What runs is what the approved text says.
-            command = Request::parse(request.text())?.ask().body.clone();
+            command = approved_command(&request)?;
             let locks = self.locks();
             let value = Arc::new(seal::open_locked(name, &entry.sealed, &locks, approval)?);
             if let Some(s) = keeper {
@@ -371,11 +468,19 @@ impl Service {
             }
             values.push((name.clone(), value));
         }
+        if !is_shown {
+            let _one = self.turn();
+            let m = &entries[0].meta;
+            let question = asks::run(&facts(&m.name, m.level, true));
+            let (Consent { .. }, _) = self.ask_click(question)?;
+            *is_asked = true;
+        }
         if command != ask.command {
             return Err(Fail::internal(
                 "The approved command is not the one that was asked for.",
             ));
         }
+        self.still_holds(&entries, ask)?;
         Ok(Run {
             command,
             plain,
@@ -383,7 +488,135 @@ impl Service {
         })
     }
 
+    /// A window can be open for minutes. A limit that was set meanwhile counts for the command it was asked about.
+    fn still_holds(&self, entries: &[Entry], ask: &RunAsk) -> Result<(), Fail> {
+        let data = self.data()?;
+        let holds = |e: &Entry| {
+            data.entry(&e.meta.name).is_ok_and(|now| now.meta == e.meta)
+                && policy::is_usable(&e.meta, &data.grants, &ask.workspace)
+        };
+        if entries.iter().all(holds) {
+            Ok(())
+        } else {
+            Err(Fail::new(
+                Code::Declined,
+                "The limits of the secret changed while it was asked about. Run the command again.",
+            ))
+        }
+    }
+
+    /// Remembers a refusal, so that the person can let that one command through, and words it for Claude.
+    fn refuse(&self, mut refused: Refused, session: Option<Session>, secrets: &[Meta]) -> Fail {
+        let mut state = lock(&self.state);
+        refused.streak = state.refused.get(&session).map_or(0, |r| r.streak) + 1;
+        let reason = refused.refusal.reason(refused.streak, secrets);
+        state.refused.insert(session, refused);
+        Fail::new(Code::Refused, reason)
+    }
+
+    /// True once, for exactly the command the person let through, with the same scripts and rules.
+    fn take_allowed(&self, session: Option<Session>, command: &str, key: &str) -> bool {
+        let now = self.now();
+        let mut state = lock(&self.state);
+        state.allowed.retain(|a| a.until > now);
+        let at = state
+            .allowed
+            .iter()
+            .position(|a| a.session == session && a.command == command && a.key == key);
+        at.map(|i| state.allowed.remove(i)).is_some()
+    }
+
+    /// Lets the last refused command of this session run one time, after a touch (D29, D80).
+    pub fn run_once(&self, session: Option<Session>) -> Result<(), Fail> {
+        let Some(refused) = lock(&self.state).refused.get(&session).cloned() else {
+            return Err(Fail::invalid("No command was refused in this session."));
+        };
+        let entry = self.entry(&refused.secret)?;
+        let question = asks::run_once(
+            &entry.meta,
+            &refused.command,
+            &refused.refusal.short(),
+            refused.is_unread,
+        );
+        self.confirm(&entry, question)?;
+        let until = self.now() + ALLOW_SECONDS;
+        let mut state = lock(&self.state);
+        state.refused.remove(&session);
+        state.allowed.push(Allowed {
+            session,
+            command: refused.command,
+            key: refused.key,
+            until,
+        });
+        Ok(())
+    }
+
     // ---- changing ----
+
+    /// A name nobody has: the base and six random characters (D9).
+    fn new_name(&self, base: &str) -> Result<String, Fail> {
+        const ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let data = self.data()?;
+        for _ in 0..NAME_TRIES {
+            let mut bytes = [0; 6];
+            self.ports
+                .random
+                .fill(&mut bytes)
+                .map_err(|_| Fail::internal("No random bytes are available."))?;
+            let suffix: String = bytes
+                .iter()
+                .map(|b| char::from(ALPHABET[usize::from(*b) % ALPHABET.len()]))
+                .collect();
+            let name = format!("{base}_{suffix}");
+            if data.find(&name).is_none() {
+                return Ok(name);
+            }
+        }
+        Err(Fail::internal("No unused name was found. Try again."))
+    }
+
+    /// Adds a secret in one question: what it is, the rules to keep, its level and its value.
+    pub fn add_asked(&self, new: NewSecret) -> Result<View, Fail> {
+        let base = policy::clean_base(&new.base)?;
+        let rules = new
+            .rules
+            .into_iter()
+            .zip(1..)
+            .map(|((kind, text), id)| Rule {
+                id,
+                kind,
+                text: text.trim().to_owned(),
+                by: new.by,
+                at: 0,
+            })
+            .collect();
+        let mut meta = Meta {
+            name: self.new_name(&base)?,
+            base,
+            description: new.description.trim().to_owned(),
+            home: new.home,
+            created_at: 0,
+            by: new.by,
+            described_by: new.by,
+            level: new.level.unwrap_or(Level::Session),
+            rules,
+            programs: new.programs,
+        };
+        self.check_new(&meta)?;
+        let filled = {
+            let _one = self.turn();
+            let (Consent { .. }, filled) = self.ask_click(asks::new_secret(&meta, new.level))?;
+            filled
+        };
+        meta.level = Level::from_key(filled.pick(asks::LEVEL)?)
+            .ok_or_else(|| Fail::internal("The answer names no level."))?;
+        let kept = filled.ticks.get(asks::RULES).cloned().unwrap_or_default();
+        meta.rules.retain(|r| kept.contains(&r.id.to_string()));
+        let value = filled
+            .value
+            .ok_or_else(|| Fail::internal("The answer holds no value."))?;
+        self.add(meta, &value)
+    }
 
     /// Checks a new secret before anybody types its value.
     pub fn check_new(&self, meta: &Meta) -> Result<(), Fail> {
@@ -414,43 +647,25 @@ impl Service {
             self.ports.random.as_ref(),
         )?;
         let entry = Entry { meta, sealed };
+        let log_key = seal::new_text_key(self.ports.random.as_ref())?;
         self.change(|d| {
             if d.find(&entry.meta.name).is_some() {
                 return Err(Fail::invalid("A secret with that name already exists."));
             }
+            // Now, so that no command has to write to the store for it.
+            d.log_key.get_or_insert(Key(log_key));
             d.secrets.push(entry.clone());
             Ok(entry.view())
         })
     }
 
-    /// Replaces the value. For a protected secret the person touches first, and only then is `typed` called to get the
-    /// new value: nobody types for a request that was refused.
-    pub fn set_value(
-        &self,
-        name: &str,
-        session: Option<Session>,
-        typed: impl FnOnce() -> Result<Secret, Fail>,
-    ) -> Result<View, Fail> {
-        let entry = self.entry(name)?;
-        if entry.meta.level != Level::Open {
-            self.confirm_change(
-                &entry,
-                "The stored value is replaced with a new one.".to_owned(),
-                session,
-            )?;
-        }
-        let value = typed()?;
-        policy::check_value(value.expose())?;
-        let sealed = self.reseal(&entry, &value, entry.meta.level, &entry.locks())?;
-        let view = self.replace(
-            &entry,
-            Entry {
-                meta: entry.meta.clone(),
-                sealed,
-            },
-        )?;
-        lock(&self.state).open.lock_secret(name);
-        Ok(view)
+    /// Replaces the value. The question takes the new one; for a protected secret it needs a touch too.
+    pub fn set_value(&self, name: &str, by: Who) -> Result<View, Fail> {
+        let edit = Edit {
+            new_value: true,
+            ..Edit::default()
+        };
+        self.edit(name, by, edit)
     }
 
     fn reseal(
@@ -485,37 +700,13 @@ impl Service {
         })
     }
 
-    /// Asks for a touch for a change, whatever the secret's level: one that needs no touch to run still needs one to
-    /// lose a rule or a program limit.
-    fn ask_change(
-        &self,
-        entry: &Entry,
-        change: String,
-        session: Option<Session>,
-    ) -> Result<Approval, Fail> {
+    /// Asks for a touch, whatever the secret's level, for something that opens no value: the lock still has to open for
+    /// the yes. One that needs no touch to run still needs one to lose a rule or a program limit.
+    fn confirm(&self, entry: &Entry, question: Question) -> Result<Filled, Fail> {
         let _one = self.turn();
-        let (_, approval) = self.ask(Ask {
-            action: Action::Change,
-            secret: entry.meta.name.clone(),
-            level: entry.meta.level,
-            program: String::new(),
-            folder: String::new(),
-            asked_by: name_of(session),
-            warnings: Vec::new(),
-            body: change,
-        })?;
-        Ok(approval)
-    }
-
-    /// [`Self::ask_change`] for a change that opens no value: the lock still has to open for the yes.
-    fn confirm_change(
-        &self,
-        entry: &Entry,
-        change: String,
-        session: Option<Session>,
-    ) -> Result<(), Fail> {
-        let approval = self.ask_change(entry, change, session)?;
-        self.prove(entry, approval)
+        let (_, approval, filled) = self.ask_touch(question)?;
+        self.prove(entry, approval)?;
+        Ok(filled)
     }
 
     fn prove(&self, entry: &Entry, approval: Approval) -> Result<(), Fail> {
@@ -528,67 +719,77 @@ impl Service {
         )
     }
 
+    /// `ask`: whether the person is asked about a change that only makes it stricter. A looser one always asks.
     fn change_meta(
         &self,
         name: &str,
         by: Who,
-        session: Option<Session>,
+        ask: bool,
+        has_value: bool,
         edit: impl FnOnce(&mut Meta) -> Result<(), Fail>,
     ) -> Result<View, Fail> {
         let old = self.entry(name)?;
         let mut meta = old.meta.clone();
         edit(&mut meta)?;
         policy::check(&meta, Some(&old.meta))?;
-        let changes = policy::loosened(&old.meta, &meta);
-        if by == Who::Agent && !changes.is_empty() {
+        if by == Who::Agent && !policy::loosened(&old.meta, &meta).is_empty() {
             return Err(Fail::new(
                 Code::NotAllowed,
                 "Only the person can loosen a secret, with the /secret command.",
             ));
         }
-        let approval = if changes.is_empty() {
-            None
-        } else {
-            Some(self.ask_change(&old, changes.join("\n"), session)?)
+        let Some(question) = asks::change(&old.meta, &meta, by, has_value) else {
+            return Ok(old.view());
         };
-        let sealed = match (old.meta.level, meta.level, approval) {
-            (Level::Session | Level::Always, Level::Open, Some(approval)) => {
-                let value = seal::open_locked(name, &old.sealed, &self.locks(), approval)?;
-                self.reseal(&old, &value, meta.level, &old.locks())?
+        let (was, will) = (old.meta.level, meta.level);
+        // What proves a touch opens the old value at the same time, where that is needed.
+        let mut opened = None;
+        let mut typed = None;
+        if question.needs() == Needs::Touch {
+            let _one = self.turn();
+            let (_, approval, filled) = self.ask_touch(question)?;
+            typed = filled.value;
+            if was != Level::Open && will == Level::Open && typed.is_none() {
+                opened = Some(seal::open_locked(
+                    name,
+                    &old.sealed,
+                    &self.locks(),
+                    approval,
+                )?);
+            } else {
+                self.prove(&old, approval)?;
             }
-            (Level::Session | Level::Always, Level::Open, None) => {
+        } else if ask || has_value {
+            let _one = self.turn();
+            let (Consent { .. }, filled) = self.ask_click(question)?;
+            typed = filled.value;
+        }
+        if let Some(value) = &typed {
+            policy::check_value(value.expose())?;
+        }
+        let sealed = match (typed.or(opened), was, will) {
+            (Some(value), ..) => self.reseal(&old, &value, will, &old.locks())?,
+            (None, Level::Open, Level::Session | Level::Always) => {
+                let value = seal::open_unprotected(name, &old.sealed)?;
+                self.reseal(&old, &value, will, &old.locks())?
+            }
+            (None, Level::Session | Level::Always, Level::Open) => {
                 return Err(Fail::internal("This change needs an approval."));
             }
-            (was, will, approval) => {
-                if let Some(approval) = approval {
-                    self.prove(&old, approval)?;
-                }
-                if was == Level::Open && will != Level::Open {
-                    let value = seal::open_unprotected(name, &old.sealed)?;
-                    self.reseal(&old, &value, will, &old.locks())?
-                } else {
-                    old.sealed.clone()
-                }
-            }
+            (None, ..) => old.sealed.clone(),
         };
-        let is_new_level = old.meta.level != meta.level;
         let view = self.replace(&old, Entry { meta, sealed })?;
-        if is_new_level {
+        if was != will || has_value {
             lock(&self.state).open.lock_secret(name);
         }
         Ok(view)
     }
 
-    pub fn edit(
-        &self,
-        name: &str,
-        by: Who,
-        edit: Edit,
-        session: Option<Session>,
-    ) -> Result<View, Fail> {
-        self.change_meta(name, by, session, |m| {
+    /// Changes what was asked for, in one question.
+    pub fn edit(&self, name: &str, by: Who, edit: Edit) -> Result<View, Fail> {
+        self.change_meta(name, by, true, edit.new_value, |m| {
             if let Some(d) = edit.description {
-                m.description = d;
+                d.trim().clone_into(&mut m.description);
                 m.described_by = by;
             }
             if let Some(l) = edit.level {
@@ -601,17 +802,17 @@ impl Service {
         })
     }
 
+    /// The person's own new rule asks nothing: it can only make the secret stricter.
     pub fn rule_add(
         &self,
         name: &str,
         by: Who,
         kind: RuleKind,
         text: &str,
-        session: Option<Session>,
     ) -> Result<(View, u32), Fail> {
         let at = self.now();
         let mut id = 0;
-        let view = self.change_meta(name, by, session, |m| {
+        let view = self.change_meta(name, by, true, false, |m| {
             id = m.rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
             m.rules.push(Rule {
                 id,
@@ -625,15 +826,8 @@ impl Service {
         Ok((view, id))
     }
 
-    pub fn rule_kind(
-        &self,
-        name: &str,
-        by: Who,
-        id: u32,
-        kind: RuleKind,
-        session: Option<Session>,
-    ) -> Result<View, Fail> {
-        self.change_meta(name, by, session, |m| {
+    pub fn rule_kind(&self, name: &str, by: Who, id: u32, kind: RuleKind) -> Result<View, Fail> {
+        self.change_meta(name, by, true, false, |m| {
             let rule = m
                 .rules
                 .iter_mut()
@@ -644,14 +838,8 @@ impl Service {
         })
     }
 
-    pub fn rule_remove(
-        &self,
-        name: &str,
-        by: Who,
-        id: u32,
-        session: Option<Session>,
-    ) -> Result<View, Fail> {
-        self.change_meta(name, by, session, |m| {
+    pub fn rule_remove(&self, name: &str, by: Who, id: u32) -> Result<View, Fail> {
+        self.change_meta(name, by, true, false, |m| {
             let before = m.rules.len();
             m.rules.retain(|r| r.id != id);
             if m.rules.len() == before {
@@ -662,59 +850,74 @@ impl Service {
         })
     }
 
-    pub fn grant(
+    /// Allows a secret in a folder, after a touch, whoever asks. `only`: the reach the person named.
+    pub fn allow(
         &self,
         name: &str,
-        key: &str,
-        kind: GrantKind,
         by: Who,
-        session: Option<Session>,
-    ) -> Result<View, Fail> {
-        if by == Who::Agent {
-            return Err(Fail::new(
-                Code::NotAllowed,
-                "Only the person can give a secret more access, with the /secret command.",
-            ));
+        ws: &Workspace,
+        only: Option<GrantKind>,
+    ) -> Result<(View, GrantKind), Fail> {
+        policy::check_folder(&ws.root)?;
+        if let Some(main) = &ws.main_root {
+            policy::check_folder(main)?;
         }
-        policy::check_folder(key)?;
         let entry = self.entry(name)?;
-        let place = match kind {
-            GrantKind::Path => format!("It becomes usable in {key}."),
-            GrantKind::Repo => format!("It becomes usable in every worktree of {key}."),
+        let question = asks::allow(&entry.meta, by, &ws.root, ws.main_root.as_deref(), only);
+        let filled = self.confirm(&entry, question)?;
+        let (key, kind) = match (filled.pick(asks::REACH)?, &ws.main_root) {
+            ("path", _) => (ws.root.clone(), GrantKind::Path),
+            ("repo", Some(main)) => (main.clone(), GrantKind::Repo),
+            _ => return Err(Fail::internal("The answer names no folder.")),
         };
-        // A touch, whoever asks: a grant gives more access.
-        self.confirm_change(&entry, place, session)?;
         let at = self.now();
-        self.change(|d| {
+        let view = self.change(|d| {
             let view = d.entry(name)?.view();
             d.grants
                 .retain(|g| !(g.name == name && g.key == key && g.kind == kind));
             d.grants.push(Grant {
                 name: name.to_owned(),
-                key: key.to_owned(),
+                key,
                 kind,
                 at,
             });
             Ok(view)
-        })
+        })?;
+        Ok((view, kind))
     }
 
-    pub fn revoke(&self, name: &str, ws: &Workspace) -> Result<View, Fail> {
+    /// Takes back what lets a secret work here. `None`: nothing does, or it was added here.
+    pub fn stop_allowing(&self, name: &str, by: Who, ws: &Workspace) -> Result<Option<View>, Fail> {
+        let data = self.data()?;
+        let entry = data.entry(name)?;
+        let places: Vec<String> = data
+            .grants
+            .iter()
+            .filter(|g| g.name == name && policy::reaches(g, ws))
+            .map(|g| match g.kind {
+                GrantKind::Path => g.key.clone(),
+                GrantKind::Repo => format!("every worktree of {}", g.key),
+            })
+            .collect();
+        if places.is_empty() {
+            return Ok(None);
+        }
+        {
+            let _one = self.turn();
+            let question = asks::stop_allowing(&entry.meta, by, &places);
+            let (Consent { .. }, _) = self.ask_click(question)?;
+        }
         self.change(|d| {
             let view = d.entry(name)?.view();
             d.grants
                 .retain(|g| !(g.name == name && policy::reaches(g, ws)));
-            Ok(view)
+            Ok(Some(view))
         })
     }
 
-    pub fn remove(&self, name: &str, session: Option<Session>) -> Result<(), Fail> {
+    pub fn remove(&self, name: &str, by: Who) -> Result<(), Fail> {
         let entry = self.entry(name)?;
-        self.confirm_change(
-            &entry,
-            "The secret and its stored value are deleted.".to_owned(),
-            session,
-        )?;
+        self.confirm(&entry, asks::remove(&entry.meta, by))?;
         self.change(|d| {
             let before = d.secrets.len();
             d.secrets.retain(|s| s.meta.name != name);
@@ -730,13 +933,7 @@ impl Service {
     }
 
     /// Adds or removes a lock of one secret (D52). Both take a touch, whatever the level, and give the value a new key.
-    pub fn set_lock(
-        &self,
-        name: &str,
-        id: &str,
-        on: bool,
-        session: Option<Session>,
-    ) -> Result<View, Fail> {
+    pub fn set_lock(&self, name: &str, id: &str, on: bool) -> Result<View, Fail> {
         let old = self.entry(name)?;
         let mut now = old.locks();
         let has = now.iter().any(|l| l == id);
@@ -752,12 +949,10 @@ impl Service {
         if now.is_empty() {
             return Err(Fail::invalid("A secret keeps at least one lock."));
         }
-        let what = if on {
-            format!("A second lock is added: {id}. Either one opens the secret.")
-        } else {
-            format!("The {id} lock is removed.")
+        let approval = {
+            let _one = self.turn();
+            self.ask_touch(asks::set_lock(&old.meta, id, on))?.1
         };
-        let approval = self.ask_change(&old, what, session)?;
         let value = if old.meta.level == Level::Open {
             self.prove(&old, approval)?;
             seal::open_unprotected(name, &old.sealed)?
@@ -785,7 +980,9 @@ impl Service {
         let now = self.now();
         let mut state = lock(&self.state);
         state.open.expire(now);
-        state.open.keep_sessions(is_alive);
+        state.open.keep_sessions(&is_alive);
+        state.refused.retain(|s, _| s.is_none_or(&is_alive));
+        state.allowed.retain(|a| a.until > now);
         state.open.is_empty()
     }
 }
@@ -796,6 +993,15 @@ pub fn is_ticket(ticket: &str) -> bool {
         && ticket
             .chars()
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+/// The command of an approved request, read back from its text.
+fn approved_command(request: &Request) -> Result<String, Fail> {
+    Request::parse(request.text())?
+        .question()
+        .command
+        .clone()
+        .ok_or_else(|| Fail::internal("The approved request holds no command."))
 }
 
 fn check_ticket(ticket: &str) -> Result<(), Fail> {

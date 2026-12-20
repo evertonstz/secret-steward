@@ -1,12 +1,13 @@
 //! Asking on another device. None ships in this release; this is the shape a transport plugs into (D50).
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    plug::{Answer, Approver, AskError, DeviceId, Transport, TransportError},
+    plug::{Answer, Approver, AskError, DeviceId, Proof, Transport, TransportError},
+    question::{Filled, Needs},
     request::Request,
 };
 
@@ -18,7 +19,12 @@ pub struct Reply {
     /// SHA-256, in base64, of the text the device showed.
     pub request: String,
     pub lock: String,
+    /// Also for a question that needs only a click: a click that came over a wire is worth nothing by itself.
     pub proof: String,
+    #[serde(default)]
+    pub picks: BTreeMap<String, String>,
+    #[serde(default)]
+    pub ticks: BTreeMap<String, Vec<String>>,
 }
 
 /// An approver that shows the request on another device.
@@ -38,7 +44,7 @@ impl RemoteApprover {
 }
 
 impl Approver for RemoteApprover {
-    fn ask(&self, request: &Request) -> Result<Answer, AskError> {
+    fn ask(&self, request: &Request, _: usize) -> Result<Answer, AskError> {
         let bytes = self
             .transport
             .exchange(&self.device, request.text().as_bytes(), request.expires())
@@ -49,7 +55,7 @@ impl Approver for RemoteApprover {
         let unreadable = || AskError::Unavailable("the device's answer could not be read".into());
         let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
         if !reply.yes || reply.device != self.device.0 {
-            return Ok(Answer::No);
+            return Ok(Answer::No { words: None });
         }
         let request: [u8; 32] = B64
             .decode(&reply.request)
@@ -59,8 +65,20 @@ impl Approver for RemoteApprover {
         let proof = B64.decode(&reply.proof).map_err(|_| unreadable())?;
         Ok(Answer::Yes {
             request,
-            lock: reply.lock,
-            proof,
+            // A value is typed on this Mac: none is taken from a device.
+            filled: Filled {
+                picks: reply.picks,
+                ticks: reply.ticks,
+                value: None,
+            },
+            proof: Proof::Lock {
+                lock: reply.lock,
+                proof,
+            },
         })
+    }
+
+    fn strongest(&self) -> Needs {
+        Needs::Touch
     }
 }

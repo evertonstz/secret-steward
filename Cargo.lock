@@ -983,6 +983,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "signal-hook",
+ "steward-check",
  "steward-core",
  "steward-mac",
  "steward-run",
@@ -1148,6 +1149,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "steward-check"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "steward-core",
+]
+
+[[package]]
+name = "steward-checker"
+version = "0.4.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "steward-check",
+ "steward-core",
+]
+
+[[package]]
 name = "steward-core"
 version = "0.4.0"
 dependencies = [
@@ -1165,11 +1186,13 @@ dependencies = [
 name = "steward-mac"
 version = "0.4.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
  "steward-core",
  "steward-testkit",
  "syntect",
+ "zeroize",
 ]
 
 [[package]]

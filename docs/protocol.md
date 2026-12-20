@@ -1,11 +1,11 @@
 # Protocol
 
-How the plugin, the helper program and the helper's agent talk. Protocol number: **1** (`status.protocol`).
+How a client (the plugin), the helper program, its agent and the checkers talk. Protocol number: **2** (`status.protocol`).
 
 - **Plugin to helper**: the plugin starts `/Library/Application Support/secret-steward/bin/secret-steward` (never a PATH lookup), writes one JSON request to stdin of `secret-steward call` and reads one JSON answer from stdout. Exit code 0 whenever an answer was printed.
 - **Helper to agent**: the same JSON, one object per line, over a Unix socket. Each side checks that the other is the same signed program, from the same file. The agent starts on demand.
 
-A value never appears in an answer to `call`.
+A value never appears in an answer to `call`. A client asks the person nothing: every operation that needs a yes opens the helper's window and answers when the person did. That takes at most nine minutes, and longer when other questions stand in line before it.
 
 ## Shapes
 
@@ -15,6 +15,7 @@ type Level = 'open' | 'session' | 'always' // no prompt, once per session, alway
 type Rule = { id: number; kind: 'block' | 'ask'; text: string; by: Who; at: number }
 type Workspace = { root: string; mainRoot: string | null }
 type Grant = { name: string; key: string; kind: 'path' | 'repo'; at: number }
+type Checkers = { jev: boolean; programs: { name: string; path: string; isTrusted: boolean }[] }
 type Secret = {
   name: string; base: string; description: string; home: string; createdAt: number
   by: Who; describedBy: Who; level: Level
@@ -28,7 +29,7 @@ Answer: `{"ok":true, ...}` or `{"ok":false,"error":Code,"message":string}`. `mes
 
 | Code | Meaning |
 |---|---|
-| `declined` | The person said no, or closed the window |
+| `declined` | The person said no, or closed the window. `message` quotes what they wrote for Claude |
 | `timeout` | Nobody answered in time |
 | `unavailable` | The window could not be shown, or the agent could not start |
 | `unsigned` | The installed program is not signed with the user's key; run `secret-steward setup` |
@@ -36,6 +37,7 @@ Answer: `{"ok":true, ...}` or `{"ok":false,"error":Code,"message":string}`. `mes
 | `not_usable` | The secret is not usable in this workspace |
 | `not_allowed` | Claude asked for something only the person may do (a looser change, a grant), or a plain call sets a variable that loads code |
 | `program_refused` | The command is not a plain call of a program on the secret's list |
+| `refused` | The checks found that the command breaks a block rule, or sends the value to an unrelated host. `message` says what to change |
 | `invalid` | A field is missing or malformed, or the command's workspace does not match the folder it runs in |
 | `internal` | Anything else. Nothing ran |
 
@@ -47,24 +49,29 @@ Request: `{"op": string, ...fields}`.
 |---|---|---|
 | `status` | | `version`, `protocol`, `signed`, `update` |
 | `list` | | `protocol`, `secrets: Secret[]`, `grants: Grant[]`, `update`. Grants of folders that no longer exist are dropped first |
-| `add` | `name, base, description, home, by, level, programs, rules: {kind,text}[], timeoutSec` | `secret`. Blocks while the person types the value, between 10 and 1800 seconds (300 when left out). The helper numbers the rules |
-| `set_value` | `name, by, timeoutSec` | `secret`. For a `session` or `always` secret the helper asks for a touch first, and only after it asks for the value. Blocks while the person types the value |
-| `edit` | `name, by`, any of `description, level, programs` | `secret` |
+| `window` | | Opens the window with the secrets, and answers at once |
+| `add` | `base, description, home, by`, any of `level, programs, rules: {kind,text}[]` | `secret`. The helper makes the name and numbers the rules; the person chooses the level and which rules to keep, and types the value |
+| `edit` | `name, by`, any of `description, level, programs, newValue: true` | `secret`. One question for all of it |
 | `rule_add` | `name, by, kind, text` | `secret`, `id` |
 | `rule_kind` | `name, by, id, kind` | `secret` |
 | `rule_remove` | `name, by, id` | `secret` |
-| `grant` | `name, by, key, kind` | `secret`. Takes a touch at every level. `by` `agent` is refused with `not_allowed` |
-| `revoke` | `name, workspace` | `secret` |
-| `remove` | `name` | Takes a touch at every level |
-| `warn` | `ticket, warnings: string[]` | Marks the AI checks of that run as done and adds their warnings to the window. At most 5 are shown, 2000 characters in all, each marked as coming from the plugin; a note says when some were left out |
-| `lock_add`, `lock_remove` | `name, lock` | `secret`. Takes a touch at every level. This release has one lock, `mac` |
-| `mask` | `names, text` | `text`, `complete`. Replaces values with `[secret:NAME]`. `complete` is false when a named secret is locked now, and then `text` is empty |
+| `allow` | `name, by, workspace`, any of `only: 'path' \| 'repo'` | `secret`, `kind`. Without `only` the person chooses |
+| `stop_allowing` | `name, by, workspace` | `stopped`: false when nothing reached there |
+| `remove` | `name, by` | |
+| `run_once` | | Lets the last refused command of this session run one time, within ten minutes |
+| `checkers` | | `checkers: Checkers` |
+| `jev_key` | | `checkers`. The person types the key |
+| `checker_add` | `name, path` | `checkers` |
+| `checker_trust` | `name` | `checkers`. Trust is for the file as it is now |
+| `checker_remove` | `name` | `checkers`. `jev` removes the key |
+| `log` | | `log`: the last commands, at most 200. Refused with `not_allowed` for a Claude Code session |
+| `lock_add`, `lock_remove` | `name, lock` | `secret`. This release has one lock, `mac` |
 
 **`protocol`** is in both answers, because `setup` can replace the helper while a session runs. A plugin that reads a higher number than its own asks for `/reload-plugins`, a lower one for `setup`, and starts nothing new with a secret until then. The number is compared at each `list`, not in `add` or `run`. `list` of a helper before 0.3.0 leaves it out: that is protocol 1.
 
 **`update`** is a newer version, such as `0.2.0`, that Homebrew downloaded and `secret-steward setup` has not installed yet, else null. It comes from a folder that any program of the user can write, so only a version number is passed on. Helpers before 0.2.0 leave it out.
 
-**Looser changes.** A weaker level, a removed or softened rule, a wider program list and a new grant loosen a secret; a removed secret, a new value for a `session` or `always` secret and a changed lock are changes of the same weight. For a secret of any level, `open` included, the helper asks for a touch in its own window before it makes one. It refuses a weaker level, a softer rule, a wider program list and a grant with `not_allowed` when `by` is `agent`. `by` is only what the caller says: the touch is what counts. For a grant that Claude asked for, the plugin asks the person in the chat and then sends `person`; the helper's own window follows. Stricter changes need no touch. The confirmations in the chat stay the plugin's job.
+**What a yes needs.** Nothing that a client sends says it. The core maps the effect of each question: a click where nothing gets less protected, a touch where a change opens, weakens or cannot be undone. `by` is only what the caller says; with `agent` the helper refuses a looser change with `not_allowed` before it asks.
 
 ## Running a command
 
@@ -75,7 +82,7 @@ Request: `{"op": string, ...fields}`.
 - `T` is 32 lowercase hex characters, made by the plugin for each call.
 - `R` is the workspace's root, without `..`, and must contain the folder the command really runs in, else `invalid`. `M` is the main worktree of its repository; the helper reads that itself from the folder's `.git` (a linked worktree must point back to it) and refuses an `M` that differs with `invalid`. Without `M` it uses what it found.
 - `<command>` is the model's command unchanged, single-quoted (`'` becomes `'\''`), so the engine and the person can read it.
-- The plugin sends `warn` with the same ticket once its checks are done, also with an empty list. When no check ran it sends nothing, and the window says that the AI checks did not run. A command let through with `/secret run-once` carries the warning "Allowed by the person, not checked."
+- The helper checks the command itself, whoever sent it, before any value opens. A client has no say in that.
 - Output is streamed with every value, as it is and inside JSON, replaced by `[secret:NAME]`; from 8 bytes on also its base64, hex and URL forms. A value under 4 bytes is not looked for.
 - `secret-steward cwd T` prints the folder the command ended in, once, and forgets it. It prints nothing for an unknown ticket.
 - Exit code: the command's own. When nothing ran it is 126 and stderr holds `secret-steward: <message>`.
@@ -83,23 +90,30 @@ Request: `{"op": string, ...fields}`.
 The command runs in the user's shell: `$SHELL` when it is exactly `/bin/zsh`, `/bin/bash` or `/bin/sh`, else `/bin/zsh`; no startup files. Each secret is a shell variable that is not exported. A secret with a program list accepts only a plain call of a listed program; that call runs without a shell and may not set, in front of the program, a variable that loads or runs code (`DYLD_*`, `LD_*`, `PATH`, `BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELL`, `HOME`, `*PAGER`, `EDITOR`, `VISUAL`, `*RC`, `*_COMMAND`, `*_ASKPASS`, `NODE_OPTIONS`, `PYTHON*`, `PERL5*`, `RUBYOPT`, `GIT_*`): that is `not_allowed`. Ordinary ones such as `PGPASSWORD=$X` stay.
 
 ## The request text
+For every question the core writes one text: JSON with `v` (2), a `nonce`, the time it `expires` and the `question`. It is what is approved and what runs. The question holds its effect, the facts, what was found, the command verbatim, the parts to fill in and the two answers. A place that does not know a field or a part refuses the whole text. What a place draws is `Sheet` (`crates/steward-core/src/sheet.rs`), the same for each of them; it draws hidden characters by number.
 
-For every approval the core writes one text. It is what is approved and what runs, and the window shows nothing that is not in it. For a Claude session the window names it only where the answer is good for the whole session. Single-line fields have hidden characters escaped; the command comes last, verbatim. What an approver draws is `Sheet` (`crates/steward-core/src/sheet.rs`), the same for each of them.
-
-```
-secret-steward request v1
-action: run
-secret: GITHUB_TOKEN_x7k2p9
-level: always
-program: /opt/homebrew/bin/psql
-folder: /Users/me/repo
-asked-by: Claude Code session 2387
-lines: 2
-nonce: 8f0c...
-expires: 1797541136
-warning: From the plugin, not checked by the helper: May break rule 5: "..."
-command:
-psql "$DB_URL_a1b2c3" -c "select 1"
+```json
+{ "v": 2, "nonce": "8f0c...", "expires": 1797541136,
+  "question": { "kind": "run", "effect": "opens", "title": "Run this command with DB_URL_a1b2c3?", "command": "psql ...",
+                "findings": [{ "tone": "bad", "label": "May break", "text": "rule 1 (block): No writes." }], "parts": [], "no": "Don't run it", "yes": "Run it once" } }
 ```
 
-An answer names the SHA-256 of the exact text. It counts once, before `expires`, for that text only. `lines` is the number of lines of the command and must match it. The window shows the count, and shortens runs of more than two blank lines in what it displays; the approved text keeps every byte.
+An answer names the SHA-256 of the exact text. It counts once, before `expires`, for that text only.
+
+## Checkers
+The helper starts `steward-checker`, which lies beside it, for each question to one checker. That program has no access to the store and is not signed like the helper. It gets a job on stdin and prints a reply. An outside checker (`/secret checker add`) is started by it with no argument, an empty environment but `HOME` and `PATH`, and 20 seconds. It reads one case on stdin:
+
+```json
+{ "v": 1, "command": "psql -f q.sql",
+  "secrets": [{ "name": "DB_URL_a1b2c3", "service": "the PostgreSQL database" }],
+  "rules": [{ "key": "rule_1", "secret": "DB_URL_a1b2c3", "id": 1, "kind": "block", "text": "No writes." }],
+  "files": [{ "path": "/work/q.sql", "text": "select 1;" }] }
+```
+
+and prints one answer, with exit code 0:
+
+```json
+{ "leak": "fine", "rules": { "rule_1": "bad" }, "why": "It updates a table." }
+```
+
+`leak` and each rule are `fine`, `bad` or `unsure`. One that is left out counts as `unsure`. A file that is not shown has a text that begins with `[not shown`. Anything else, an error or a late answer makes the window ask. An outside checker never refuses a command; a trusted one can clear what the built-in checks are not sure about, not what they call bad.

@@ -142,6 +142,68 @@ impl Entry {
     }
 }
 
+/// A key of ours in the store. It never shows in a message.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Key(pub String);
+
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Key(hidden)")
+    }
+}
+
+/// A program of the person's own that checks commands too (D79).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutsideChecker {
+    pub name: String,
+    pub path: String,
+    /// The fingerprint of the file the person trusts. Another file is not trusted (D88).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkers {
+    /// Without one, layer 2 decides alone (D17).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jev_key: Option<Key>,
+    #[serde(default)]
+    pub programs: Vec<OutsideChecker>,
+}
+
+/// The checkers as a client sees them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckersView {
+    pub jev: bool,
+    pub programs: Vec<OutsideView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutsideView {
+    pub name: String,
+    pub path: String,
+    pub is_trusted: bool,
+}
+
+impl Checkers {
+    pub fn view(&self) -> CheckersView {
+        CheckersView {
+            jev: self.jev_key.is_some(),
+            programs: self
+                .programs
+                .iter()
+                .map(|p| OutsideView {
+                    name: p.name.clone(),
+                    path: p.path.clone(),
+                    is_trusted: p.trusted.is_some(),
+                })
+                .collect(),
+        }
+    }
+}
+
 pub const STORE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +211,10 @@ pub struct Data {
     pub version: u32,
     pub secrets: Vec<Entry>,
     pub grants: Vec<Grant>,
+    #[serde(default)]
+    pub checkers: Checkers,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_key: Option<Key>,
 }
 
 impl Default for Data {
@@ -157,6 +223,8 @@ impl Default for Data {
             version: STORE_VERSION,
             secrets: Vec::new(),
             grants: Vec::new(),
+            checkers: Checkers::default(),
+            log_key: None,
         }
     }
 }

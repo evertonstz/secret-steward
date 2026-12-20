@@ -24,12 +24,14 @@ enum Focus {
     NSApp.activate(ignoringOtherApps: true)
   }
 
-  /// Call when no window is left. A person who moved to another app meanwhile stays there.
+  /// Call when a window goes. A person who moved to another app meanwhile stays there.
   /// It waits a moment: a touch can be followed at once by the window for a value, and activation is asynchronous, so
   /// giving back in between could send what is typed there to the other app.
   static func giveBack() {
     pending?.cancel()
     let work = DispatchWorkItem {
+      // The window with the secrets is still there: it is where the person came from.
+      if Browser.isOpen { return Browser.front() }
       guard NSApp.isActive, let app = before else { return }
       NSApp.yieldActivation(to: app)
       app.activate(from: .current, options: [])

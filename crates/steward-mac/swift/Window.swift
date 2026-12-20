@@ -64,6 +64,9 @@ class Panel: NSObject, NSWindowDelegate {
   private(set) var done = false
   /// Keeps open panels alive: a window's delegate is a weak reference.
   private static var open: Set<Panel> = []
+  /// When the person last did something here (D86).
+  private var active = Date()
+  private var monitor: Any?
 
   func button(_ title: String, _ action: Selector) -> NSButton {
     let b = NSButton(title: title, target: self, action: action)
@@ -82,7 +85,7 @@ class Panel: NSObject, NSWindowDelegate {
     return all
   }
 
-  func show(_ page: NSView, right: String, bar: NSView, width: CGFloat, place: Place, _ seconds: Double, _ late: @escaping () -> Void) {
+  func show(_ page: NSView, right: String, bar: NSView, width: CGFloat, place: Place, idle: Double, most: Double, _ late: @escaping () -> Void) {
     window.appearance = NSAppearance(named: .darkAqua)
     page.layoutSubtreeIfNeeded()
     let body = NSSize(width: width, height: (page.fittingSize.height + place.strip).rounded(.up))
@@ -105,7 +108,23 @@ class Panel: NSObject, NSWindowDelegate {
     Focus.take()
     window.makeKeyAndOrderFront(nil)
     island.open()
-    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { if !self.done { late() } }
+    active = Date()
+    let opened = active
+    monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .scrollWheel]) { [weak self] e in
+      self?.active = Date()
+      return e
+    }
+    giveUp(opened, idle: idle, most: most, late)
+  }
+
+  /// Closes it once nobody did anything in it for `idle` seconds, and after `most` in any case.
+  private func giveUp(_ opened: Date, idle: Double, most: Double, _ late: @escaping () -> Void) {
+    let left = min(active.timeIntervalSinceNow + idle, opened.timeIntervalSinceNow + most)
+    DispatchQueue.main.asyncAfter(deadline: .now() + max(left, 0)) { [self] in
+      guard !done else { return }
+      if active.timeIntervalSinceNow + idle <= 0.05 || opened.timeIntervalSinceNow + most <= 0.05 { return late() }
+      giveUp(opened, idle: idle, most: most, late)
+    }
   }
 
   /// `answered`: the person closed it. When time ran out they may be between two keys of a value or of the Mac password,
@@ -113,74 +132,13 @@ class Panel: NSObject, NSWindowDelegate {
   func hide(answered: Bool) {
     done = true
     Panel.open.remove(self)
+    if let monitor { NSEvent.removeMonitor(monitor) }
+    monitor = nil
     window.ignoresMouseEvents = true
     // The answer does not wait for the movement, and neither does the keyboard.
     island?.close { self.window.orderOut(nil) }
     if answered, Panel.open.isEmpty { Focus.giveBack() }
   }
-}
-
-// MARK: A value
-
-struct ValueSheet: Decodable {
-  let title: String
-  let subtitle: String
-}
-
-/// Asks for a value with hidden typing (D40).
-final class TypePanel: Panel, NSTextFieldDelegate {
-  private let sheet: ValueSheet, finish: (Int32, Data) -> Void
-  private let field = NSSecureTextField()
-  private let count = text("", 12, .medium)
-
-  init(_ sheet: ValueSheet, _ finish: @escaping (Int32, Data) -> Void) {
-    self.sheet = sheet
-    self.finish = finish
-  }
-
-  /// False: there is no screen to show it on.
-  func start(_ seconds: Double) -> Bool {
-    guard let place = Place.now() else { return false }
-    let width: CGFloat = 548, inner = width - 40
-    field.widthAnchor.constraint(equalToConstant: inner).isActive = true
-    field.controlSize = .large
-    field.font = .systemFont(ofSize: 14)
-    field.target = self
-    field.action = #selector(store)
-    field.delegate = self
-    controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-    let no = button("Cancel", #selector(cancel))
-    no.keyEquivalent = "\u{1b}"
-    let yes = button("Store", #selector(store))
-    yes.bezelColor = .controlAccentColor
-    let key = symbol("key.fill", 20, .medium, nil)
-    key.contentTintColor = .controlAccentColor
-    key.widthAnchor.constraint(equalToConstant: 34).isActive = true
-    let head = row([key, column([text(sheet.title, 15, .bold, width: inner - 46), text(sheet.subtitle, 12, .regular, .secondaryLabelColor, width: inner - 46)], 3)], 10)
-    let foot = row([count, NSView(), no, yes], 10)
-    foot.widthAnchor.constraint(equalToConstant: inner).isActive = true
-    show(page([head, field, foot], width), right: "New value", bar: NSView(), width: width, place: place, seconds) { self.end(-1) }
-    window.makeFirstResponder(field)
-    return true
-  }
-
-  /// Whether a paste went in whole, which dots do not tell.
-  func controlTextDidChange(_ n: Notification) {
-    let c = field.stringValue.count
-    count.stringValue = c == 0 ? "Nothing typed yet" : c == 1 ? "1 character" : "\(c) characters"
-    count.textColor = c == 0 ? .secondaryLabelColor : .systemGreen
-  }
-
-  private func end(_ result: Int32) {
-    guard !done else { return }
-    let value = result == 1 ? Data(field.stringValue.utf8) : Data()
-    field.stringValue = ""
-    hide(answered: result >= 0)
-    finish(result, value)
-  }
-
-  @objc private func cancel() { end(0) }
-  @objc private func store() { if !field.stringValue.isEmpty { end(1) } }
 }
 
 // MARK: Called from Rust
@@ -197,43 +155,28 @@ func sheet<T: Decodable>(_ json: UnsafePointer<UInt8>, _ count: Int) -> T? {
   try? JSONDecoder().decode(T.self, from: Data(bytes: json, count: count))
 }
 
-/// Positive: the number of an accepted touch. 0: no. -1: nobody answered. -2: no window can be shown.
-/// Called from any thread but the main one, which runs the windows.
+/// Positive: the number of an accepted touch. 0: no. -1: nobody answered. -2: no window can be shown. -3: a click.
+/// `out` gets what was filled in, as JSON. Called from any thread but the main one, which runs the windows.
 @_cdecl("ss_ask")
-public func ssAsk(_ json: UnsafePointer<UInt8>, _ count: Int, _ seconds: Double) -> Int64 {
-  guard let sheet: Sheet = sheet(json, count), !Thread.isMainThread, !Screen.problem() else { return -2 }
+public func ssAsk(_ json: UnsafePointer<UInt8>, _ count: Int, _ idle: Double, _ most: Double, _ out: OutBytes, _ outCount: OutCount) -> Int64 {
+  guard let sheet: Sheet = sheet(json, count), !Thread.isMainThread, !Screen.problem() else { return AskPanel.End.hidden }
   let answered = DispatchSemaphore(value: 0)
-  var result: Int64 = -2
+  var result = AskPanel.End.hidden
+  var filled = Filled()
   DispatchQueue.main.async {
-    let isShown = AskPanel(sheet) { r in
+    let isShown = AskPanel(sheet) { r, f in
       result = r
+      filled = f
       answered.signal()
-    }.start(seconds)
+    }.start(idle: idle, most: most)
     if !isShown { answered.signal() }
   }
   // The window gives up first; this is for a main thread that hangs.
-  if answered.wait(timeout: .now() + seconds + 5) == .timedOut { return -2 }
-  return result
-}
-
-/// 1: the value is in `out`. 0: cancelled. -1: nobody answered. -2: no window can be shown.
-@_cdecl("ss_type_value")
-public func ssTypeValue(_ json: UnsafePointer<UInt8>, _ count: Int, _ seconds: Double, _ out: OutBytes, _ outCount: OutCount) -> Int32 {
-  guard let sheet: ValueSheet = sheet(json, count), !Thread.isMainThread, !Screen.problem() else { return -2 }
-  let answered = DispatchSemaphore(value: 0)
-  var result: Int32 = -2
-  var value = Data()
-  DispatchQueue.main.async {
-    let isShown = TypePanel(sheet) { r, v in
-      result = r
-      value = v
-      answered.signal()
-    }.start(seconds)
-    if !isShown { answered.signal() }
+  if answered.wait(timeout: .now() + most + 5) == .timedOut { return AskPanel.End.hidden }
+  if var data = try? JSONEncoder().encode(filled) {
+    give(data, out, outCount)
+    data.resetBytes(in: 0..<data.count)
   }
-  if answered.wait(timeout: .now() + seconds + 5) == .timedOut { return -2 }
-  if result == 1 { give(value, out, outCount) }
-  value.resetBytes(in: 0..<value.count)
   return result
 }
 

@@ -1,39 +1,9 @@
 {
   "name": "secret-steward",
   "version": "0.4.0",
-  "description": "Hands Claude a secret it can use in Bash by name but never read: the person types the value into the secret-steward helper's own window, the helper keeps it and runs the command with it, and masks it in the output. Each secret has a level (no prompt, once per session, always ask), optional programs and rules.",
-  "author": { "name": "Everton Correia" },
-  "license": "MIT",
-  "userConfig": {
-    "apiKey": {
-      "type": "string",
-      "title": "TypeSafe API key",
-      "description": "TypeSafe Jev API key. Leave unset to use TYPESAFE_API_KEY from the environment or settings env. Without a key only the Haiku judge runs.",
-      "sensitive": true
-    },
-    "judgeModel": {
-      "type": "string",
-      "title": "Judge model",
-      "description": "Claude model that judges a command that names a secret, as an alias (haiku) or a full model id.",
-      "default": "haiku"
-    },
-    "jevModel": {
-      "type": "string",
-      "title": "Jev model",
-      "description": "TypeSafe Jev model name. The prompts were benchmarked on jev-1.14.0.",
-      "default": "jev-1.14.0"
-    },
-    "baseUrl": {
-      "type": "string",
-      "title": "System One endpoint",
-      "description": "TypeSafe System One endpoint URL.",
-      "default": "https://api.typesafe.ai/v1/systemone"
-    },
-    "promptTimeoutSec": {
-      "type": "number",
-      "title": "Prompt timeout (seconds)",
-      "description": "How long the helper's window waits for you to type a value.",
-      "default": 300
-    }
-  }
+  "description": "Hands Claude a secret it can use in Bash by name but never read: the person types the value into the secret-steward helper's own window, the helper keeps it, checks each command, runs it with the value and masks it in the output. Each secret has a level (no prompt, once per session, always ask), optional programs and rules.",
+  "author": {
+    "name": "Everton Correia"
+  },
+  "license": "MIT"
 }

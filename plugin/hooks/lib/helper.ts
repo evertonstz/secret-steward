@@ -5,25 +5,30 @@ import { type Grant, isLevel, type Level, type Rule, type Secret, type Who, type
 
 /** The only place the plugin looks for the helper. No option, variable or PATH lookup changes it: that would be a way to swap the program. */
 export const HELPER = '/Library/Application Support/secret-steward/bin/secret-steward'
-export const PROTOCOL = 1
+export const PROTOCOL = 2
 
-export type ErrorCode = 'declined' | 'timeout' | 'unavailable' | 'unsigned' | 'unknown_secret' | 'not_usable' | 'not_allowed' | 'program_refused' | 'invalid' | 'internal'
-const CODES: readonly string[] = ['declined', 'timeout', 'unavailable', 'unsigned', 'unknown_secret', 'not_usable', 'not_allowed', 'program_refused', 'invalid', 'internal']
+export type ErrorCode = 'declined' | 'timeout' | 'unavailable' | 'unsigned' | 'unknown_secret' | 'not_usable' | 'not_allowed' | 'program_refused' | 'refused' | 'invalid' | 'internal'
+const CODES: readonly string[] = ['declined', 'timeout', 'unavailable', 'unsigned', 'unknown_secret', 'not_usable', 'not_allowed', 'program_refused', 'refused', 'invalid', 'internal']
 
 export type Request =
   | { op: 'status' }
   | { op: 'list' }
-  | { op: 'add'; name: string; base: string; description: string; home: string; by: Who; level: Level; programs: string[]; rules: { kind: Rule['kind']; text: string }[]; timeoutSec: number }
-  | { op: 'set_value'; name: string; by: Who; timeoutSec: number }
-  | { op: 'edit'; name: string; by: Who; description?: string; level?: Level; programs?: string[] }
+  /** Opens the window with the secrets. It answers at once. */
+  | { op: 'window' }
+  | { op: 'add'; base: string; description: string; home: string; by: Who; level?: Level; programs: string[]; rules: { kind: Rule['kind']; text: string }[] }
+  | { op: 'edit'; name: string; by: Who; description?: string; level?: Level; programs?: string[]; newValue?: boolean }
   | { op: 'rule_add'; name: string; by: Who; kind: Rule['kind']; text: string }
   | { op: 'rule_kind'; name: string; by: Who; id: number; kind: Rule['kind'] }
   | { op: 'rule_remove'; name: string; by: Who; id: number }
-  | { op: 'grant'; name: string; by: Who; key: string; kind: Grant['kind'] }
-  | { op: 'revoke'; name: string; workspace: Workspace }
-  | { op: 'remove'; name: string }
-  | { op: 'warn'; ticket: string; warnings: string[] }
-  | { op: 'mask'; names: string[]; text: string }
+  | { op: 'allow'; name: string; by: Who; workspace: Workspace; only?: Grant['kind'] }
+  | { op: 'stop_allowing'; name: string; by: Who; workspace: Workspace }
+  | { op: 'remove'; name: string; by: Who }
+  | { op: 'run_once' }
+  | { op: 'checkers' }
+  | { op: 'jev_key' }
+  | { op: 'checker_add'; name: string; path: string }
+  | { op: 'checker_trust'; name: string }
+  | { op: 'checker_remove'; name: string }
 
 /** An answer: the fields of an `ok` one, or the error. `message` is one plain sentence for the person and the model. `dead`: the plugin got no answer at all (the program is missing, silent or printed no JSON). */
 export type Answer = ({ ok: true } & Record<string, unknown>) | { ok: false; error: ErrorCode; message: string; dead?: true }
@@ -96,6 +101,15 @@ export function listingOf(answer: Record<string, unknown>): Listing {
   return { secrets, grants }
 }
 
+export type Checkers = { jev: boolean; programs: { name: string; path: string; isTrusted: boolean }[] }
+
+/** The checkers of an answer, read tolerantly. */
+export function checkersOf(answer: Record<string, unknown>): Checkers {
+  const c = asRecord(answer['checkers'])
+  const programs = (Array.isArray(c['programs']) ? c['programs'] : []).map(asRecord)
+  return { jev: c['jev'] === true, programs: programs.map(p => ({ name: str(p['name']), path: str(p['path']), isTrusted: p['isTrusted'] === true })) }
+}
+
 /** Which side is too old to talk to the other, by the protocol number of a `status` or `list` answer. `list` says it since 0.3.0; without it the number is 1. */
 export function tooOld(answer: Record<string, unknown>): 'plugin' | 'helper' | undefined {
   const protocol = answer['protocol'] ?? 1
@@ -148,7 +162,7 @@ export function unwrapCommand(command: string): Run | undefined {
 // ---- what a command may not do with the helper ----
 
 // The verbs that act through the helper. `--version` and `status` are the person's to read, so they are not here.
-const HELPER_VERBS = /secret-steward['"]?[ \t]+['"]?(?:call|run|cwd|agent|type|setup)\b/
+const HELPER_VERBS = /secret-steward['"]?[ \t]+['"]?(?:call|run|cwd|agent|setup|log)\b/
 const HELPER_PATH = /Application(?:\\ |[ +]|%20|['"]\s*['"]?)Support\/secret-steward\b/i
 
 /** True when a command names the helper's verbs or its path: only the plugin may run the helper. */

@@ -1,0 +1,4 @@
+# The oldest macOS this runs on, also said in crates/steward-mac/build.rs and in the formula. Without it Rust links for
+# macOS 11, where a part of Swift was no part of the system, and the program would look for it in other folders.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.0"

@@ -3,21 +3,28 @@
 //! This is the only part with unsafe code. All of it is calls into the Swift half in `swift/`.
 #![cfg(target_os = "macos")]
 
-use std::{ffi::OsString, os::fd::AsRawFd, path::PathBuf, ptr, slice};
+use std::{
+    collections::BTreeMap, ffi::OsString, os::fd::AsRawFd, path::PathBuf, ptr, slice,
+    sync::OnceLock,
+};
 
-use serde_json::json;
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use steward_core::{
     Secret,
     approval::{self, Approval},
     model::Session,
-    plug::{Answer, Approver, AskError, Lock, LockError},
+    plug::{Answer, Approver, AskError, Lock, LockError, Proof},
+    question::{Filled, Needs, Part},
     request::Request,
-    sheet::{Act, Sheet, one_line},
+    sheet::{Act, Sheet},
 };
+use zeroize::Zeroizing;
 
-/// The window closes by itself when the request ends.
+/// The window closes by itself after this long without activity, and when the request ends.
 #[allow(clippy::cast_precision_loss)]
-const ASK_SECONDS: f64 = approval::ASK_SECONDS as f64;
+const IDLE: f64 = approval::IDLE_SECONDS as f64;
+#[allow(clippy::cast_precision_loss)]
+const MOST: f64 = approval::ASK_SECONDS as f64;
 
 mod paint;
 
@@ -42,15 +49,22 @@ mod ffi {
         pub fn ss_alive(pid: i32, started: u64) -> i32;
         pub fn ss_signed() -> i32;
         pub fn ss_home(out: *mut *mut u8, out_count: *mut isize) -> i32;
-        pub fn ss_ask(json: *const u8, count: isize, seconds: f64) -> i64;
-        pub fn ss_type_value(
+        pub fn ss_ask(
             json: *const u8,
             count: isize,
-            seconds: f64,
+            idle: f64,
+            most: f64,
             out: *mut *mut u8,
             out_count: *mut isize,
-        ) -> i32;
+        ) -> i64;
         pub fn ss_app_run(locked: extern "C" fn());
+        pub fn ss_browse(
+            json: *const u8,
+            count: isize,
+            opens: i32,
+            act: extern "C" fn(*const u8, isize),
+        ) -> i32;
+        pub fn ss_browsing() -> i32;
     }
 }
 
@@ -60,7 +74,7 @@ fn size(bytes: &[u8]) -> isize {
 }
 
 /// Calls a Swift function that fills an output buffer, and takes the bytes over.
-fn collect(call: impl FnOnce(*mut *mut u8, *mut isize) -> i32) -> (i32, Option<Vec<u8>>) {
+fn collect<C>(call: impl FnOnce(*mut *mut u8, *mut isize) -> C) -> (C, Option<Vec<u8>>) {
     let (mut p, mut n) = (ptr::null_mut(), 0);
     let code = call(&raw mut p, &raw mut n);
     if p.is_null() {
@@ -118,67 +132,92 @@ fn touch(proof: &[u8]) -> Option<i64> {
 pub struct MacWindow;
 
 /// The core's sheet, and what this window says beside its sensor. `act` names the reason macOS gives in its own box.
-fn text_of(request: &Request) -> Option<Vec<u8>> {
+/// `more`: how many questions wait behind this one.
+fn text_of(request: &Request, more: usize) -> Option<Vec<u8>> {
     let sheet = Sheet::of(request);
-    // A change is told in words: nothing to colour.
-    let colors = match sheet.act {
-        Act::Once | Act::Session => paint::paint(&sheet.body, &sheet.secret),
-        Act::Change => Vec::new(),
-    };
+    let colors = sheet
+        .body
+        .as_deref()
+        .map(|b| paint::paint(b, &sheet.secret))
+        .unwrap_or_default();
     let hint = match sheet.act {
         Act::Once => "Touch ID to run once",
         Act::Session => "Touch ID to allow this session",
         Act::Change => "Touch ID to change it",
+        Act::Other => "Touch ID to allow it",
     };
     let mut fields = serde_json::to_value(sheet).ok()?;
     let o = fields.as_object_mut()?;
     o.insert("hint".into(), hint.into());
+    o.insert("more".into(), more.into());
     o.insert("colors".into(), serde_json::to_value(colors).ok()?);
     serde_json::to_vec(&fields).ok()
 }
 
+/// What the window hands back. The value is text in base64, and wiped like the bytes it came in.
+#[derive(serde::Deserialize)]
+struct Typed {
+    picks: BTreeMap<String, String>,
+    ticks: BTreeMap<String, Vec<String>>,
+    words: String,
+    value: Zeroizing<String>,
+}
+
+fn read_back(bytes: Vec<u8>, asks_value: bool) -> Option<(Filled, Option<String>)> {
+    let bytes = Zeroizing::new(bytes);
+    let typed: Typed = serde_json::from_slice(&bytes).ok()?;
+    let value = if asks_value {
+        Some(Secret::new(B64.decode(typed.value.as_bytes()).ok()?))
+    } else {
+        None
+    };
+    let filled = Filled {
+        picks: typed.picks,
+        ticks: typed.ticks,
+        value,
+    };
+    Some((filled, Some(typed.words).filter(|w| !w.trim().is_empty())))
+}
+
 impl Approver for MacWindow {
-    fn ask(&self, request: &Request) -> Result<Answer, AskError> {
-        let text = text_of(request)
+    fn ask(&self, request: &Request, more: usize) -> Result<Answer, AskError> {
+        let text = text_of(request, more)
             .ok_or_else(|| AskError::Unavailable("the request cannot be shown".into()))?;
         // SAFETY: the text outlives the call, which copies it before it returns.
-        let code = unsafe { ffi::ss_ask(text.as_ptr(), size(&text), ASK_SECONDS) };
-        match code {
-            touch @ 1.. => Ok(Answer::Yes {
-                request: request.hash(),
+        let (code, back) =
+            collect(|p, n| unsafe { ffi::ss_ask(text.as_ptr(), size(&text), IDLE, MOST, p, n) });
+        let asks_value = request
+            .question()
+            .parts
+            .iter()
+            .any(|p| matches!(p, Part::Value { .. }));
+        let filled = move || {
+            back.and_then(|b| read_back(b, asks_value))
+                .ok_or_else(|| AskError::Unavailable("the answer could not be read".into()))
+        };
+        let proof = match code {
+            touch @ 1.. => Proof::Lock {
                 lock: LOCK.into(),
                 proof: touch.to_le_bytes().to_vec(),
-            }),
-            0 => Ok(Answer::No),
-            -1 => Err(AskError::Timeout),
-            _ => Err(AskError::Unavailable(
-                "no window can be shown now, or the screen is locked".into(),
-            )),
-        }
+            },
+            -3 => Proof::Click,
+            0 => return Ok(Answer::No { words: filled()?.1 }),
+            -1 => return Err(AskError::Timeout),
+            _ => {
+                return Err(AskError::Unavailable(
+                    "no window can be shown now, or the screen is locked".into(),
+                ));
+            }
+        };
+        Ok(Answer::Yes {
+            request: request.hash(),
+            filled: filled()?.0,
+            proof,
+        })
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoValue {
-    Cancelled,
-    Timeout,
-    Unavailable,
-}
-
-/// Asks for a value in a window of this program, with hidden typing.
-pub fn type_value(title: &str, subtitle: &str, seconds: u32) -> Result<Secret, NoValue> {
-    let text = json!({ "title": one_line(title), "subtitle": one_line(subtitle) }).to_string();
-    let t = text.as_bytes();
-    // SAFETY: the text outlives the call, which copies it before it returns.
-    let (code, value) = collect(|p, n| unsafe {
-        ffi::ss_type_value(t.as_ptr(), size(t), f64::from(seconds), p, n)
-    });
-    // A `Secret` at once: it is wiped also when the code says there is none.
-    match (code, value.map(Secret::new)) {
-        (1, Some(value)) => Ok(value),
-        (0, _) => Err(NoValue::Cancelled),
-        (-1, _) => Err(NoValue::Timeout),
-        _ => Err(NoValue::Unavailable),
+    fn strongest(&self) -> Needs {
+        Needs::Touch
     }
 }
 
@@ -222,6 +261,38 @@ pub fn home() -> Option<PathBuf> {
         .map(|p| OsString::from_vec(p).into())
 }
 
+/// Who hears what the person presses in the window with the secrets.
+static PRESSED: OnceLock<fn(String)> = OnceLock::new();
+
+extern "C" fn pressed(request: *const u8, count: isize) {
+    // SAFETY: Swift hands over `count` initialised bytes that live until this returns.
+    let bytes = unsafe { slice::from_raw_parts(request, count.cast_unsigned()) };
+    if let (Some(act), Ok(text)) = (PRESSED.get(), std::str::from_utf8(bytes)) {
+        act(text.to_owned());
+    }
+}
+
+/// Shows the window with the secrets, or what changed in it. `opens`: bring it up when it is closed. `act` gets each
+/// request of the person as JSON, on the main thread: it must not wait there.
+pub fn show_secrets(state: &str, opens: bool, act: fn(String)) -> bool {
+    let _ = PRESSED.set(act);
+    // SAFETY: the text outlives the call, which copies it before it returns; `pressed` is a plain function.
+    unsafe {
+        ffi::ss_browse(
+            state.as_ptr(),
+            size(state.as_bytes()),
+            opens.into(),
+            pressed,
+        ) == 1
+    }
+}
+
+/// Whether the window with the secrets is open. Not from the main thread.
+pub fn is_showing_secrets() -> bool {
+    // SAFETY: takes nothing.
+    unsafe { ffi::ss_browsing() == 1 }
+}
+
 /// Runs the windows on the main thread, for ever. `locked` is called when the screen locks or the Mac sleeps.
 pub fn run_windows(locked: extern "C" fn()) {
     // SAFETY: called once, from the main thread (the caller's duty); `locked` is a plain function.
@@ -231,11 +302,8 @@ pub fn run_windows(locked: extern "C" fn()) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use steward_core::{
-        model::Level,
-        request::{Action, Ask},
-    };
-    use steward_testkit::contract::lock_contract;
+    use steward_core::approval::Desk;
+    use steward_testkit::contract::{example, lock_contract};
 
     /// Without a finger every attempt must end in "no", and no prompt may appear. A virtual machine has no enclave.
     #[test]
@@ -283,32 +351,35 @@ mod tests {
 
     #[test]
     fn the_sensor_says_what_a_touch_does() {
-        for (action, level, hint) in [
-            (Action::Run, Level::Always, "Touch ID to run once"),
+        for (name, hint, is_command) in [
+            ("run, always ask", "Touch ID to run once", true),
             (
-                Action::Run,
-                Level::Session,
+                "run, once per session",
                 "Touch ID to allow this session",
+                true,
             ),
-            (Action::Change, Level::Always, "Touch ID to change it"),
+            ("remove", "Touch ID to change it", false),
+            ("read the log", "Touch ID to allow it", false),
         ] {
-            let ask = Ask {
-                action,
-                secret: "DB_a1b2c3".into(),
-                level,
-                program: String::new(),
-                folder: String::new(),
-                asked_by: String::new(),
-                warnings: vec![],
-                body: "a".into(),
-            };
-            let request = approval::Desk::default().issue(ask, [0; 16], 0);
+            let request = Desk::default().issue(example(name), [0; 16], 0).unwrap();
             let shown: serde_json::Value =
-                serde_json::from_slice(&text_of(&request).unwrap()).unwrap();
+                serde_json::from_slice(&text_of(&request, 2).unwrap()).unwrap();
             assert_eq!(shown["hint"], hint);
-            assert_eq!(shown["body"], "a");
-            let is_run = action == Action::Run;
-            assert_eq!(shown["colors"].as_array().unwrap().is_empty(), !is_run);
+            assert_eq!(shown["more"], 2);
+            assert_eq!(shown["body"].is_string(), is_command, "{name}");
+            assert_eq!(!shown["colors"].as_array().unwrap().is_empty(), is_command);
         }
+    }
+
+    #[test]
+    fn what_was_filled_in_comes_back_and_a_value_only_where_one_was_asked() {
+        let back =
+            br#"{"picks":{"level":"open"},"ticks":{"rules":["1"]},"words":" ","value":"c2VjcmV0"}"#;
+        let (filled, words) = read_back(back.to_vec(), true).unwrap();
+        assert_eq!(filled.pick("level").unwrap(), "open");
+        assert_eq!(filled.value.unwrap().expose(), b"secret");
+        assert_eq!(words, None);
+        assert!(read_back(back.to_vec(), false).unwrap().0.value.is_none());
+        assert!(read_back(b"{}".to_vec(), false).is_none());
     }
 }

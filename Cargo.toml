@@ -12,6 +12,7 @@ repository = "https://github.com/evertonstz/secret-steward"
 
 [workspace.dependencies]
 steward-core = { path = "crates/steward-core" }
+steward-check = { path = "crates/steward-check" }
 steward-store = { path = "crates/steward-store" }
 steward-run = { path = "crates/steward-run" }
 steward-mac = { path = "crates/steward-mac" }
@@ -48,6 +49,10 @@ tempfile = "3"
 # dev
 toml = "0.9"
 proptest = "1"
+
+# The script finder is compared with written-down answers on thousands of commands.
+[profile.dev.package.steward-check]
+opt-level = 1
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

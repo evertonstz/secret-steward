@@ -4,13 +4,17 @@
 //! through [`plug`]: how the person is asked, how bytes travel, and what opens a secret.
 
 pub mod approval;
+pub mod asks;
+pub mod check;
 pub mod fail;
+pub mod log;
 pub mod mask;
 pub mod model;
 pub mod open;
 pub mod plain;
 pub mod plug;
 pub mod policy;
+pub mod question;
 pub mod remote;
 pub mod request;
 pub mod seal;

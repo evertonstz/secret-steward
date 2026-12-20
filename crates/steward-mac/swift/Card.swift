@@ -2,25 +2,27 @@ import AppKit
 import LocalAuthentication
 import LocalAuthenticationEmbeddedUI
 
-/// What the approval window shows. Rust fills it from the request text, with hidden characters already made visible.
+/// A question as Rust wrote it, with what this window says beside its sensor.
 struct Sheet: Decodable {
-  /// "Claude wants to use"; the secret's name follows it.
-  let lead: String
+  let title: String
   let secret: String
   let level: String
-  let place: String
-  let kind: String
+  let askedBy: String
+  let facts: [Fact]
+  let findings: [Finding]
+  /// The command, whole.
+  let body: String?
   let detail: String
-  /// The command or the change, whole.
-  let body: String
-  /// The helper's own, and the plugin's, which nobody checked.
-  let warnings: [String]
-  let pluginWarnings: [String]
-  let colors: [Paint]
-  let hint: String
+  let parts: [Part]
   let note: String
   let no: String
+  let yes: String
+  let needs: String
   let act: String
+  let colors: [Paint]
+  let hint: String
+  /// How many questions wait behind this one.
+  let more: Int
 
   /// The end of macOS's own sentence in its password box, "secret-steward is trying to …", in the language of that box.
   var reason: String {
@@ -30,6 +32,8 @@ struct Sheet: Decodable {
     case ("session", true): return "usar \(secret) nesta sessão do Claude"
     case ("change", false): return "change \(secret)"
     case ("change", true): return "alterar \(secret)"
+    case ("other", false): return "do what its window says"
+    case ("other", true): return "fazer o que a janela diz"
     case (_, false): return "run one command with \(secret)"
     case (_, true): return "executar um comando com \(secret)"
     }
@@ -162,72 +166,81 @@ final class CommandBox: NSBox {
   }
 }
 
-/// Shows one request and waits for a finger or the Mac password (D38, D46).
+/// Shows one question and waits for a click, a finger or the Mac password (D38, D46, D80).
 final class AskPanel: Panel {
-  private let sheet: Sheet, finish: (Int64) -> Void
+  /// What ended it: a touch's number, or one of these.
+  enum End { static let no: Int64 = 0, late: Int64 = -1, hidden: Int64 = -2, click: Int64 = -3 }
+
+  private let sheet: Sheet, finish: (Int64, Filled) -> Void
+  private let fields = Fields()
   private let sensor = NSView(), status: NSTextField
-  private var box: CommandBox!, password: NSButton!
+  private var box: CommandBox?, password: NSButton!, yes: YesButton!, no: NSButton!
   private var context: LAContext?
   private var isPassword = false
+  /// A finger is needed: the question says so, or the click was not the person's.
+  private var isTouch: Bool
   /// Since when the whole card can be seen and has the keyboard.
   private var seen: Date?
   private var page: NSView!, place: Place!
   private var steady: [NSKeyValueObservation] = []
   private let more = symbol("arrow.down.circle", 40, .light, "There is more below")
 
-  init(_ sheet: Sheet, _ finish: @escaping (Int64) -> Void) {
+  init(_ sheet: Sheet, _ finish: @escaping (Int64, Filled) -> Void) {
     self.sheet = sheet
     self.finish = finish
+    isTouch = sheet.needs != "click"
     status = text(sheet.hint, 13, .semibold)
   }
 
   /// False: there is no screen to show it on, or it does not fit: nothing may be allowed while a part is out of sight.
-  func start(_ seconds: Double) -> Bool {
+  func start(idle: Double, most: Double) -> Bool {
     guard let place = Place.now() else { return false }
-    let width = min(max(548, CommandBox.width(of: sheet.body) + 40), 800, place.screen.width - 80)
+    let wanted = sheet.body.map { CommandBox.width(of: $0) + 40 } ?? 0
+    let width = min(max(620, wanted), 800, place.screen.width - 80)
     let inner = width - 40
 
-    let title = text("", 15, .regular, width: inner - 46)
-    let name = NSMutableAttributedString(string: sheet.lead + " ", attributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor])
-    name.append(NSAttributedString(string: sheet.secret, attributes: [.font: NSFont.systemFont(ofSize: 15, weight: .bold), .foregroundColor: NSColor.labelColor]))
-    name.addAttributes(leftToRight, range: NSRange(location: 0, length: name.length))
-    title.attributedStringValue = name
-    let key = symbol("key.fill", 20, .medium, nil)
-    key.contentTintColor = .controlAccentColor
-    key.widthAnchor.constraint(equalToConstant: 34).isActive = true
-    var rows: [NSView] = [row([key, column([title, text(sheet.place, 12, .regular, .secondaryLabelColor, width: inner - 46)], 3)], 10)]
-    if !sheet.warnings.isEmpty || !sheet.pluginWarnings.isEmpty { rows.append(warning(inner)) }
-
-    box = CommandBox(sheet.body, sheet.colors, width: inner)
-    let kind = text(sheet.kind, 11, .semibold, .secondaryLabelColor)
-    let detail = text(sheet.detail, 11, .regular, .secondaryLabelColor, width: inner - 90)
-    detail.alignment = .right
-    let over = row([kind, NSView(), detail], 6, .firstBaseline)
-    over.widthAnchor.constraint(equalToConstant: inner).isActive = true
-    rows.append(column([over, box], 5))
+    var rows = [head(inner)]
+    if !sheet.findings.isEmpty { rows.append(findingsBox(sheet.findings, inner)) }
+    if let body = sheet.body {
+      let box = CommandBox(body, sheet.colors, width: inner)
+      self.box = box
+      let detail = text(sheet.detail, 11, .regular, .secondaryLabelColor, width: inner - 90)
+      let over = row([text("Command", 11, .semibold, .secondaryLabelColor), NSView(), detail], 6, .firstBaseline)
+      over.widthAnchor.constraint(equalToConstant: inner).isActive = true
+      rows.append(column([over, box], 5))
+    }
+    if !sheet.facts.isEmpty { rows.append(column(sheet.facts.map { factRow($0, inner) }, 6)) }
+    rows += fields.draw(sheet.parts, inner)
     rows += [line(inner), foot(inner)]
 
+    // What is hidden takes no room: before anything is measured.
+    for v in [password, sensor] as [NSView] { v.isHidden = !isTouch }
+    yes.isHidden = isTouch
     let page = self.page(rows, width)
     self.page = page
     self.place = place
-    // The box takes what the rest leaves of three quarters of the screen.
-    let room = place.screen.height * 0.75 - place.strip - (page.fittingSize.height - box.fittingSize.height)
-    box.limit(to: max(room.rounded(.down), 120))
+    if let box {
+      // The box takes what the rest leaves of three quarters of the screen.
+      let room = place.screen.height * 0.75 - place.strip - (page.fittingSize.height - box.fittingSize.height)
+      box.limit(to: max(room.rounded(.down), 120))
+    }
     page.layoutSubtreeIfNeeded()
     guard page.fittingSize.height + place.strip <= place.screen.height else { return false }
-    password.isEnabled = false
-    if box.isUnread { center(more) }
-    status.stringValue = waiting
-    show(page, right: sheet.level, bar: bar(), width: width, place: place, seconds) { self.end(-1) }
+    fields.changed = { [weak self] in self?.update() }
+    if isUnread, isTouch { center(more) }
+    let waits = sheet.more == 0 ? sheet.level : "\(sheet.level)  \u{b7}  \(sheet.more) more after this"
+    show(page, right: waits, bar: bar(), width: width, place: place, idle: idle, most: most) { self.end(End.late) }
     // Over other programs that live in the notch.
     window.level = .screenSaver
+    if let first = fields.first { window.makeFirstResponder(first) }
     NotificationCenter.default.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    update()
     // After the first layout, which is not the person scrolling.
     DispatchQueue.main.async { [self] in
-      box.watch { [weak self] in
+      box?.watch { [weak self] in
         guard let self else { return }
         self.more.removeFromSuperview()
-        self.status.stringValue = self.waiting
+        self.update()
       }
       watch()
     }
@@ -236,45 +249,40 @@ final class AskPanel: Panel {
 
   // MARK: Parts
 
-  private func warning(_ inner: CGFloat) -> NSView {
-    let sign = symbol("exclamationmark.triangle.fill", 13, .regular, "Warning")
-    sign.contentTintColor = .systemOrange
-    func lines(_ v: [String]) -> [NSView] { v.map { text($0, 13, .medium, width: inner - 56) } }
-    var all = lines(sheet.warnings)
-    if !sheet.pluginWarnings.isEmpty {
-      // Whose words these are stands before them.
-      all.append(text("From the plugin's checks, not checked by the helper. They can be wrong.", 11, .regular, .secondaryLabelColor, width: inner - 56))
-      all += lines(sheet.pluginWarnings)
+  private func head(_ inner: CGFloat) -> NSView {
+    let title = text("", 15, .semibold, width: inner - 46)
+    let words = NSMutableAttributedString(string: sheet.title, attributes: [.font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: NSColor.labelColor])
+    words.addAttributes(leftToRight, range: NSRange(location: 0, length: words.length))
+    if !sheet.secret.isEmpty {
+      let at = (sheet.title as NSString).range(of: sheet.secret)
+      if at.location != NSNotFound { words.addAttribute(.foregroundColor, value: NSColor.systemYellow, range: at) }
     }
-    let content = row([sign, column(all, 3)], 8, .top)
-    let b = NSBox()
-    b.boxType = .custom
-    b.titlePosition = .noTitle
-    b.cornerRadius = 8
-    b.borderWidth = 1
-    b.fillColor = .systemOrange.withAlphaComponent(0.12)
-    b.borderColor = .systemOrange.withAlphaComponent(0.45)
-    b.contentViewMargins = .zero
-    content.translatesAutoresizingMaskIntoConstraints = false
-    b.addSubview(content)
-    NSLayoutConstraint.activate([
-      b.widthAnchor.constraint(equalToConstant: inner),
-      content.topAnchor.constraint(equalTo: b.topAnchor, constant: 10), content.bottomAnchor.constraint(equalTo: b.bottomAnchor, constant: -10),
-      content.leadingAnchor.constraint(equalTo: b.leadingAnchor, constant: 10), content.trailingAnchor.constraint(lessThanOrEqualTo: b.trailingAnchor, constant: -10),
-    ])
-    return b
+    title.attributedStringValue = words
+    let key = symbol("key.fill", 20, .medium, nil)
+    key.contentTintColor = .controlAccentColor
+    key.widthAnchor.constraint(equalToConstant: 34).isActive = true
+    let under = sheet.askedBy.isEmpty ? [] : [text("asked by \(sheet.askedBy)", 12, .regular, .secondaryLabelColor, width: inner - 46)]
+    return row([key, column([title] + under, 3)], 10)
   }
 
   private func foot(_ inner: CGFloat) -> NSView {
-    let no = button(sheet.no, #selector(refuse))
+    no = button(sheet.no, #selector(refuse))
     no.keyEquivalent = "\u{1b}"
     password = button("Use Password…", #selector(usePassword))
+    yes = YesButton(title: sheet.yes, target: nil, action: nil)
+    yes.controlSize = .large
+    yes.bezelColor = .controlAccentColor
+    yes.clicked = { [weak self] isHand in self?.click(isHand) }
     // The size Apple's `.regular` control has.
     sensor.widthAnchor.constraint(equalToConstant: 64).isActive = true
     sensor.heightAnchor.constraint(equalToConstant: 64).isActive = true
     let note = text(sheet.note, 11, .regular, .secondaryLabelColor, width: 200)
-    for l in [status, note] { l.alignment = .right; l.preferredMaxLayoutWidth = 200 }
-    let f = row([no, password, NSView(), column(sheet.note.isEmpty ? [status] : [status, note], 2, .trailing), sensor], 10)
+    for l in [status, note] {
+      l.alignment = .right
+      l.preferredMaxLayoutWidth = 200
+      l.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+    let f = row([no, password, NSView(), column(sheet.note.isEmpty ? [status] : [status, note], 2, .trailing), sensor, yes], 10)
     f.widthAnchor.constraint(equalToConstant: inner).isActive = true
     return f
   }
@@ -308,25 +316,34 @@ final class AskPanel: Panel {
     let ctx = context
     context = nil
     steady = []
-    hide(answered: result >= 0)
+    let filled = result == End.late || result == End.hidden ? Filled() : fields.filled()
+    fields.wipe()
+    hide(answered: result != End.late && result != End.hidden)
     if result <= 0 { ctx?.invalidate() }
-    finish(result)
+    finish(result, filled)
   }
   private func accepted(_ ctx: LAContext) { end(Touches.keep(ctx)) }
   /// The card was made for the screen it was shown on: on another size a part of it could be out of sight.
   /// macOS also tells of changes that move nothing, such as brighter colours.
   @objc private func screenChanged() {
-    if window.screen.map(Place.of) != place { end(-2) }
+    if window.screen.map(Place.of) != place { end(End.hidden) }
   }
 
-  /// How long the card must have been in plain sight before a finger counts: one that still rests on the sensor from
-  /// another question must not answer this one. Longer than the card takes to unfold.
+  /// How long the card must have been in plain sight before a yes counts: a finger that still rests on the sensor, or a
+  /// click that was meant for what was there before, must not answer. Longer than the card takes to unfold.
   private static let settle = 1.0
-  private var waiting: String { box.isUnread ? "Scroll to the end first" : "One moment…" }
 
+  private var isUnread: Bool { box?.isUnread ?? false }
   private var isSettled: Bool { seen.map { Date().timeIntervalSince($0) >= AskPanel.settle } ?? false }
   /// The strip holds the level.
   private var isCovered: Bool { Cover.isOver(page, above: place.strip) }
+  /// Everything a yes needs but the yes itself.
+  private var isReady: Bool { isSettled && !isUnread && fields.hasAllItNeeds && !fields.hasWords }
+
+  /// Why there is no yes yet.
+  private var waiting: String {
+    isUnread ? "Scroll to the end first" : !fields.hasAllItNeeds ? "Type the value first" : fields.hasWords ? "Your words go with a no" : "One moment…"
+  }
 
   /// Looks again until the card closes, at random intervals: another window could flash between looks of an even beat.
   private func watch() {
@@ -335,22 +352,41 @@ final class AskPanel: Panel {
     DispatchQueue.main.asyncAfter(deadline: .now() + Double.random(in: 0.05...0.2)) { [weak self] in self?.watch() }
   }
 
-  /// The only place that turns Touch ID and the password on.
-  private func check() {
-    guard window.isKeyWindow, NSApp.isActive else { return disarm("Click here to turn Touch ID back on") }
-    guard !isCovered else { return disarm("Another window covers this one") }
-    if seen == nil {
-      seen = Date()
-      status.stringValue = waiting
-    }
-    password.isEnabled = isSettled && !box.isUnread
-    if isSettled { arm() }
+  /// Shows what can be answered now.
+  private func update() {
+    guard !done else { return }
+    no.title = fields.hasWords ? "Send to Claude" : sheet.no
+    yes.isHidden = isTouch
+    sensor.isHidden = !isTouch
+    password.isHidden = !isTouch
+    yes.isEnabled = isReady
+    password.isEnabled = isReady
+    if !isReady { disarmSensor() }
+    if context == nil, !isPassword { status.stringValue = isReady ? (isTouch ? sheet.hint : "") : waiting }
   }
-  @objc private func refuse() { end(0) }
+
+  /// The only place that turns Touch ID, the password and the click on.
+  private func check() {
+    guard window.isKeyWindow, NSApp.isActive else { return disarm(isTouch ? "Click here to turn Touch ID back on" : "Click here first") }
+    guard !isCovered else { return disarm("Another window covers this one") }
+    if seen == nil { seen = Date() }
+    update()
+    if isReady, isTouch { arm() }
+  }
+  @objc private func refuse() { end(End.no) }
+
+  private func click(_ isHand: Bool) {
+    guard !done, !isTouch, isReady, window.isKeyWindow, !isCovered else { return }
+    if isHand { return end(End.click) }
+    // Another program pressed, or a tool that changes the mouse. A finger tells them apart.
+    isTouch = true
+    update()
+    status.stringValue = "Another program made that click. Use your finger."
+  }
 
   private func arm() {
     // Nothing allows what was not read to its end.
-    guard !done, !isPassword, !box.isUnread, context == nil, let access = Enclave.access() else { return }
+    guard !done, !isPassword, isReady, context == nil, let access = Enclave.access() else { return }
     let ctx = LAContext()
     context = ctx
     let view = LAAuthenticationView(context: ctx, controlSize: .regular)
@@ -383,20 +419,24 @@ final class AskPanel: Panel {
     }
   }
 
+  private func disarmSensor() {
+    let c = context
+    context = nil
+    steady = []
+    c?.invalidate()
+  }
   /// A finger resting on the sensor while another window is in front must not approve anything.
   private func disarm(_ why: String) {
     guard !done else { return }
-    let c = context
-    context = nil
     seen = nil
-    steady = []
+    disarmSensor()
     password.isEnabled = false
-    c?.invalidate()
-    if !isPassword, !box.isUnread { status.stringValue = why }
+    yes.isEnabled = false
+    if !isPassword { status.stringValue = isUnread ? waiting : why }
   }
 
   @objc private func usePassword() {
-    guard !done, !isPassword, !box.isUnread, isSettled, !isCovered, let access = Enclave.passwordOnly() else { return }
+    guard !done, !isPassword, isTouch, isReady, !isCovered, let access = Enclave.passwordOnly() else { return }
     isPassword = true
     disarm("")
     // Under macOS's own box.
@@ -419,5 +459,5 @@ final class AskPanel: Panel {
     }
   }
 
-  func windowDidResignKey(_ n: Notification) { if !isPassword { disarm("Click here to turn Touch ID back on") } }
+  func windowDidResignKey(_ n: Notification) { if !isPassword { disarm("Click here to go on") } }
 }

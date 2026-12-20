@@ -1,0 +1,53 @@
+//! The last commands that used a secret. Never a value.
+
+use serde::{Deserialize, Serialize};
+
+pub const ENTRIES_MAX: usize = 200;
+const COMMAND_MAX: usize = 2000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub at: u64,
+    pub asked_by: String,
+    pub folder: String,
+    pub names: Vec<String>,
+    pub command: String,
+    pub outcome: Outcome,
+    /// What was found, or why it was refused.
+    pub why: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    /// Nobody was asked.
+    Ran,
+    /// The person said yes.
+    Approved,
+    /// A rule or the check for an unrelated host stopped it.
+    Refused,
+    /// The person said no or did not answer, or it could not run.
+    Stopped,
+}
+
+impl Outcome {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Ran => "ran",
+            Self::Approved => "ran after your yes",
+            Self::Refused => "refused",
+            Self::Stopped => "did not run",
+        }
+    }
+}
+
+/// A command may hold a whole script.
+pub fn cut(command: &str) -> String {
+    let count = command.chars().count();
+    if count <= COMMAND_MAX {
+        return command.to_owned();
+    }
+    let start: String = command.chars().take(COMMAND_MAX).collect();
+    format!("{start}… [{} more characters]", count - COMMAND_MAX)
+}

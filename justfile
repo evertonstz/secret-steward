@@ -60,6 +60,6 @@ ci: check-hooks lint test deny plugin check-docs check-guard actionlint
 try-window:
     cargo run -q -p steward-mac --example window
 
-# Shows the prompt for a value in this terminal. Type something made up
-try-typing:
-    cargo run -q -p secret-steward --example typing
+# Opens the window with made-up secrets. Its buttons do nothing but print.
+try-secrets:
+    cargo run -q -p steward-mac --example secrets

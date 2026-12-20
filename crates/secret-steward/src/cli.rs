@@ -1,21 +1,24 @@
 use std::{
     env, fs,
-    io::{self, IsTerminal as _, Read as _, Write as _},
-    path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    io::{self, Read as _, Write as _},
+    path::PathBuf,
+    process::{ExitCode, Stdio},
     sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use clap::{Parser, Subcommand};
-use serde_json::{Value, json};
-use steward_core::{Fail, Secret, model::Workspace, plain, service::is_ticket};
+use serde_json::Value;
+use steward_core::{
+    Fail, Secret, log::LogEntry, model::Workspace, plain, request::visible, service::is_ticket,
+};
 use steward_run::Output;
 
 use crate::{
     agent, client,
     host::Host,
-    setup, typing, update,
+    setup, update,
     wire::{self, Allowed, Body, Call, RunMessage},
 };
 
@@ -29,8 +32,9 @@ const NOT_RUN: u8 = 126;
     about = "Keeps secrets that Claude can use but not read"
 )]
 struct Cli {
+    /// Without one, a window opens with your secrets
     #[command(subcommand)]
-    command: Cmd,
+    command: Option<Cmd>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -41,6 +45,12 @@ enum Cmd {
     Uninstall,
     /// Show the installed version, whether it is signed, and whether an update waits for setup
     Status,
+    /// The last commands that used a secret. Asks for your touch, and only in a terminal outside Claude Code
+    Log {
+        /// How many
+        #[arg(default_value_t = 20)]
+        count: usize,
+    },
     /// One request from the plugin: JSON on stdin, JSON on stdout
     #[command(hide = true)]
     Call,
@@ -60,9 +70,6 @@ enum Cmd {
     /// Print the folder a command ended in, once
     #[command(hide = true)]
     Cwd { ticket: String },
-    /// Ask for a value in this terminal
-    #[command(hide = true)]
-    Type { ticket: String },
     /// The background program
     #[command(hide = true)]
     Agent {
@@ -71,16 +78,30 @@ enum Cmd {
     },
 }
 
+/// The command line as it is, for the test that looks for each command in the guide.
+pub fn commands() -> clap::Command {
+    use clap::CommandFactory as _;
+    Cli::command()
+}
+
 #[allow(clippy::needless_pass_by_value)]
 pub fn main(host: Arc<dyn Host>) -> ExitCode {
     let h = host.as_ref();
-    match Cli::parse().command {
+    let Some(command) = Cli::parse().command else {
+        return told(asked(h, Call::Window).map(|_| {
+            println!("Your secrets are open in a window.");
+        }));
+    };
+    match command {
         Cmd::Setup(options) => report(setup::run(h, &options)),
         Cmd::Uninstall => report(setup::uninstall(h)),
         Cmd::Status => {
             print!("{}", status(h));
             ExitCode::SUCCESS
         }
+        Cmd::Log { count } => told(asked(h, Call::Log).map(|a| {
+            print!("{}", log_text(&a, count));
+        })),
         Cmd::Call => {
             println!("{}", call(h).unwrap_or_else(|f| wire::no(&f)));
             ExitCode::SUCCESS
@@ -117,10 +138,63 @@ pub fn main(host: Arc<dyn Host>) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Cmd::Type { ticket } => type_here(h, ticket),
         Cmd::Agent { detach: true } => detach(h),
         Cmd::Agent { detach: false } => report(agent::run(&host).map_err(Into::into)),
     }
+}
+
+/// The answer to a command the person typed. A no is a failure of that command.
+fn asked(host: &dyn Host, call: Call) -> Result<Value, Fail> {
+    let (answer, _) = client::ask(host, Body::Call(call))?;
+    if answer["ok"] == true {
+        return Ok(answer);
+    }
+    Err(serde_json::from_value(answer)
+        .unwrap_or_else(|_| Fail::internal("The helper's answer could not be read.")))
+}
+
+fn told(done: Result<(), Fail>) -> ExitCode {
+    report(done.map_err(|f| anyhow::anyhow!("{f}")))
+}
+
+fn ago(seconds: u64) -> String {
+    match seconds {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{} min ago", seconds / 60),
+        3600..86_400 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
+}
+
+/// The newest last, as a terminal reads. A command is others' text: nothing in it may steer the terminal.
+fn log_text(answer: &Value, count: usize) -> String {
+    let entries: Vec<LogEntry> = serde_json::from_value(answer["log"].clone()).unwrap_or_default();
+    if entries.is_empty() {
+        return "No command has used a secret yet.\n".to_owned();
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let from = entries.len().saturating_sub(count);
+    let mut out = String::new();
+    for e in &entries[from..] {
+        out.push_str(&format!(
+            "{}, {}: {}\n  {} in {}\n",
+            ago(now.saturating_sub(e.at)),
+            e.outcome.words(),
+            e.names.join(", "),
+            visible(&e.asked_by),
+            visible(&e.folder),
+        ));
+        for why in &e.why {
+            out.push_str(&format!("  {}\n", visible(why)));
+        }
+        for line in visible(&e.command).lines() {
+            out.push_str(&format!("    {line}\n"));
+        }
+        out.push('\n');
+    }
+    out
 }
 
 fn report(result: anyhow::Result<()>) -> ExitCode {
@@ -179,97 +253,7 @@ fn call(host: &dyn Host) -> Result<Value, Fail> {
     if matches!(call, Call::Status) {
         return Ok(agent::local_status(host));
     }
-    let rex = TYPES_IN_REX && env::var_os("REX_BLOCK").is_some();
-    let (answer, mut line) = client::ask(host, Body::Call { call, rex })?;
-    let Some(ticket) = answer["terminal"].as_str() else {
-        return Ok(answer);
-    };
-    let opened = open_rex(host, ticket);
-    line.send(&json!({ "opened": opened }))
-        .map_err(client::stopped)?;
-    line.receive().map_err(client::stopped)
-}
-
-/// Off for now (D66): every value is typed in the helper's window. What the terminal needs stays here, in the agent and
-/// in `typing`, for a setting that lets the person choose.
-const TYPES_IN_REX: bool = false;
-
-/// Opens a floating terminal in the Rex tab this command runs in (D40).
-fn open_rex(host: &dyn Host, ticket: &str) -> bool {
-    let Ok(program) = host.program() else {
-        return false;
-    };
-    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
-    let mut argv: Vec<String> = vec![program.get_program().to_string_lossy().into_owned()];
-    argv.extend(program.get_args().map(|a| a.to_string_lossy().into_owned()));
-    argv.extend(["type".to_owned(), ticket.to_owned()]);
-    let command = argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(", ");
-    let lua = format!(
-        "local r, err = rex.session.new_layer{{ focus = true, bounds = {{0.25, 0.3, 0.5, 0.3}}, layout = rex.layout.block{{ flavor = \"com.superlogical.terminal.shell\", options = {{ command = {{ {command} }}, shell = \"none\" }} }} }}\nif not r then error(err and err.message or \"no layer\") end"
-    );
-    let Some(rex) = rex_program(host) else {
-        return false;
-    };
-    Command::new(rex)
-        .args(["do", "-e", &lua])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-/// Where the Rex command line tool may be: fixed places, never a search of `PATH` or a `HOME` the caller set. A look-alike
-/// `rex` would show its own terminal and keep what the person types.
-fn rex_program(host: &dyn Host) -> Option<PathBuf> {
-    first_program(&rex_places(&host.home()))
-}
-
-fn rex_places(home: &Path) -> Vec<PathBuf> {
-    vec![
-        home.join("Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"),
-        "/opt/homebrew/bin/rex".into(),
-        "/usr/local/bin/rex".into(),
-    ]
-}
-
-fn first_program(places: &[PathBuf]) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
-    places
-        .iter()
-        .find(|p| {
-            p.is_absolute()
-                && fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-        .cloned()
-}
-
-fn type_here(host: &dyn Host, ticket: String) -> ExitCode {
-    let Ok((info, mut line)) = client::ask(host, Body::Typing(ticket)) else {
-        return ExitCode::FAILURE;
-    };
-    if info["ok"] != true || !io::stdin().is_terminal() {
-        return ExitCode::FAILURE;
-    }
-    let show = |k: &str| steward_core::request::visible(info[k].as_str().unwrap_or_default());
-    println!(
-        "\n  \x1b[1;36m{}\x1b[0m\n  \x1b[2m{}\x1b[0m\n\n  Paste works. \x1b[32mEnter\x1b[0m stores it, \x1b[31mCtrl-C\x1b[0m cancels.\n",
-        show("title"),
-        show("subtitle")
-    );
-    let value = typing::read("  Value: ", 1).map_or_else(
-        |_| Secret::new(Vec::new()),
-        |mut v| Secret::new(std::mem::take(&mut *v).into_bytes()),
-    );
-    let sent = line
-        .send(&zeroize::Zeroizing::new(B64.encode(value.expose())))
-        .is_ok();
-    let stored = sent && line.receive::<Value>().is_ok_and(|v| v["ok"] == true);
-    if stored {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    Ok(client::ask(host, Body::Call(call))?.0)
 }
 
 fn folder_file(host: &dyn Host, ticket: &str) -> Option<PathBuf> {
@@ -319,39 +303,27 @@ fn run(
     let done = if let Some(program) = allowed.program {
         let call = plain::parse(&allowed.command, names)
             .map_err(|why| Fail::internal(format!("The command {why}.")))?;
-        steward_run::plain(&plain::PlainCall { program, ..call }, &values, out)
+        steward_run::plain(
+            &plain::PlainCall { program, ..call },
+            &values,
+            &host.home(),
+            out,
+        )
     } else {
         if let Some(dir) = end.parent() {
             agent::private_dir(dir).map_err(|e| {
                 Fail::internal(format!("The helper's folder could not be made: {e}."))
             })?;
         }
-        steward_run::in_shell(&shell, &allowed.command, &values, Some(&end), out)
+        steward_run::in_shell(
+            &shell,
+            &allowed.command,
+            &values,
+            &host.home(),
+            Some(&end),
+            out,
+        )
     };
     let _ = io::stdout().flush();
     done.map_err(|e| Fail::internal(format!("{e}.")))
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-
-    #[test]
-    fn rex_is_looked_for_in_fixed_places_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        let at = rex_places(home);
-        assert!(at[0].starts_with(home) && at[0].ends_with("MacOS/rex"));
-        assert!(at.iter().all(|p| p.is_absolute()));
-        assert_eq!(first_program(&at), None, "nothing there");
-        // A file that is not executable, and a folder, are not programs.
-        fs::create_dir_all(at[0].parent().unwrap()).unwrap();
-        fs::write(&at[0], "").unwrap();
-        assert_eq!(first_program(&at), None);
-        fs::set_permissions(&at[0], std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        assert_eq!(first_program(&at), Some(at[0].clone()));
-        // A bare name is never searched for.
-        assert_eq!(first_program(&[PathBuf::from("sh")]), None);
-    }
 }

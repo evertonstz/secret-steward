@@ -12,8 +12,9 @@ class SecretSteward < Formula
 
   def install
     system "cargo", "install", *std_cargo_args(path: "crates/secret-steward")
+    system "cargo", "install", *std_cargo_args(root: buildpath/"checker", path: "crates/steward-checker")
     # `secret-steward setup` installs these in a protected folder.
-    pkgshare.install "plugin", ".claude-plugin"
+    pkgshare.install "plugin", ".claude-plugin", "checker/bin/steward-checker"
   end
 
   def caveats

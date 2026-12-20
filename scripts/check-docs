@@ -55,7 +55,7 @@ EOF2
 done
 
 # shellcheck disable=SC2086
-recipes=$(grep -rhoE '`just [a-z][a-z-]*' $files crates plugin/hooks bench/*.ts architecture.toml lefthook.yml | cut -d' ' -f2 | sort -u)
+recipes=$(grep -rhoE '`just [a-z][a-z-]*' $files crates plugin/hooks architecture.toml lefthook.yml | cut -d' ' -f2 | sort -u)
 for recipe in $recipes; do
   if ! grep -qE "^$recipe( .*)?:" justfile; then
     echo "check-docs: the recipe \`just $recipe\` is named but does not exist" >&2

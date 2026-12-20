@@ -2,17 +2,34 @@
 
 use std::fmt::Debug;
 
-use crate::{Secret, approval::Approval, model::Data, request::Request};
+use crate::{
+    Secret,
+    approval::Approval,
+    model::Data,
+    question::{Filled, Needs},
+    request::Request,
+};
 
-/// An approver's answer. A yes names the hash of the exact text the person saw.
+/// What stands behind a yes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Proof {
+    /// The person clicked in a window of this very program. Nothing that came over a transport may say this: whoever
+    /// carries a message could have made it up.
+    Click,
+    /// What the lock of this name opens with.
+    Lock { lock: String, proof: Vec<u8> },
+}
+
+/// What the person answered. A yes names the hash of the exact text they saw.
+#[derive(Debug)]
 pub enum Answer {
     Yes {
         request: [u8; 32],
-        lock: String,
-        proof: Vec<u8>,
+        filled: Filled,
+        proof: Proof,
     },
-    No,
+    /// `words`: what the person wants Claude to know.
+    No { words: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -23,9 +40,14 @@ pub enum AskError {
     Unavailable(String),
 }
 
-/// Who asks the person. It shows the request's own text and returns by the request's end time.
+/// A place where questions are shown and answered (D81): the Mac window, later a phone or a page. It shows the request's
+/// own text whole, or refuses it when it does not know a part. It gives up after [`crate::approval::IDLE_SECONDS`]
+/// without activity, and by the request's end time.
 pub trait Approver: Send + Sync + Debug {
-    fn ask(&self, request: &Request) -> Result<Answer, AskError>;
+    /// `more`: how many questions wait behind this one.
+    fn ask(&self, request: &Request, more: usize) -> Result<Answer, AskError>;
+    /// The strongest yes it can give. It is never offered a question that needs more.
+    fn strongest(&self) -> Needs;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +93,12 @@ pub trait Store: Send + Sync + Debug {
     /// An empty store when there is none yet. A store that cannot be read is an error, never an empty one.
     fn load(&self) -> Result<Data, StoreError>;
     fn save(&self, data: &Data) -> Result<(), StoreError>;
+}
+
+/// Where the sealed log lies. Losing it is no harm.
+pub trait LogFile: Send + Sync + Debug {
+    fn read(&self) -> Option<Vec<u8>>;
+    fn write(&self, sealed: &[u8]) -> Result<(), StoreError>;
 }
 
 pub trait Clock: Send + Sync + Debug {

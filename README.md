@@ -18,10 +18,10 @@ Each secret has its own protection:
 | **Once per session** (suggested) | Once per Claude session; again after the screen locks or 30 unused minutes | Most tokens |
 | **Always ask** | For every command, which the window shows whole | Production |
 
-You answer with your finger or your Mac password. A question nobody answers within a minute is a no.
+You answer in a window of the program, with your finger or your Mac password; where nothing gets less protected, with a click. A question nobody answers within a minute is a no. `/secret`, or `secret-steward` in a terminal, opens a window with all your secrets.
 
 Two more limits per secret:
-- **Rules**, in words: "no writes", "ask before deleting". AI checks read each command against them. They can stop a command or warn you, never approve one.
+- **Rules**, in words: "no writes", "ask before deleting". AI checks read every command against them, through your own Claude Code. They can stop a command or warn you, never approve one.
 - **Programs**: with `psql` on the list, only a plain `psql` command may use the secret. No pipes, no scripts.
 
 `/secret help` lists the commands, and `plugin/guide/guide.md` explains everything. Making a secret stricter is free; making it looser takes a touch.

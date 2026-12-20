@@ -21,8 +21,12 @@ use steward_core::{
 
 /// After the command ended, how long a program it left behind may still write to our output.
 const LEFTOVER: Duration = Duration::from_millis(500);
-/// Variables that make a shell or the loader run something else first.
-const DROPPED: [&str; 6] = [
+/// Variables that make a shell or the loader run something else, or a `cd` go somewhere else, than the command says.
+const DROPPED: [&str; 10] = [
+    "CDPATH",
+    "FPATH",
+    "SHELLOPTS",
+    "BASHOPTS",
     "BASH_ENV",
     "ENV",
     "ZDOTDIR",
@@ -85,11 +89,12 @@ fn is_identifier(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Runs `command` in a shell. `end_folder`: a file that receives the folder the command ended in.
+/// Runs `command` in a shell. `home`: the person's home folder, whatever the caller says it is. `end_folder`: a file that receives the folder the command ended in.
 pub fn in_shell(
     shell: &str,
     command: &str,
     values: &Values,
+    home: &Path,
     end_folder: Option<&Path>,
     out: Output,
 ) -> Result<i32, RunError> {
@@ -118,7 +123,7 @@ pub fn in_shell(
         cmd.args(["--noprofile", "--norc", "-c"]);
     }
     cmd.arg(script).stdin(Stdio::piped());
-    let mut child = start(&mut cmd)?;
+    let mut child = start(&mut cmd, home)?;
     if let Some(mut pipe) = child.stdin.take() {
         // A shell that ended early closes the pipe; its exit code tells the rest.
         for (_, value) in values {
@@ -131,7 +136,7 @@ pub fn in_shell(
 }
 
 /// Runs a plain call with no shell.
-pub fn plain(call: &PlainCall, values: &Values, out: Output) -> Result<i32, RunError> {
+pub fn plain(call: &PlainCall, values: &Values, home: &Path, out: Output) -> Result<i32, RunError> {
     let fill = |word: &Word| -> Result<OsString, RunError> {
         let mut bytes = Vec::new();
         for part in word {
@@ -157,13 +162,21 @@ pub fn plain(call: &PlainCall, values: &Values, out: Output) -> Result<i32, RunE
     for (name, word) in &call.env {
         cmd.env(name, fill(word)?);
     }
-    finish(start(&mut cmd)?, values, out)
+    finish(start(&mut cmd, home)?, values, out)
 }
 
-fn start(cmd: &mut Command) -> Result<Child, RunError> {
+fn start(cmd: &mut Command, home: &Path) -> Result<Child, RunError> {
     for d in DROPPED {
         cmd.env_remove(d);
     }
+    // bash takes a function from the environment, also one with the name of a program.
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"BASH_FUNC_") {
+            cmd.env_remove(name);
+        }
+    }
+    // The checks read `~/x.sh` in the person's own home folder, so that is where the shell has to look.
+    cmd.env("HOME", home);
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -289,7 +302,7 @@ mod tests {
     }
 
     fn sh(shell: &str, command: &str) -> (i32, String, String) {
-        run(|out| in_shell(shell, command, &values(), None, out))
+        run(|out| in_shell(shell, command, &values(), Path::new("/"), None, out))
     }
 
     #[test]
@@ -332,6 +345,24 @@ mod tests {
         }
     }
 
+    /// The checks read the scripts of the person's own home folder.
+    #[test]
+    fn home_is_the_folder_it_is_given_and_not_the_callers() {
+        for shell in shells() {
+            let (_, out, _) = run(|o| {
+                in_shell(
+                    &shell,
+                    "echo ~ $HOME",
+                    &values(),
+                    Path::new("/made/up"),
+                    None,
+                    o,
+                )
+            });
+            assert_eq!(out, "/made/up /made/up\n", "{shell}");
+        }
+    }
+
     #[test]
     fn the_last_folder_is_kept_also_after_exit() {
         let dir = tempfile::tempdir().unwrap();
@@ -339,8 +370,9 @@ mod tests {
         for shell in shells() {
             for command in ["cd /usr/bin", "cd /usr/bin; exit 4", "cd /usr/bin; false"] {
                 let _ = std::fs::remove_file(&file);
-                let (code, _, _) =
-                    run(|out| in_shell(&shell, command, &values(), Some(&file), out));
+                let (code, _, _) = run(|out| {
+                    in_shell(&shell, command, &values(), Path::new("/"), Some(&file), out)
+                });
                 assert_eq!(
                     std::fs::read_to_string(&file).unwrap(),
                     "/usr/bin\n",
@@ -393,7 +425,7 @@ mod tests {
             program: "/bin/sh".into(),
             ..call
         };
-        let (code, out, _) = run(|o| plain(&call, &values(), o));
+        let (code, out, _) = run(|o| plain(&call, &values(), Path::new("/"), o));
         assert_eq!(
             (code, out.as_str()),
             (5, "k=[secret:KEY_a1b2c3] [secret:KEY_a1b2c3] 1\n")
@@ -421,6 +453,7 @@ mod tests {
                 "/bin/sh",
                 "",
                 &bad,
+                Path::new("/"),
                 None,
                 Output {
                     stdout: Box::new(io::sink()),

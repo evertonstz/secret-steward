@@ -7,6 +7,7 @@ pub mod agent;
 pub mod cli;
 pub mod client;
 pub mod host;
+pub mod looking;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod macho;

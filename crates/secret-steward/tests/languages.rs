@@ -4,7 +4,7 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
 use secret_steward::{setup::INSTALLED, wire::PROTOCOL};
-use steward_core::policy;
+use steward_core::{asks, policy};
 
 fn file(path: &str) -> String {
     fs::read_to_string(
@@ -51,6 +51,21 @@ fn the_plugin_starts_the_installed_program_and_speaks_its_protocol() {
     assert!(docs.contains(&format!("{INSTALLED}/bin/secret-steward")));
 }
 
+/// `current_exe` is the path a program was started by. A link to the signed helper would choose what lies beside it.
+#[test]
+fn the_checking_program_is_started_from_the_protected_folder_only() {
+    assert_eq!(
+        secret_steward::setup::checker(),
+        Path::new(INSTALLED).join("bin/steward-checker")
+    );
+    for part in ["agent", "cli", "client", "host", "looking", "mac"] {
+        let source = file(&format!("crates/secret-steward/src/{part}.rs"));
+        for line in source.lines().filter(|l| l.contains("current_exe")) {
+            assert!(line.contains("canonicalize"), "{part}.rs: {line}");
+        }
+    }
+}
+
 /// `UnknownSecret` as it is sent: `unknown_secret`.
 fn snake(name: &str) -> String {
     let mut out = String::new();
@@ -61,21 +76,6 @@ fn snake(name: &str) -> String {
         out.push(c.to_ascii_lowercase());
     }
     out
-}
-
-/// The quoted text of each line `  key: 'text',` (or in double quotes) between `start` and `end`.
-fn quoted_values(source: &str, start: &str, end: &str) -> Vec<String> {
-    let (_, rest) = source.split_once(start).expect(start);
-    rest.split_once(end)
-        .expect(end)
-        .0
-        .lines()
-        .filter_map(|l| l.split_once(": ").map(|(_, v)| v.trim()))
-        .filter_map(|v| {
-            let quote = v.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
-            v[1..].split_once(quote).map(|(text, _)| text.to_owned())
-        })
-        .collect()
 }
 
 /// The guide is what people and Claude learn the program from: whatever they can type, choose or call must be in it.
@@ -101,14 +101,20 @@ fn the_guide_shows_every_command_option_level_and_tool() {
         want("command", format!("`{}`", u.replace('|', "\\|")));
     }
 
-    let labels = quoted_values(
-        &file("plugin/hooks/lib/dialogs.ts"),
-        "export const LABELS = {",
-        "} as const",
-    );
-    assert!(labels.len() >= 30, "{labels:?}");
-    for l in labels {
-        want("option", format!("\"{l}\""));
+    // Every question of the helper, with what its two buttons say.
+    let questions = asks::examples();
+    assert!(questions.len() >= 20);
+    for (_, q) in questions {
+        want("option", format!("\"{}\"", q.no));
+        want("option", format!("\"{}\"", q.yes));
+    }
+
+    let mut cli = secret_steward::cli::commands();
+    for c in cli.get_subcommands_mut().filter(|c| !c.is_hide_set()) {
+        want(
+            "program command",
+            format!("secret-steward {}", c.get_name()),
+        );
     }
 
     let (_, levels) = command
@@ -166,10 +172,7 @@ fn the_guide_shows_every_command_option_level_and_tool() {
     );
     want(
         "limit",
-        format!(
-            "At most {} are kept",
-            number("plugin/hooks/lib/log.ts", "LOG_MAX")
-        ),
+        format!("At most {} are kept", steward_core::log::ENTRIES_MAX),
     );
 
     assert!(

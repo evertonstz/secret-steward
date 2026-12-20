@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 steward-core.workspace = true
+steward-check.workspace = true
 steward-store.workspace = true
 steward-run.workspace = true
 anyhow.workspace = true

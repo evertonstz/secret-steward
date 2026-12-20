@@ -9,8 +9,13 @@ use std::{
 use steward_core::{
     Secret,
     approval::Approval,
+    check::{Looked, Verdict},
     model::{Data, Level, Meta, Who, Workspace},
-    plug::{Answer, Approver, AskError, Clock, Lock, LockError, Random, Store, StoreError},
+    plug::{
+        Answer, Approver, AskError, Clock, Lock, LockError, LogFile, Proof, Random, Store,
+        StoreError,
+    },
+    question::{Filled, Finding, Needs, Part, Question, Tone},
     request::Request,
     service::{Ports, RunAsk, Service},
 };
@@ -73,6 +78,19 @@ impl Store for MemoryStore {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct MemoryLog(pub Mutex<Option<Vec<u8>>>);
+
+impl LogFile for MemoryLog {
+    fn read(&self) -> Option<Vec<u8>> {
+        self.0.lock().unwrap().clone()
+    }
+    fn write(&self, sealed: &[u8]) -> Result<(), StoreError> {
+        *self.0.lock().unwrap() = Some(sealed.to_vec());
+        Ok(())
+    }
+}
+
 /// Opens only with the proof a fake approver makes for exactly this request and lock, and once with each.
 #[derive(Debug)]
 pub struct FakeLock {
@@ -124,22 +142,71 @@ impl Lock for FakeLock {
     }
 }
 
-/// What the fake person does next.
+/// What the fake person does next. A yes fills the question in as it is offered, with the next typed value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reaction {
     Yes,
     /// Yes, with the lock of this name.
     YesWith(&'static str),
+    /// Yes, after choosing this for the part of that name. Several ticks are separated by a comma.
+    Choosing(&'static str, &'static str),
+    /// A click, also where a touch is needed.
+    Click,
     No,
+    NoSaying(&'static str),
     Silence,
     Broken,
 }
 
+/// A question filled in as it is offered: the chosen level, every rule, and `value`.
+pub fn as_offered(question: &Question, value: &[u8]) -> Filled {
+    let mut out = Filled::default();
+    for part in &question.parts {
+        match part {
+            Part::Pick { id, chosen, .. } => {
+                out.picks.insert(id.clone(), chosen.clone());
+            }
+            Part::Ticks { id, choices, .. } => {
+                let all = choices.iter().map(|c| c.value.clone()).collect();
+                out.ticks.insert(id.clone(), all);
+            }
+            Part::Value { .. } => out.value = Some(Secret::new(value.to_vec())),
+            Part::Words { .. } => {}
+        }
+    }
+    out
+}
+
+/// What a window of this Mac hands over for a yes.
+pub fn honest(request: &Request, lock: &str) -> Proof {
+    match request.question().needs() {
+        Needs::Click => Proof::Click,
+        Needs::Touch => Proof::Lock {
+            lock: lock.to_owned(),
+            proof: proof(lock, &request.hash()),
+        },
+    }
+}
+
 /// Answers from a script and keeps the text of every request. An empty script says no.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FakeApprover {
     pub script: Mutex<VecDeque<Reaction>>,
     pub seen: Mutex<Vec<String>>,
+    /// What the person types where a value is asked for.
+    pub types: Mutex<Secret>,
+    pub strongest: Needs,
+}
+
+impl Default for FakeApprover {
+    fn default() -> Self {
+        Self {
+            script: Mutex::default(),
+            seen: Mutex::default(),
+            types: Mutex::new(value()),
+            strongest: Needs::Touch,
+        }
+    }
 }
 
 impl FakeApprover {
@@ -155,29 +222,69 @@ impl FakeApprover {
 }
 
 impl Approver for FakeApprover {
-    fn ask(&self, request: &Request) -> Result<Answer, AskError> {
+    fn ask(&self, request: &Request, _: usize) -> Result<Answer, AskError> {
         self.seen.lock().unwrap().push(request.text().to_owned());
-        let yes = |lock: &str| {
-            Ok(Answer::Yes {
-                request: request.hash(),
-                lock: lock.to_owned(),
-                proof: proof(lock, &request.hash()),
-            })
-        };
-        match self
-            .script
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or(Reaction::No)
-        {
-            Reaction::Yes => yes("mac"),
-            Reaction::YesWith(lock) => yes(lock),
-            Reaction::No => Ok(Answer::No),
-            Reaction::Silence => Err(AskError::Timeout),
-            Reaction::Broken => Err(AskError::Unavailable("broken on purpose".into())),
+        let mut filled = as_offered(request.question(), self.types.lock().unwrap().expose());
+        let mut proof = honest(request, "mac");
+        let next = self.script.lock().unwrap().pop_front();
+        match next.unwrap_or(Reaction::No) {
+            Reaction::Yes => {}
+            Reaction::YesWith(lock) => proof = honest(request, lock),
+            Reaction::Choosing(id, what) => {
+                if let Some(ticks) = filled.ticks.get_mut(id) {
+                    *ticks = what
+                        .split(',')
+                        .filter(|t| !t.is_empty())
+                        .map(Into::into)
+                        .collect();
+                } else {
+                    filled.picks.insert(id.into(), what.into());
+                }
+            }
+            Reaction::Click => proof = Proof::Click,
+            Reaction::No => return Ok(Answer::No { words: None }),
+            Reaction::NoSaying(words) => {
+                return Ok(Answer::No {
+                    words: Some(words.into()),
+                });
+            }
+            Reaction::Silence => return Err(AskError::Timeout),
+            Reaction::Broken => return Err(AskError::Unavailable("broken on purpose".into())),
         }
+        Ok(Answer::Yes {
+            request: request.hash(),
+            filled,
+            proof,
+        })
     }
+    fn strongest(&self) -> Needs {
+        self.strongest
+    }
+}
+
+/// Checks that find nothing.
+pub fn clear(_: &[Meta], _: &dyn Fn(&str) -> bool) -> Looked {
+    looked(Verdict::Clear)
+}
+
+/// Checks that came to `verdict`.
+pub fn looked(verdict: Verdict) -> Looked {
+    Looked {
+        verdict,
+        notes: Vec::new(),
+        does: None,
+        key: "k".into(),
+        is_unread: false,
+    }
+}
+
+/// One finding, which makes the window ask.
+pub fn risky() -> Verdict {
+    Verdict::Ask(vec![Finding {
+        tone: Tone::Bad,
+        label: "1 ask".into(),
+        text: "a made-up finding".into(),
+    }])
 }
 
 /// A service with fakes on every side, and handles to them.
@@ -199,7 +306,8 @@ pub fn ports(clock: &Arc<FakeClock>, approver: Arc<dyn Approver>) -> (Ports, Arc
         clock: clock.clone(),
         random: Arc::new(FakeRandom::default()),
         store: store.clone(),
-        approver,
+        log: Arc::new(MemoryLog::default()),
+        places: vec![approver],
         locks: vec![
             Arc::new(FakeLock::new("mac")),
             Arc::new(FakeLock::new("passkey")),
