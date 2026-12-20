@@ -165,6 +165,7 @@ export function promptSection(list: readonly Pick<Secret, 'name' | 'description'
     '- When you write a script that uses a secret, give it an ending that says its type (deploy.sh, report.py) and run it by its plain path, not through a variable. The rules check reads such a script; one it cannot read is more likely to stop for the person.',
     '- Where a program can read a value from standard input, prefer that to an argument: other programs of this user can read arguments.',
     '- A secret may have rules (listed under it). A command that breaks a block rule is refused; one that breaks an ask rule stops for the person. When a command is refused, change it so it follows the rule: do not work around it with a script or another tool, and do not try variations. After repeated refusals, stop and tell the person in chat.',
+    '- Only the person can make a secret less strict, by typing a command. When that is needed, give them the whole command with the real name: /secret programs NAME any (any program may use it), /secret level NAME no-prompt|once|always, /secret rule rm NAME ID, /secret grant NAME (allow it in this folder), /secret run-once (the last refused command). A question follows, and its first option changes nothing.',
     '- Never run the secret-steward program yourself; the plugin runs it. Use $NAME and the secret tools.',
     '- If you need a credential not listed here, call list_secrets: it may exist in another folder (then request_grant). Otherwise call request_secret. Do not ask the person to paste it into the chat.',
   ].join('\n')
@@ -193,7 +194,7 @@ export const helperRefusal = (names: readonly string[], why: string): string => 
 export const monitorRefusal = (names: readonly string[]): string =>
   `secret-steward: this command names ${names.join(', ')}, and Monitor cannot use a secret. Run it in Bash instead, with run_in_background when it takes long.`
 
-/** What the helper's window says of a command that `/secret allow` let through. */
+/** What the helper's window says of a command that `/secret run-once` let through. */
 export const ALLOWED_WARNING = 'Allowed by the person, not checked.'
 
 /** A command that names the helper program or its path: only the plugin runs it. */
@@ -201,8 +202,8 @@ export const HELPER_MENTION =
   'secret-steward: only the plugin runs the secret helper. Use the secret as $NAME in a Bash command, or call the secret tools (list_secrets, request_secret); do not run the secret-steward program yourself.'
 
 /** The answer to a weaker level asked for by Claude: only the person may loosen a secret (D44). */
-export const ONLY_PERSON_LEVEL = 'secret-steward: only the person can make a secret less strict, by typing /secret level <NAME> open|session|always. You can only make a level stricter.'
-export const ONLY_PERSON_PROGRAMS = 'secret-steward: only the person can widen the programs of a secret, by typing /secret programs <NAME> <program>... or any. You can only make the list narrower.'
+export const ONLY_PERSON_LEVEL = 'secret-steward: only the person can make a secret less strict, by typing /secret level <NAME> no-prompt|once|always. You can only make a level stricter.'
+export const ONLY_PERSON_PROGRAMS = 'secret-steward: only the person can widen the programs of a secret, by typing /secret programs <NAME> any, or the whole new list after the name. You can only make the list narrower.'
 
 export const keychainReason = (): string => 'secret-steward: this command reads the secret store directly (a Keychain read or a keychain dump).'
 
@@ -220,29 +221,14 @@ export const autoModeReason = (names: readonly string[]): string =>
 
 /** The answer to a tool call whose approval dialog was declined or dismissed (D24). */
 export const DENIED_TEXT = 'The person did not approve this; nothing changed. Do not retry unless they ask.'
+/** The same for the person, who gave the answer: in the chat, or in the helper's window. */
+export const KEPT_TEXT = 'Nothing changed: you kept it as it was.'
+export const NO_TOUCH_TEXT = 'Nothing changed: the touch was declined.'
 
-export const unknownSecret = (name: string): string => `No secret named ${name.slice(0, 64)}. Call list_secrets for the names.`
+export const unknownSecret = (name: string, who: 'person' | 'agent' = 'agent'): string => `No secret named ${name.slice(0, 64)}. ${who === 'person' ? 'See the names with /secret list.' : 'Call list_secrets for the names.'}`
 
 export const denyGrant = (name: string): string =>
   `secret-steward: the person did not allow ${name} in this folder. Do not retry. Tell them to run /secret grant ${name} if they want it.`
-
-export const HELP = [
-  '/secret add <BASE_NAME> <description>: add a secret; you choose how it is guarded and type the value into the helper\'s window',
-  '/secret list: secrets usable here, grants and secrets from other folders',
-  '/secret edit <NAME> <description>: change the description of a secret',
-  '/secret set <NAME>: type a new value for a secret',
-  '/secret level <NAME> open|session|always: how a secret is guarded (no prompt, once per session, always ask)',
-  '/secret programs <NAME> <program>... | any: the only programs a secret may be used with',
-  '/secret grant <NAME> [repo]: allow a secret in this folder (or in all worktrees of this repo)',
-  '/secret revoke <NAME>: remove this folder\'s grants for a secret',
-  '/secret rm <NAME>: delete a secret and its value',
-  '/secret rules <NAME>: the usage rules of a secret',
-  '/secret rule add <NAME> block|ask <text>: add a usage rule (block refuses a command that breaks it, ask stops it for you)',
-  '/secret rule kind <NAME> <id> block|ask: change a rule between block and ask',
-  '/secret rule rm <NAME> <id>: delete a rule',
-  '/secret allow: let the last refused command run once, unchanged, for 10 minutes',
-  '/secret log [n]: the last decisions (no values)',
-].join('\n')
 
 const bare = (reason: string): string => reason.replace(/^secret-steward: /, '')
 

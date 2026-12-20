@@ -26,7 +26,7 @@
 - **Other credentials in an answer.** The helper masks the values it holds. A password inside a response that a command fetched is not one of them: Claude is told to keep such a response in a pipe or a variable, and a block rule on the secret can refuse to save it.
 - **Short values.** A value under 4 bytes is not masked, and the base64, hex and URL forms only from 8 bytes on: shorter ones match by chance.
 - **A value in an argument list.** `psql "$DB_URL"` puts it there, where other programs of the same user can read it with `ps`. The helper does only what the approved command says.
-- **A script that changes after it was checked.** The checks read the files a command runs; nothing holds them still until it runs. `/secret allow` is tied to the scripts that could be read.
+- **A script that changes after it was checked.** The checks read the files a command runs; nothing holds them still until it runs. `/secret run-once` is tied to the scripts that could be read.
 - **Letters that look alike.** A Cyrillic `е` is drawn as it is, in the window and in the chat.
 - **The person's own command hooks.** Claude Code's `PreToolUse` hooks see the wrapped command, in which the original is one quoted argument. A hook that looks only at the start of a command does not match it. Permission rules are asked about the original.
 - **What the AI checks read leaves the Mac.** A command that names a secret goes to the model, and to TypeSafe where a key for it is set; for a secret with rules, so do the texts of the scripts it runs. Values never do.

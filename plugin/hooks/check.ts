@@ -8,7 +8,7 @@ import type { Secret } from './lib/registry.js'
 import { abbreviate, type Refusal, refusalLabel, refusalReason, ruleSentence, rulesOf } from './lib/rules.js'
 import { ALLOWED_WARNING, composeAskReason, couldNotCheckReason, HELPER_MENTION, keychainReason, unreadNote, warningLines } from './lib/text.js'
 import { type CheckAnswer, type CheckEvent, settle, shownCommand, showWhileWaiting, warn } from './approval.js'
-import { type $, logQuietly, NOTHING, omitUndefined, record, session } from './engine.js'
+import { type $, logQuietly, omitUndefined, record, session } from './engine.js'
 import { askDigest, cacheKey, type Checked, judgeCommand, logWhy, NO_FILES, ruleFiles, ruleLogOf, type Sources } from './judging.js'
 import { confirm } from './secrets.js'
 import { listing, strictest } from './steward.js'
@@ -23,10 +23,10 @@ let judged = new Map<string, Checked>()
 // The answer of each real tool.check by its tool_use_id and command (bounded): a repeated check of one call changes nothing a
 // second time, and a command rewritten under the same id is judged again.
 let answers = new Map<string, Promise<CheckAnswer>>()
-// Refusals in a row (D29), reset by any check that is not refused. The last refused command is what `/secret allow` lets run once.
+// Refusals in a row (D29), reset by any check that is not refused. The last refused command is what `/secret run-once` lets run once.
 let refusals = 0
-// `sources`: the files it was judged with.
-let lastRefused: { command: string; names: readonly string[]; sources: Sources; refusal: Refusal } | undefined
+// `sources`: the files it was judged with. `by`: who wrote the rule it broke.
+let lastRefused: { command: string; names: readonly string[]; sources: Sources; refusal: Refusal; by?: 'agent' | 'person' } | undefined
 // The scripts the agent was told about, by name.
 let unreadTold = new Set<string>()
 // Exact command text -> the time its one-time allowance ends, and the files it was given for.
@@ -35,7 +35,7 @@ let allowed = new Map<string, { until: number; files: string }>()
 export let probing = new Map<string, number>()
 const ALLOW_MS = 10 * 60_000
 
-/** True once, when the person allowed exactly this command with these files (`/secret allow`) and the ten minutes have not passed. */
+/** True once, when the person allowed exactly this command with these files (`/secret run-once`) and the ten minutes have not passed. */
 async function consumeAllowance($: $, command: string, files: string): Promise<boolean> {
   const given = allowed.get(command)
   if (given === undefined) return false
@@ -48,7 +48,8 @@ async function refuse($: $, command: string, names: readonly string[], sources: 
   // A check that is not a real call (no tool_use_id) answers the same but leaves no trace: no count, no last refused, no row.
   if (live) {
     refusals += 1
-    lastRefused = { command, names, sources, refusal: r }
+    const by = r.kind === 'rule' ? secrets.find(s => s.name === r.rule.name)?.rules.find(x => x.id === r.rule.id)?.by : undefined
+    lastRefused = { command, names, sources, refusal: r, ...(by === undefined ? {} : { by }) }
     await record($, omitUndefined({ kind: 'check' as const, names: [...names], outcome: 'refuse', why: refusalLabel(r), jev: c.jev, haiku: c.haiku, rules: ruleLogOf(c), foreign: c.foreign }))
     logQuietly($, r.kind === 'rule' ? `refused: breaks rule ${r.rule.id} of ${r.rule.name}` : `refused: sends ${names.join(', ')} to an unrelated host`)
   }
@@ -223,7 +224,7 @@ async function checkMonitor($: $, e: CheckEvent, engine: Verdict3, command: stri
   return settle($, e, engine.decision, await keychainAsk($, command, [], [], live), live)
 }
 
-/** `/secret allow` (D29): after a confirmation, the refused command the dialog showed may run once, exactly as written and with the same scripts (those that could be read), for ten minutes. */
+/** `/secret run-once` (D29): after a confirmation, the refused command the dialog showed may run once, exactly as written and with the same scripts (those that could be read), for ten minutes. */
 export async function allowLast($: $): Promise<string> {
   // Read once, before the dialog: a command refused while it is open is a different one and gets no allowance.
   const taken = lastRefused
@@ -237,8 +238,8 @@ export async function allowLast($: $): Promise<string> {
   } catch {
     return 'The helper could not mask the command, so it cannot be shown. Nothing changed.'
   }
-  const dialog = allowDialog({ ...(rule === undefined ? {} : { rule }), command: drawn, isComplete: taken.sources.isComplete })
-  if ((await confirm($, dialog, { kind: 'command', names, outcome: 'allow-', why: refusalLabel(refusal) })) === undefined) return NOTHING
+  const dialog = allowDialog({ ...(rule === undefined ? {} : { rule: { ...rule, ...(taken.by === undefined ? {} : { by: taken.by }) } }), command: drawn, isComplete: taken.sources.isComplete })
+  if ((await confirm($, dialog, { kind: 'command', names, outcome: 'allow-', why: refusalLabel(refusal) })) === undefined) return 'The command stays refused.'
   // The note and the answer are for Claude too, so they are redacted.
   const shown = abbreviate(await $.session.redact(command))
   allowed.set(command, { until: (await $.clock.now()) + ALLOW_MS, files: taken.sources.key })

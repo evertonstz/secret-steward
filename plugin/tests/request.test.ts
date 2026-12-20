@@ -24,8 +24,8 @@ test('the box says what, how guarded, with which programs and every rule whole; 
     ],
     rules: [{ kind: 'block', text: 'no live mode' }],
   })
-  expect(underBox(asked)).toBe("Add SHOP_KEY_a1b2c3? Claude's request is in the box above: 1 program, 1 rule (1 block, 0 ask). Type its value now?")
-  expect(underBox({ name: 'A_aaaaaa', description: 'd' })).toBe("Add A_aaaaaa? Claude's request is in the box above: any program, no rules. Type its value now?")
+  expect(underBox(asked)).toBe("Add SHOP_KEY_a1b2c3? Claude's request is in the box above: 1 program, 1 rule (1 block, 0 ask). If you add it, you type its value next.")
+  expect(underBox({ name: 'A_aaaaaa', description: 'd' })).toBe("Add A_aaaaaa? Claude's request is in the box above: any program, no rules. If you add it, you type its value next.")
   expect(requestView({ name: 'A_aaaaaa', description: 'd' }).fields.map(f => f.lines)).toEqual([['d'], ['any program']])
 })
 
@@ -52,7 +52,7 @@ for (const surface of ['terminal', 'desktop'] as Surface[]) {
     const second = gate(w)
     release()
     await settled(w)
-    expect(w.asks[1]!.question).toContain('be guarded?')
+    expect(w.asks[1]!.question).toContain('ask for your touch?')
     expect(await drawnText(row)).toContain(AUTHOR)
     // A folded group would hide the box.
     const group = await mountGroup($, surface, ['r1'])

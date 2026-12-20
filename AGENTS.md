@@ -20,6 +20,8 @@ Each has a check; `ARCHITECTURE.md` says which. A failing check is never skipped
 - `crates/`: the program's parts, listed in `ARCHITECTURE.md`.
 - `plugin/`: the Claude Code plugin. Rules: `.claude/rules/plugin.md`.
 - `scripts/`: the checks of the gate that are not tests.
+- `plugin/guide/guide.md`: how the program works for the person who uses it. The only source for that; it ships with the plugin.
+- `docs/questions.md`: how to ask, answer and name things. Read it before you add or change a question, a `/secret` command or an answer.
 - `docs/protocol.md`: how plugin, program and agent talk, and the request text. `docs/threat-model.md`: what is protected and what is not.
 - `bench/`: benchmark of the AI checks. It costs money; never part of the gate.
 - `Formula/`: the Homebrew formula. `CONTRIBUTING.md`: setup, releases, installing.
@@ -29,6 +31,7 @@ Each has a check; `ARCHITECTURE.md` says which. A failing check is never skipped
 - `just ci` is the gate and must pass before every push; `lefthook install` makes git run it. `just --list` shows the rest.
 - Work and commit on `main`. Conventional commits; scopes: `core`, `store`, `run`, `mac`, `cli`, `plugin`, `testkit`, `formula`, `docs`, `ci`. Never `--no-verify`, never force-push `main`.
 - A breaking change to `docs/protocol.md` raises the protocol number on both sides in one commit.
+- Anything that changes what a person sees, types or chooses changes `plugin/guide/guide.md` in the same commit. A test compares the guide with the commands, options, levels, tools and limits; the commit hook asks for it on each `feat` and `fix`. When nothing changes for people, the message says so: `Guide: <why>`.
 - Comments carry invariants and reasons, not narration.
 
 ## Secrets and privacy

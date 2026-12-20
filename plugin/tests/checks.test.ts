@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { HELPER } from '../hooks/lib/helper.js'
-import { alwaysWorld, AWS, check, fakeHelper, GH, logOf, NO_MAIN, OWN_CMD, ROOT, ruled, secret, slash, START, ticketOf, world, wrapped } from './world.js'
+import { alwaysWorld, AWS, callTool, check, fakeHelper, GH, logOf, NO_MAIN, OWN_CMD, ROOT, ruled, secret, slash, START, textOf, ticketOf, world, wrapped } from './world.js'
 
 // ---- what the helper is told when the checks did not run ----
 
@@ -155,12 +155,11 @@ test('a project key that is still in the environment after the session moved to 
   expect(w.jevKeys).toEqual([])
 })
 
-test('a new value that was stored is never answered or logged as nothing changed, also when the level was declined', async ($, on) => {
+test('a new value that was stored is never answered or logged as nothing changed, also when the rest was declined', async ($, on) => {
   const w = world(on)
   await $.session.start(START)
   w.helper.fail = { edit: 'declined' }
-  w.askAnswer = `Change ${GH}, level always ask`
-  const r = await slash($, `set ${GH}`)
-  expect(r.text).toContain('The new value was stored, but the rest was not changed.')
+  const r = await callTool($, 'update_secret', { name: GH, new_value: true, level: 'always' })
+  expect(textOf(r)).toContain('The new value was stored, but the rest was not changed.')
   expect(logOf(w).at(-1)).toMatchObject({ kind: 'update', outcome: 'value stored, rest denied' })
 })

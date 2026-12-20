@@ -62,9 +62,9 @@ export async function serveTool($: $, tool: string, input: unknown, callId?: str
         if (description === undefined && !value && level === undefined && programs === undefined) {
           return answer(f['level'] === undefined && f['programs'] === undefined ? 'update_secret needs a new description, new_value: true, a level, programs, or several.' : `Nothing to change: ${name} already has that level and those programs.`)
         }
-        const r = await changeSecret($, s, omitUndefined({ description, value, level, programs }), 'agent', true)
+        const r = await changeSecret($, s, omitUndefined({ description, value, level, programs }), 'agent')
         if (r.ok) await markAfterDelta($, name, fingerprint(s))
-        return answer(r.ok ? changeNote(omitUndefined({ kind: 'updated' as const, name, description: description !== undefined, value, level: r.level, programs })) : r.text)
+        return answer(r.ok ? changeNote(omitUndefined({ kind: 'updated' as const, name, description: description !== undefined, value, level, programs })) : r.text)
       }
       case 'add_rule': {
         const kind = f['kind']

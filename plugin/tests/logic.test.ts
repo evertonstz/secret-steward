@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { parseCommand } from '../hooks/lib/command.js'
+import { COMMANDS, HELP, OLD_NAMES, parseCommand, showSetting } from '../hooks/lib/command.js'
 import { resolveConfig } from '../hooks/lib/config.js'
 import { afterHaiku, afterJev } from '../hooks/lib/decide.js'
 import { checkDescription, DESCRIPTION_MAX } from '../hooks/lib/describe.js'
@@ -14,7 +14,7 @@ import { assembleFiles, cutFile, FILE_MAX, FILES_MAX, NOT_SHOWN, NOT_SHOWN_MAX, 
 import { ASK_QUESTION, boxQuestion, boxRows as box, CARD_ROWS, type Card, cardFor, type CardView, cleanWords, commandView, countRows, deniedReason, fullQuestion, shortQuestion } from '../hooks/lib/card.js'
 import { changeNote, LIST_HINT } from '../hooks/lib/changes.js'
 import { listRows, listText } from '../hooks/lib/list.js'
-import { GRANT_FOLDER, GRANT_REPO, grantDialog, KEEP_RULES, levelDialog, NO_RULES, removeDialog, revokeDialog, ruleAddDialog, updateDialog } from '../hooks/lib/dialogs.js'
+import { allowDialog, grantDialog, LABELS, levelDialog, removeDialog, ruleKindDialog, ruleRemoveDialog, revokeDialog, ruleAddDialog, updateDialog } from '../hooks/lib/dialogs.js'
 import { requestDialog } from '../hooks/lib/request.js'
 import {
   abbreviate,
@@ -42,7 +42,7 @@ import {
   staleNote,
 } from '../hooks/lib/rules.js'
 
-import { askCauses, HELP, promptSection, secretLines, TOOL_DESCRIPTION, TOOLS, usedLine, warningLines } from '../hooks/lib/text.js'
+import { askCauses, promptSection, secretLines, TOOL_DESCRIPTION, TOOLS, usedLine, warningLines } from '../hooks/lib/text.js'
 
 /** A rand that walks a list, then repeats its last number. */
 const walk = (...values: number[]) => {
@@ -252,8 +252,7 @@ test('the prompt section lists usable secrets and the rules, or says there are n
 })
 
 test('the help names edit and set and no longer setup', () => {
-  expect(HELP).toContain('/secret edit <NAME> <description>')
-  expect(HELP).toContain('/secret set <NAME>')
+  for (const { commands } of COMMANDS) for (const c of commands) expect(HELP).toContain(`  ${c.usage}: ${c.does}`)
   expect(HELP).not.toContain('setup')
   expect(HELP.toLowerCase()).not.toContain('rex')
 })
@@ -292,7 +291,7 @@ test('the tool description teaches the description rule and the wait', () => {
 test('requestDialog: safe option first, the description quoted and labelled as Claude\'s', () => {
   const d = requestDialog({ name: 'STRIPE_KEY_abc123', description: 'Stripe test key' })
   expect(d.options).toEqual(["Don't add", 'Type the value'])
-  expect(d.question).toBe('Claude asks for a new secret: STRIPE_KEY_abc123\n\nWhat it is: "Stripe test key"\nOnly with: any program\n\nClaude wrote all of this. Type its value now?')
+  expect(d.question).toBe('Claude asks: add the secret STRIPE_KEY_abc123?\n\nWhat it is: "Stripe test key"\nOnly with: any program\n\nClaude wrote all of this. If you add it, you type its value next.')
 })
 
 test('a long or quote-laden description is cut to the maximum and cannot break out of its quotes', () => {
@@ -302,41 +301,71 @@ test('a long or quote-laden description is cut to the maximum and cannot break o
   expect(quoted).not.toContain('"')
 })
 
-test('updateDialog names only the parts that change; the person\'s own words are not labelled', () => {
-  const both = updateDialog({ name: 'N_aaaaaa', home: '/h', oldDescription: 'old', newDescription: 'new', newValue: true, who: 'agent' })
-  expect(both.options).toEqual(['Keep N_aaaaaa as is', 'Change N_aaaaaa'])
-  expect(both.question).toBe('Claude asks to change N_aaaaaa (home /h): description "old" -> "new" (from Claude); the value will be replaced, you type the new one. Go ahead?')
-  const desc = updateDialog({ name: 'N_aaaaaa', home: '/h', oldDescription: 'old', newDescription: 'new', newValue: false, who: 'agent' })
-  expect(desc.question).not.toContain('value')
-  const val = updateDialog({ name: 'N_aaaaaa', home: '/h', oldDescription: 'old', newValue: true, who: 'person' })
-  expect(val.question).toBe('You asked to change N_aaaaaa (home /h): the value will be replaced, you type the new one. Go ahead?')
-  expect(val.question).not.toContain('from Claude')
+const change = (over: object) => updateDialog({ name: 'N_aaaaaa', who: 'person', level: 'session', changes: {}, ...over })
+
+test('updateDialog: one change is one question, with what is set now and after it, and options that say what they do', () => {
+  expect(change({ level: 'open', changes: { programs: { from: ['psql'], to: [] } } })).toEqual({
+    question: 'Let any program use N_aaaaaa?\n\nNow: only with psql\nAfter: any program. Level stays no prompt: commands run with no touch',
+    options: ['Keep the programs as they are', 'Let any program use it'],
+  })
+  expect(change({ changes: { programs: { from: ['psql'], to: ['curl', '/opt/x'] } } })).toEqual({
+    question: 'Allow N_aaaaaa only with curl, /opt/x?\n\nNow: only with psql\nAfter: only with curl, /opt/x',
+    options: ['Keep the programs as they are', 'Allow only the new list'],
+  })
+  expect(change({ changes: { level: { from: 'always', to: 'open' } } })).toEqual({
+    question: 'Change when N_aaaaaa asks for your touch?\n\nNow: always ask: every command waits for your touch\nAfter: no prompt: commands run with no touch',
+    options: ['Keep the level', 'Change the level'],
+  })
+  expect(change({ changes: { value: true } })).toEqual({ question: 'Type a new value for N_aaaaaa?\n\nAfter: the value stored now is gone', options: ['Keep the value', 'Type a new value'] })
+  expect(change({ changes: { description: { from: 'old', by: 'agent', to: 'new' } } })).toEqual({
+    question: 'Change the description of N_aaaaaa?\n\nNow: "old" (from Claude)\nAfter: "new"',
+    options: ['Keep the description', 'Use the new description'],
+  })
+})
+
+test('updateDialog never offers a change nobody asked for: the level is only in a question about the level', () => {
+  for (const changes of [{ value: true }, { description: { from: 'a', to: 'b' } }, { programs: { from: [], to: ['psql'] } }]) {
+    const d = change({ changes })
+    expect(d.options.length).toBe(2)
+    expect(d.options.join()).not.toMatch(/level|prompt|session/i)
+  }
+})
+
+test('updateDialog: Claude can ask for several changes at once; each has its own lines, and one answer takes or leaves them all', () => {
+  const d = change({ who: 'agent', changes: { description: { from: 'old', to: 'new' }, value: true, level: { from: 'open', to: 'always' } } })
+  expect(d.question).toBe(
+    'Claude asks: change the description, the value, the level of N_aaaaaa?\n\nNow, description: "old"\nAfter, description: "new" (from Claude)\nAfter, value: the value stored now is gone\nNow, level: no prompt: commands run with no touch\nAfter, level: always ask: every command waits for your touch',
+  )
+  expect(d.options).toEqual(['Keep all of it as it is', 'Make all these changes'])
 })
 
 test('removeDialog warns that the value cannot be recovered; safe option first', () => {
   const d = removeDialog({ name: 'N_aaaaaa', description: 'a key', who: 'agent' })
-  expect(d.options).toEqual(['Keep N_aaaaaa', 'Delete N_aaaaaa'])
-  expect(d.question).toBe('Claude asks to delete N_aaaaaa ("a key"). Its value is deleted from the helper\'s store and cannot be recovered. Go ahead?')
-  expect(removeDialog({ name: 'N_aaaaaa', description: 'a key', who: 'person' }).question.startsWith('You asked to delete')).toBe(true)
+  expect(d.options).toEqual(['Keep the secret', 'Delete the secret and its value'])
+  expect(d.question).toBe('Claude asks: delete N_aaaaaa and its value?\n\nWhat it is: "a key"\nAfter: the value cannot be recovered')
+  expect(removeDialog({ name: 'N_aaaaaa', description: 'a key', who: 'person' }).question.startsWith('Delete N_aaaaaa and its value?')).toBe(true)
 })
 
 test('grantDialog: safe option first, the repo option only with a main root, one scope when the person chose it', () => {
   const base = { name: 'N_aaaaaa', description: 'a key', home: '/h', root: '/r', who: 'agent' as const }
-  const withRepo = grantDialog({ ...base, hasMain: true })
-  expect(withRepo.options).toEqual(["Don't allow", GRANT_FOLDER, GRANT_REPO])
-  expect(withRepo.question).toBe('Claude asks to use N_aaaaaa ("a key", added in /h) in /r. Go ahead?')
-  expect(grantDialog({ ...base, hasMain: false }).options).toEqual(["Don't allow", GRANT_FOLDER])
-  expect(grantDialog({ ...base, hasMain: true, who: 'person', only: 'repo' }).options).toEqual(["Don't allow", GRANT_REPO])
-  expect(grantDialog({ ...base, hasMain: true, who: 'person', only: 'path' }).options).toEqual(["Don't allow", GRANT_FOLDER])
-  expect(grantDialog({ ...base, hasMain: true, who: 'person' }).question.startsWith('You asked to use')).toBe(true)
+  const withRepo = grantDialog({ ...base, main: '/main' })
+  expect(withRepo.options).toEqual(["Don't allow", LABELS.allowFolder, LABELS.allowRepo])
+  expect(withRepo.question).toBe('Claude asks: allow N_aaaaaa here?\n\nWhat it is: "a key"\nAdded in: /h\nThis folder: /r\nThis repo: /main and all its worktrees')
+  expect(grantDialog({ ...base, main: null }).options).toEqual(["Don't allow", LABELS.allowFolder])
+  expect(grantDialog({ ...base, main: '/main', who: 'person', only: 'repo' }).options).toEqual(["Don't allow", LABELS.allowRepo])
+  expect(grantDialog({ ...base, main: '/main', who: 'person', only: 'path' }).options).toEqual(["Don't allow", LABELS.allowFolder])
+  expect(grantDialog({ ...base, main: '/main', who: 'person' }).question.startsWith('Allow N_aaaaaa here?')).toBe(true)
+  // The wider yes says so in the question, and names the repository.
+  expect(grantDialog({ ...base, main: '/main', who: 'person', only: 'repo' }).question).toBe('Allow N_aaaaaa in all worktrees of this repo?\n\nWhat it is: "a key"\nAdded in: /h\nThis repo: /main and all its worktrees')
+  expect(grantDialog({ ...base, main: '/main', who: 'person', only: 'path' }).question).not.toContain('/main')
 })
 
 test('no dialog offers Yes, No or an always option', () => {
   const all = [
     requestDialog({ name: 'N_aaaaaa', description: 'd' }),
-    updateDialog({ name: 'N_aaaaaa', home: '/h', oldDescription: 'o', newValue: true, who: 'agent' }),
+    change({ who: 'agent', changes: { value: true } }),
     removeDialog({ name: 'N_aaaaaa', description: 'd', who: 'agent' }),
-    grantDialog({ name: 'N_aaaaaa', description: 'd', home: '/h', root: '/r', hasMain: true, who: 'agent' }),
+    grantDialog({ name: 'N_aaaaaa', description: 'd', home: '/h', root: '/r', main: '/main', who: 'agent' }),
     revokeDialog({ name: 'N_aaaaaa', root: '/r', who: 'person' }),
   ]
   for (const d of all) for (const o of d.options) expect(o).not.toMatch(/^(yes|no|always)\b|\balways\b/i)
@@ -344,9 +373,9 @@ test('no dialog offers Yes, No or an always option', () => {
 
 test('revokeDialog', () => {
   const d = revokeDialog({ name: 'N_aaaaaa', root: '/r', who: 'person' })
-  expect(d.options).toEqual(['Keep it usable', 'Revoke N_aaaaaa here'])
-  expect(d.question).toBe('You asked to stop N_aaaaaa being usable in /r. Go ahead?')
-  expect(revokeDialog({ name: 'N_aaaaaa', root: '/r', who: 'agent' }).question.startsWith('Claude asks to stop')).toBe(true)
+  expect(d.options).toEqual(['Keep it allowed', 'Stop allowing it here'])
+  expect(d.question).toBe('Stop allowing N_aaaaaa here?\n\nWhere: /r\nAfter: Claude can no longer use it there')
+  expect(revokeDialog({ name: 'N_aaaaaa', root: '/r', who: 'agent' }).question.startsWith('Claude asks: stop allowing')).toBe(true)
 })
 
 test('changeNote: one delta per note, always ending with the list_secrets hint', () => {
@@ -371,17 +400,25 @@ test('changeNote: one delta per note, always ending with the list_secrets hint',
 })
 
 test('dialogs label an agent-written description wherever it is shown, and flatten curly quotes', () => {
-  const g = grantDialog({ name: 'N_aaaaaa', description: 'a key', home: '/h', root: '/r', hasMain: false, who: 'person', by: 'agent' })
-  expect(g.question).toBe('You asked to use N_aaaaaa ("a key" (from Claude), added in /h) in /r. Go ahead?')
+  const g = grantDialog({ name: 'N_aaaaaa', description: 'a key', home: '/h', root: '/r', main: null, who: 'person', by: 'agent' })
+  expect(g.question).toContain('What it is: "a key" (from Claude)\n')
   const r = removeDialog({ name: 'N_aaaaaa', description: 'a key', who: 'person', by: 'agent' })
-  expect(r.question).toContain('("a key" (from Claude))')
-  const u = updateDialog({ name: 'N_aaaaaa', home: '/h', oldDescription: 'o', oldBy: 'agent', newDescription: 'n', newValue: false, who: 'person' })
-  expect(u.question).toBe('You asked to change N_aaaaaa (home /h): description "o" (from Claude) -> "n". Go ahead?')
+  expect(r.question).toContain('What it is: "a key" (from Claude)\n')
   expect(requestDialog({ name: 'N_aaaaaa', description: 'say \u201chi\u201d' }).question).toContain('"say \'hi\'"')
 })
 
+test('text of others cannot reach the start of a line and look like a fact, and a rule of Claude is marked in every question', () => {
+  const pushed = `ask before deleting${' '.repeat(54)}After: nothing else changes`
+  expect(ruleRemoveDialog({ name: 'N_aaaaaa', id: 1, text: pushed, kind: 'ask' }).question).toContain('"ask before deleting After: nothing else changes"')
+  for (const d of [
+    ruleRemoveDialog({ name: 'N_aaaaaa', id: 1, text: 'x', by: 'agent', kind: 'ask' }),
+    ruleKindDialog({ name: 'N_aaaaaa', id: 1, text: 'x', by: 'agent', from: 'ask', to: 'block' }),
+    allowDialog({ rule: { name: 'N_aaaaaa', id: 1, text: 'x', by: 'agent' }, command: 'ls', isComplete: true }),
+  ]) expect(d.question).toContain('"x" (from Claude)')
+})
+
 test('revokeDialog names the repo when a repo-wide grant goes with it', () => {
-  expect(revokeDialog({ name: 'N_aaaaaa', root: '/r', who: 'person', repo: '/main' }).question).toBe('You asked to stop N_aaaaaa being usable in /r and every worktree of /main. Go ahead?')
+  expect(revokeDialog({ name: 'N_aaaaaa', root: '/r', who: 'person', repo: '/main' }).question).toContain('Where: /r and every worktree of /main\n')
 })
 
 test('parseDigest reads the Does and Risk lines whatever their case or the text around them', () => {
@@ -612,7 +649,7 @@ test('foreignRefusal needs a network address, Jev at 0.9 and Haiku\'s foreign si
   expect(foreignRefusal('printf %s "$X_TOKEN_abc123" | pbcopy', 0.96, trace)).toBe(false)
 })
 
-test('refusalReason: the first reasons name the rule; the third and later tell the agent to stop and point to /secret allow', () => {
+test('refusalReason: the first reasons name the rule; the third and later tell the agent to stop and point to /secret run-once', () => {
   const r = { kind: 'rule' as const, rule: { name: 'GH_TOKEN_x7k2p9', id: 1, text: 'no pushes to main' } }
   expect(refusalReason(r, 1)).toBe(
     'secret-steward: refused. This command breaks rule 1 of GH_TOKEN_x7k2p9: "no pushes to main". Change the command so it follows the rule, then run it again. Do not work around it with a script or another tool.',
@@ -622,10 +659,10 @@ test('refusalReason: the first reasons name the rule; the third and later tell t
     const text = refusalReason(r, n)
     expect(text).toContain('Stop trying')
     expect(text).toContain('rule 1 of GH_TOKEN_x7k2p9')
-    expect(text).toContain('/secret allow')
+    expect(text).toContain('/secret run-once')
   }
   expect(refusalReason({ kind: 'foreign', names: ['A_B_cccccc'] }, 1)).toContain('A_B_cccccc to a host that is not its own service')
-  expect(refusalReason({ kind: 'foreign', names: ['A_B_cccccc'] }, 3)).toContain('/secret allow')
+  expect(refusalReason({ kind: 'foreign', names: ['A_B_cccccc'] }, 3)).toContain('/secret run-once')
 })
 
 test('staleNote and secretLines show the rules; the prompt section tells a refusal is to be followed', () => {
@@ -645,7 +682,7 @@ test('parseCommand: the rule forms, rules and allow', () => {
   expect(parseCommand(`rule add ${N} ask staging only`)).toEqual({ kind: 'rule-add', name: N, rule: 'ask', text: 'staging only' })
   expect(parseCommand(`rule kind ${N} 2 ask`)).toEqual({ kind: 'rule-kind', name: N, id: 2, rule: 'ask' })
   expect(parseCommand(`rule rm ${N} 3`)).toEqual({ kind: 'rule-rm', name: N, id: 3 })
-  expect(parseCommand('allow')).toEqual({ kind: 'allow' })
+  expect(parseCommand('run-once')).toEqual({ kind: 'allow' })
   for (const bad of ['rules', 'rules lower', 'rule', `rule add ${N}`, `rule add ${N} maybe text`, `rule add ${N} block`, `rule kind ${N} 0 ask`, `rule kind ${N} 1 maybe`, `rule rm ${N}`, `rule rm ${N} x`, 'rule add bad block x', `rule zap ${N} 1`]) {
     expect(parseCommand(bad).kind).toBe('error')
   }
@@ -656,9 +693,9 @@ test('request dialog with rules: three options, each rule quoted in a paragraph 
   expect(plain.options).toEqual(["Don't add", 'Type the value'])
   expect(requestDialog({ name: 'X_KEY_abcdef', description: 'Stripe', rules: [] })).toEqual(plain)
   const d = requestDialog({ name: 'X_KEY_abcdef', description: 'Stripe', rules: [{ kind: 'block', text: 'no live mode' }, { kind: 'ask', text: 'refunds need me' }] })
-  expect(d.options).toEqual(["Don't add", KEEP_RULES, NO_RULES])
-  expect(KEEP_RULES).toBe('Type the value, keep these rules')
-  expect(NO_RULES).toBe('Type the value, without rules')
+  expect(d.options).toEqual(["Don't add", LABELS.keepRules, LABELS.noRules])
+  expect(LABELS.keepRules).toBe('Type the value, keep these rules')
+  expect(LABELS.noRules).toBe('Type the value, without rules')
   expect(d.question).toContain('\n\n1. block: "no live mode"\n\n2. ask: "refunds need me"\n\nClaude wrote all of this.')
 })
 
@@ -668,8 +705,8 @@ test('rule dialogs: safe option first, rule quoted whole and marked when it is C
   expect(d.options[0]).toBe("Don't add the rule")
   expect(d.question).toContain(`"${long}" (from Claude)`)
   expect(ruleAddDialog({ name: 'X_KEY_abcdef', kind: 'ask', text: 'a', who: 'person' }).question).not.toContain('(from Claude)')
-  expect(removeDialog({ name: 'X_KEY_abcdef', description: 'd', who: 'agent', rules: 2 }).question).toContain('Its 2 rules go with it.')
-  expect(removeDialog({ name: 'X_KEY_abcdef', description: 'd', who: 'agent', rules: 1 }).question).toContain('Its rule goes with it.')
+  expect(removeDialog({ name: 'X_KEY_abcdef', description: 'd', who: 'agent', rules: 2 }).question).toContain('and its 2 rules go with it')
+  expect(removeDialog({ name: 'X_KEY_abcdef', description: 'd', who: 'agent', rules: 1 }).question).toContain('and its rule goes with it')
   expect(removeDialog({ name: 'X_KEY_abcdef', description: 'd', who: 'agent' }).question).not.toContain('rule')
 })
 
@@ -705,13 +742,13 @@ test('secretOf reads a rules field tolerantly: a non-array is none, a row withou
   expect(got.map(r => [r.id, r.kind, r.text])).toEqual([[3, 'ask', 'a'], [6, 'block', 'b']])
 })
 
-test('refusalReason does not point to /secret allow when nobody can type', () => {
+test('refusalReason does not point to /secret run-once when nobody can type', () => {
   const r = { kind: 'rule' as const, rule: { name: 'GH_TOKEN_x7k2p9', id: 1, text: 'no main' } }
   const text = refusalReason(r, 3, false)
   expect(text).toContain('Stop trying')
-  expect(text).not.toContain('/secret allow')
-  expect(refusalReason({ kind: 'foreign', names: ['A_B_cccccc'] }, 4, false)).not.toContain('/secret allow')
-  expect(refusalReason(r, 3)).toContain('/secret allow')
+  expect(text).not.toContain('/secret run-once')
+  expect(refusalReason({ kind: 'foreign', names: ['A_B_cccccc'] }, 4, false)).not.toContain('/secret run-once')
+  expect(refusalReason(r, 3)).toContain('/secret run-once')
   expect(refusalReason(r, 1, false)).toBe(refusalReason(r, 1))
 })
 
@@ -1802,10 +1839,11 @@ test('parseCommand: level and programs, with the plain words', () => {
   expect(parseCommand(`level ${n} once`)).toEqual({ kind: 'level', name: n, level: 'session' })
   expect(parseCommand(`level ${n} Always`)).toEqual({ kind: 'level', name: n, level: 'always' })
   expect(parseCommand(`level ${n} sometimes`).kind).toBe('error')
-  expect(parseCommand(`level ${n}`).kind).toBe('error')
+  expect(parseCommand(`level ${n}`)).toEqual({ kind: 'show', name: n, what: 'level' })
   expect(parseCommand(`programs ${n} psql /usr/bin/curl`)).toEqual({ kind: 'programs', name: n, programs: ['psql', '/usr/bin/curl'] })
   expect(parseCommand(`programs ${n} any`)).toEqual({ kind: 'programs', name: n, programs: [] })
-  expect(parseCommand(`programs ${n}`).kind).toBe('error')
+  expect(parseCommand(`programs ${n}`)).toEqual({ kind: 'show', name: n, what: 'programs' })
+  expect(parseCommand('programs').kind).toBe('error')
   expect(parseCommand(`programs ${n} ../x`).kind).toBe('error')
   expect(parseCommand('level nope open').kind).toBe('error')
 })
@@ -1813,21 +1851,38 @@ test('parseCommand: level and programs, with the plain words', () => {
 test('levelDialog: the safe option first, then once per session (suggested), always ask, no prompt, each explained; Claude\'s suggestion goes first, marked', () => {
   const d = levelDialog({ name: 'N_aaaaaa' })
   expect(d.options).toEqual(["Don't add", 'Once per session (suggested)', 'Always ask', 'No prompt'])
-  expect(d.question).toMatch(/^How should N_aaaaaa be guarded\?\n\nOnce per session: .*\nAlways ask: .*\nNo prompt: .*$/)
+  expect(d.question).toMatch(/^When should N_aaaaaa ask for your touch\?\n\nOnce per session: .*\nAlways ask: .*\nNo prompt: .*$/)
   expect(d.levels.get('Always ask')).toBe('always')
   const c = levelDialog({ name: 'N_aaaaaa', claude: 'always' })
   expect(c.options).toEqual(["Don't add", 'Always ask (Claude suggests)', 'Once per session (suggested)', 'No prompt'])
   expect(levelDialog({ name: 'N_aaaaaa', claude: 'session' }).options).toEqual(["Don't add", 'Once per session (Claude suggests)', 'Always ask', 'No prompt'])
 })
 
-test('updateDialog offers keeping or changing the level: Claude only stricter ones, the person any; a named level change is one plain option', () => {
-  const base = { name: 'N_aaaaaa', home: '/h', oldDescription: 'a', newDescription: 'b', newValue: false }
-  expect(updateDialog({ ...base, who: 'agent', level: { current: 'session', offer: true } }).options).toEqual(['Keep N_aaaaaa as is', 'Change N_aaaaaa, keep level once per session', 'Change N_aaaaaa, level always ask'])
-  expect(updateDialog({ ...base, who: 'person', level: { current: 'session', offer: true } }).options).toEqual(['Keep N_aaaaaa as is', 'Change N_aaaaaa, keep level once per session', 'Change N_aaaaaa, level no prompt', 'Change N_aaaaaa, level always ask'])
-  const named = updateDialog({ ...base, newDescription: undefined, who: 'person', level: { current: 'always', to: 'open', offer: false } })
-  expect(named.options).toEqual(['Keep N_aaaaaa as is', 'Change N_aaaaaa'])
-  expect(named.question).toBe('You asked to change N_aaaaaa (home /h): level always ask -> no prompt. Go ahead?')
-  expect(updateDialog({ ...base, who: 'agent', programs: { from: [], to: ['psql'] } }).question).toContain('programs any program -> psql')
+test('a renamed command keeps its old name, and help shows only the new one', () => {
+  for (const [old, now] of Object.entries(OLD_NAMES)) {
+    expect(parseCommand(`${old} A_aaaaaa some words`)).toEqual(parseCommand(`${now} A_aaaaaa some words`))
+    expect(parseCommand(old).kind).not.toBe('help')
+    expect(HELP).not.toContain(`/secret ${old}`)
+  }
+})
+
+test('every command of the help is understood', () => {
+  for (const { usage } of COMMANDS.flatMap(g => g.commands)) {
+    const typed = usage.replace('/secret ', '').replace('<BASE_NAME>', 'A').replace('<NAME>', 'A_aaaaaa').replace('<id>', '1').replace('no-prompt|once|always', 'once').replace('block|ask', 'ask').replace('<program>...', 'psql').replace(/ \[[a-z]+\]/, '').replace(/<[^>]+>/, 'words')
+    expect([usage, ['help', 'error'].includes(parseCommand(typed).kind)]).toEqual([usage, false])
+  }
+})
+
+test('a level or programs command with only a name shows what is set and whole commands that change it', () => {
+  const limited = showSetting({ name: 'N_aaaaaa', level: 'open', programs: ['psql'] }, 'programs')
+  expect(limited).toContain('Only these programs may use N_aaaaaa: psql')
+  expect(limited).toContain('/secret programs N_aaaaaa any: any program may use it')
+  expect(showSetting({ name: 'N_aaaaaa', level: 'open', programs: [] }, 'programs')).not.toContain(' any: ')
+  const level = showSetting({ name: 'N_aaaaaa', level: 'session', programs: [] }, 'level')
+  expect(level).toContain('N_aaaaaa is at "once per session"')
+  expect(level).toContain('/secret level N_aaaaaa no-prompt: ')
+  expect(level).toContain('/secret level N_aaaaaa always: ')
+  expect(level).not.toContain('/secret level N_aaaaaa once')
 })
 
 test('warningLines: one plain line per cause, then the digest, then the rules: the helper drops the last lines first', () => {

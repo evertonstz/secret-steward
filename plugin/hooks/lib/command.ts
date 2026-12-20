@@ -1,6 +1,7 @@
 import { isName } from './names.js'
-import { checkPrograms, type Level } from './registry.js'
-import { isKind, type RuleKind } from './rules.js'
+import { checkPrograms, type Level, LEVELS, type Secret } from './registry.js'
+import { isKind, LEVEL_WORDS, type RuleKind } from './rules.js'
+import { LEVEL_MEANS, programsText } from './dialogs.js'
 
 export type Parsed =
   | { kind: 'add'; base: string; description: string }
@@ -17,6 +18,7 @@ export type Parsed =
   | { kind: 'rule-rm'; name: string; id: number }
   | { kind: 'level'; name: string; level: Level }
   | { kind: 'programs'; name: string; programs: string[] }
+  | { kind: 'show'; name: string; what: 'level' | 'programs' }
   | { kind: 'allow' }
   | { kind: 'help' }
   | { kind: 'error'; error: string }
@@ -29,10 +31,79 @@ const RULE_USAGE = [
   `/secret rule rm <NAME> <id>`,
 ].join('\n')
 
-// The words a person may type for a level: the helper's names and the plain ones.
-const LEVEL_INPUT: Record<string, Level> = { open: 'open', 'no-prompt': 'open', session: 'session', once: 'session', always: 'always' }
-const LEVEL_USAGE = `/secret level <NAME> open|session|always (or no-prompt, once, always), ${NAME_USAGE}`
-const PROGRAMS_USAGE = `/secret programs <NAME> <program>... | any, ${NAME_USAGE}; a program is a bare name such as psql or an absolute path, at most 8`
+// The words a person may type for a level: the first is the one to show, the helper's own names work too.
+export const LEVEL_TYPED: Record<Level, string> = { open: 'no-prompt', session: 'once', always: 'always' }
+const LEVEL_INPUT: Record<string, Level> = { 'no-prompt': 'open', open: 'open', once: 'session', 'once-per-session': 'session', session: 'session', always: 'always', 'always-ask': 'always' }
+const LEVEL_USAGE = `/secret level <NAME> no-prompt|once|always, ${NAME_USAGE}`
+const PROGRAMS_USAGE = `/secret programs <NAME> any, or /secret programs <NAME> <program>..., ${NAME_USAGE}`
+
+/** Names a command had before. They keep working; help and the guide show the new ones. */
+export const OLD_NAMES: Record<string, string> = { allow: 'run-once', edit: 'describe', set: 'value' }
+
+type Command = { usage: string; does: string }
+/** Every command, by what the person wants to do. The help is made from it, and `languages.rs` looks for each usage in the guide. */
+export const COMMANDS: { group: string; commands: Command[] }[] = [
+  {
+    group: 'Add and see',
+    commands: [
+      { usage: '/secret add <BASE_NAME> <what it is for>', does: 'store a new secret; you type the value in a window' },
+      { usage: '/secret list', does: 'the secrets, and what limits each one' },
+      { usage: '/secret log [n]', does: 'the last decisions, without values' },
+    ],
+  },
+  {
+    group: 'Change one',
+    commands: [
+      { usage: '/secret describe <NAME> <what it is for>', does: 'change its description' },
+      { usage: '/secret value <NAME>', does: 'type a new value' },
+      { usage: '/secret rm <NAME>', does: 'delete it and its value' },
+    ],
+  },
+  {
+    group: 'Limit it, or lift a limit',
+    commands: [
+      { usage: '/secret level <NAME> no-prompt|once|always', does: 'when it asks for your touch' },
+      { usage: '/secret programs <NAME> <program>...', does: 'only these programs may use it' },
+      { usage: '/secret programs <NAME> any', does: 'any program may use it' },
+      { usage: '/secret rules <NAME>', does: 'see its rules' },
+      { usage: '/secret rule add <NAME> block|ask <text>', does: 'block refuses a command that breaks the rule, ask stops it for you' },
+      { usage: '/secret rule kind <NAME> <id> block|ask', does: 'change a rule from one to the other' },
+      { usage: '/secret rule rm <NAME> <id>', does: 'delete a rule' },
+    ],
+  },
+  {
+    group: 'Where it works',
+    commands: [
+      { usage: '/secret grant <NAME> [repo]', does: 'allow it in this folder, or in all worktrees of this repo' },
+      { usage: '/secret revoke <NAME>', does: 'stop allowing it in this folder' },
+    ],
+  },
+  { group: 'After a refusal', commands: [{ usage: '/secret run-once', does: 'let the last refused command run one time, unchanged, within 10 minutes' }] },
+]
+
+const EXAMPLES = ['/secret add GITHUB_TOKEN repo scope, for gh', '/secret programs GITHUB_TOKEN_x7k2p9 any']
+
+export const HELP = [
+  ...COMMANDS.flatMap(({ group, commands }) => [`${group}:`, ...commands.map(c => `  ${c.usage}: ${c.does}`), '']),
+  'Examples:',
+  ...EXAMPLES.map(e => `  ${e}`),
+  '',
+  '<NAME> is the full name in /secret list. A level or programs command with only a name shows what is set now.',
+].join('\n')
+
+/** What is set now and the whole commands that change it, for a command that named only the secret. */
+export function showSetting(s: Pick<Secret, 'name' | 'level' | 'programs'>, what: 'level' | 'programs'): string {
+  if (what === 'level') {
+    return [`${s.name} is at "${LEVEL_WORDS[s.level]}": ${LEVEL_MEANS[s.level]}.`, 'To change it:', ...LEVELS.filter(l => l !== s.level).map(l => `  /secret level ${s.name} ${LEVEL_TYPED[l]}: ${LEVEL_MEANS[l]}`)].join('\n')
+  }
+  const limited = s.programs.length > 0
+  return [
+    limited ? `Only these programs may use ${s.name}: ${programsText(s.programs)}` : `Any program may use ${s.name}.`,
+    'To change it:',
+    ...(limited ? [`  /secret programs ${s.name} any: any program may use it`] : []),
+    `  /secret programs ${s.name} <program>...: only the programs you name${limited ? ', in place of this list' : ''}`,
+  ].join('\n')
+}
 
 const isId = (v: string | undefined): v is string => v !== undefined && /^[1-9]\d*$/.test(v)
 
@@ -48,11 +119,12 @@ function parseRule(rest: string[]): Parsed {
 
 /** The arguments of `/secret`. A missing or malformed argument is an error to show; an unknown word is the help. */
 export function parseCommand(args: string): Parsed {
-  const [verb = '', ...rest] = args.trim().split(/\s+/).filter(Boolean)
+  const [typed = '', ...rest] = args.trim().split(/\s+/).filter(Boolean)
+  const verb = OLD_NAMES[typed] ?? typed
   switch (verb) {
     case 'add': {
       const [base, ...words] = rest
-      if (base === undefined) return { kind: 'error', error: 'usage: /secret add <BASE_NAME> <description>' }
+      if (base === undefined) return { kind: 'error', error: 'usage: /secret add <BASE_NAME> <what it is for>, for example /secret add GITHUB_TOKEN repo scope, for gh' }
       return { kind: 'add', base, description: words.join(' ') }
     }
     case 'list':
@@ -66,35 +138,37 @@ export function parseCommand(args: string): Parsed {
       return parseRule(rest)
     case 'level': {
       const [name, word] = rest
+      if (name !== undefined && isName(name) && word === undefined) return { kind: 'show', name, what: 'level' }
       const level = word === undefined ? undefined : LEVEL_INPUT[word.toLowerCase()]
       if (name === undefined || !isName(name) || level === undefined || rest.length > 2) return { kind: 'error', error: `usage: ${LEVEL_USAGE}` }
       return { kind: 'level', name, level }
     }
     case 'programs': {
       const [name, ...words] = rest
-      if (name === undefined || !isName(name) || words.length === 0) return { kind: 'error', error: `usage: ${PROGRAMS_USAGE}` }
+      if (name !== undefined && isName(name) && words.length === 0) return { kind: 'show', name, what: 'programs' }
+      if (name === undefined || !isName(name)) return { kind: 'error', error: `usage: ${PROGRAMS_USAGE}` }
       if (words.length === 1 && words[0]!.toLowerCase() === 'any') return { kind: 'programs', name, programs: [] }
       const checked = checkPrograms(words)
       if ('error' in checked) return { kind: 'error', error: checked.error }
       return { kind: 'programs', name, programs: checked.programs }
     }
-    case 'allow':
+    case 'run-once':
       return { kind: 'allow' }
-    case 'edit': {
+    case 'describe': {
       const [name, ...words] = rest
-      if (name === undefined || !isName(name) || words.length === 0) return { kind: 'error', error: `usage: /secret edit <NAME> <description>, ${NAME_USAGE}` }
+      if (name === undefined || !isName(name) || words.length === 0) return { kind: 'error', error: `usage: /secret describe <NAME> <what it is for>, ${NAME_USAGE}` }
       return { kind: 'edit', name, description: words.join(' ') }
     }
-    case 'set': {
+    case 'value': {
       const name = rest[0]
-      if (name === undefined || !isName(name)) return { kind: 'error', error: 'usage: /secret set <NAME>, with a full name such as GITHUB_TOKEN_x7k2p9 (see /secret list)' }
+      if (name === undefined || !isName(name)) return { kind: 'error', error: `usage: /secret value <NAME>, ${NAME_USAGE}` }
       return { kind: 'set', name }
     }
     case 'grant':
     case 'revoke':
     case 'rm': {
       const name = rest[0]
-      if (name === undefined || !isName(name)) return { kind: 'error', error: `usage: /secret ${verb} <NAME>${verb === 'grant' ? ' [repo]' : ''}, with a full name such as GITHUB_TOKEN_x7k2p9 (see /secret list)` }
+      if (name === undefined || !isName(name)) return { kind: 'error', error: `usage: /secret ${verb} <NAME>${verb === 'grant' ? ' [repo]' : ''}, ${NAME_USAGE}` }
       return verb === 'grant' ? { kind: 'grant', name, repo: rest[1] === 'repo' } : { kind: verb, name }
     }
     case 'log': {

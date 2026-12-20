@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 
 checked=0
 missing=0
-files="AGENTS.md ARCHITECTURE.md CONTRIBUTING.md README.md CLAUDE.md docs/*.md bench/README.md .claude/rules/*.md .claude/skills/*/SKILL.md .claude/agents/*.md"
+files="plugin/guide/guide.md AGENTS.md ARCHITECTURE.md CONTRIBUTING.md README.md CLAUDE.md docs/*.md bench/README.md .claude/rules/*.md .claude/skills/*/SKILL.md .claude/agents/*.md"
 for file in $files; do
   [ -f "$file" ] || continue
   checked=$((checked + 1))

@@ -30,14 +30,13 @@ test('every dialog shows a hiding character by its number, in a description, a r
     const bad = `a${ch}b`
     const seen = `a\\u{${ch.codePointAt(0)!.toString(16)}}b`
     const dialogs = [
-      grantDialog({ name: N, description: 'd', home: `/h/${bad}`, root: '/r', hasMain: false, who: 'agent' }),
-      grantDialog({ name: N, description: 'd', home: '/h', root: `/r/${bad}`, hasMain: false, who: 'agent' }),
-      grantDialog({ name: N, description: bad, home: '/h', root: '/r', hasMain: false, who: 'agent' }),
+      grantDialog({ name: N, description: 'd', home: `/h/${bad}`, root: '/r', main: null, who: 'agent' }),
+      grantDialog({ name: N, description: 'd', home: '/h', root: `/r/${bad}`, main: null, who: 'agent' }),
+      grantDialog({ name: N, description: bad, home: '/h', root: '/r', main: null, who: 'agent' }),
       revokeDialog({ name: N, root: `/r/${bad}`, who: 'person' }),
       revokeDialog({ name: N, root: '/r', who: 'person', repo: `/m/${bad}` }),
-      updateDialog({ name: N, home: `/h/${bad}`, oldDescription: 'd', newValue: true, who: 'agent' }),
-      updateDialog({ name: N, home: '/h', oldDescription: bad, newDescription: 'd', newValue: false, who: 'agent' }),
-      updateDialog({ name: N, home: '/h', oldDescription: 'd', newValue: false, who: 'agent', programs: { from: [], to: [`/b/${bad}`] } }),
+      updateDialog({ name: N, who: 'agent', level: 'open', changes: { description: { from: bad, to: 'd' } } }),
+      updateDialog({ name: N, who: 'agent', level: 'open', changes: { programs: { from: [], to: [`/b/${bad}`] } } }),
       requestDialog({ name: N, description: 'd', programs: [bad] }),
       requestDialog({ name: N, description: 'd', rules: [{ kind: 'ask', text: bad }] }),
       requestDialog({ name: N, description: bad }),
@@ -56,7 +55,7 @@ test('every dialog shows a hiding character by its number, in a description, a r
 })
 
 test('a right-to-left letter is shown by its number in a folder, where it would reorder the line, and as it is in words', () => {
-  const q = grantDialog({ name: N, description: '\u05d0', home: '/h/\u05d0', root: '/r/\u0627', hasMain: false, who: 'agent' }).question
+  const q = grantDialog({ name: N, description: '\u05d0', home: '/h/\u05d0', root: '/r/\u0627', main: null, who: 'agent' }).question
   expect(q).toContain('"\u05d0"')
   expect(q).toContain('/h/\\u{5d0}')
   expect(q).toContain('/r/\\u{627}')

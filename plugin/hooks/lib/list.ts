@@ -9,7 +9,7 @@ export function listText(l: { secrets: readonly Secret[]; grants: readonly Grant
   const lines = [`Workspace: ${ws.root}${ws.mainRoot === null ? '' : ` (repo ${ws.mainRoot})`}`, '', USABLE]
   lines.push(...(here.length === 0 ? ['  none'] : here.flatMap(s => [`  ${s.name}: ${s.description} (added in ${s.home}, by ${s.by})`, `    level: ${LEVEL_WORDS[s.level]}`, ...(s.programs.length === 0 ? [] : [`    ${ONLY}${s.programs.join(', ')}`]), ...ruleLines(s, '    ')])))
   const mine = l.grants.filter(g => grantReaches(g, ws))
-  lines.push('', 'Grants for this workspace:', ...(mine.length === 0 ? ['  none'] : mine.map(g => `  ${g.name}: ${reach(g, ws)} (${g.key})`)))
+  lines.push('', 'Allowed here from other folders:', ...(mine.length === 0 ? ['  none'] : mine.map(g => `  ${g.name}: ${reach(g, ws)} (${g.key})`)))
   const others = l.secrets.filter(s => !here.includes(s))
   if (others.length > 0) lines.push('', 'Known, not usable here (/secret grant NAME):', ...others.map(s => `  ${s.name}: added in ${s.home}`))
   return lines.join('\n')

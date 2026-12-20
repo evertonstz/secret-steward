@@ -10,6 +10,7 @@ paths: ["plugin/**", "bench/**"]
 - The wrapped command hides the original from Claude Code's own rules, so the plugin checks the original with `$.tool.check` too. That call runs no `PreToolUse` hook.
 - Every tool that runs a shell command has the same guards as Bash, or is refused a secret (`Monitor`).
 - For `always` secrets findings go to the window with `warn`; no dialog in the chat (D47).
+- A question, a `/secret` command or an answer follows `docs/questions.md`; every option is in `LABELS`, every command in `COMMANDS`.
 - What a dialog draws goes through `visible`: hidden characters are shown by number, never removed, and a right-to-left letter in a command or a path too. Mask first, then make visible, then cut.
 - A dialog shows its command itself, in its own tree: in colour with Claude Code's `Code` element where it fits (D70), else in the question. Never only in the red box on the call's row: two dialogs can be open, and a row can be gone.
 - Claude's request for a new secret is drawn in a box on the call's row until it is answered (D72). The dialog under it names the same secret and counts what the box holds; where no box was drawn it holds the request whole.

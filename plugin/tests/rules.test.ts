@@ -149,7 +149,7 @@ test('two secrets with rules: each rule is judged by its key and named by its ow
   expect(both.reason).toContain(`rule 1 of ${GH}`)
 })
 
-test('the third refusal in a row tells the agent to stop and names /secret allow; any other check resets the count', async ($, on) => {
+test('the third refusal in a row tells the agent to stop and names /secret run-once; any other check resets the count', async ($, on) => {
   const w = ruleWorld(on, [['block', NO_MAIN]])
   w.jevRule = { rule_1: 0.95 }
   w.rulesAnswer = { rule_1: 'broken' }
@@ -163,7 +163,7 @@ test('the third refusal in a row tells the agent to stop and names /secret allow
   for (const text of [third, fourth]) {
     expect(text).toContain('Stop trying')
     expect(text).toContain(`rule 1 of ${GH}: "${NO_MAIN}"`)
-    expect(text).toContain('/secret allow')
+    expect(text).toContain('/secret run-once')
   }
   expect(w.asks).toEqual([])
   w.rulesAnswer = {}
@@ -174,7 +174,7 @@ test('the third refusal in a row tells the agent to stop and names /secret allow
   expect((await check($, `${PUSH} 4`)).reason).toBe(first)
 })
 
-test('/secret allow from the composer lets the last refused command run once, exactly; a changed command is still refused', async ($, on) => {
+test('/secret run-once from the composer lets the last refused command run once, exactly; a changed command is still refused', async ($, on) => {
   const w = ruleWorld(on, [['block', NO_MAIN]])
   w.jevRule = { rule_1: 0.95 }
   w.rulesAnswer = { rule_1: 'broken' }
@@ -206,7 +206,7 @@ test('the allowance ends after ten minutes', async ($, on) => {
   expect((await check($, PUSH)).decision).toBe('deny')
 })
 
-test('/secret allow with nothing refused says so', async ($, on) => {
+test('/secret run-once with nothing refused says so', async ($, on) => {
   world(on)
   await $.session.start(START)
   expect((await slash($, 'allow')).text).toContain('No command was refused')
@@ -234,7 +234,7 @@ test('add_rule: approved adds the rule after a dialog marked from Claude; the an
   await $.session.start(START)
   const r = await callTool($, 'add_rule', { name: GH, kind: 'block', rule: NO_MAIN })
   expect(w.asks.length).toBe(1)
-  expect(w.asks[0]!.options).toEqual(["Don't add the rule", 'Add the block rule'])
+  expect(w.asks[0]!.options).toEqual(["Don't add the rule", 'Add the rule'])
   expect(w.asks[0]!.question).toContain(`"${NO_MAIN}" (from Claude)`)
   expect(secretsOf(w).find(s => s.name === GH)!.rules).toMatchObject([{ id: 1, kind: 'block', text: NO_MAIN, by: 'agent' }])
   expect(textOf(r)).toBe(`added block rule 1 to ${GH}: ${NO_MAIN}. ${HINT}`)
@@ -274,7 +274,7 @@ test('/secret rule add from the composer asks nothing and tells the model; from 
   expect(notes(w)[0]).toContain(NO_MAIN)
   await slashFrom($, `rule add ${GH} ask staging only`, { kind: 'model' })
   expect(w.asks.length).toBe(1)
-  expect(w.asks[0]!.question).toContain('Claude asks to add')
+  expect(w.asks[0]!.question).toContain('Claude asks: add an ask rule')
   expect(secretsOf(w).find(s => s.name === GH)!.rules!.length).toBe(2)
 })
 
@@ -282,14 +282,14 @@ test('/secret rule kind and rule rm confirm; denying changes nothing; /secret ru
   const w = world(on, { secrets: [ruled(GH, [['block', NO_MAIN], ['ask', 'staging only']])] })
   await $.session.start(START)
   expect((await slash($, `rules ${GH}`)).text).toBe(`Rules of ${GH}:\nrule 1 (block): ${NO_MAIN}\nrule 2 (ask): staging only`)
-  w.askAnswer = 'Keep it block'
-  expect((await slash($, `rule kind ${GH} 1 ask`)).text).toBe('Nothing changed.')
-  expect(w.asks[0]!.options).toEqual(['Keep it block', 'Make it ask'])
+  w.askAnswer = 'Keep it a block rule'
+  expect((await slash($, `rule kind ${GH} 1 ask`)).text).toBe('Nothing changed: you kept it as it was.')
+  expect(w.asks[0]!.options).toEqual(['Keep it a block rule', 'Make it an ask rule'])
   expect(secretsOf(w)[0]!.rules![0]!.kind).toBe('block')
   w.askAnswer = 'approve'
   await slash($, `rule kind ${GH} 1 ask`)
   expect(secretsOf(w)[0]!.rules![0]!.kind).toBe('ask')
-  w.askAnswer = 'Keep rule 2'
+  w.askAnswer = 'Keep the rule'
   await slash($, `rule rm ${GH} 2`)
   expect(secretsOf(w)[0]!.rules!.length).toBe(2)
   w.askAnswer = 'approve'
@@ -299,17 +299,17 @@ test('/secret rule kind and rule rm confirm; denying changes nothing; /secret ru
   expect(notes(w).length).toBe(2)
   await slash($, `rule rm ${GH} 1`)
   expect(secretsOf(w)[0]!.rules).toEqual([])
-  expect((await slash($, `rules ${GH}`)).text).toBe(`${GH} has no rules.`)
+  expect((await slash($, `rules ${GH}`)).text).toContain(`${GH} has no rules. To add one: /secret rule add ${GH}`)
 })
 
 test('remove_secret and /secret rm say how many rules go with the secret', async ($, on) => {
   const w = world(on, { secrets: [ruled(GH, [['block', NO_MAIN], ['ask', 'staging only']])] })
   await $.session.start(START)
-  w.askAnswer = `Keep ${GH}`
+  w.askAnswer = 'Keep the secret'
   await callTool($, 'remove_secret', { name: GH })
-  expect(w.asks[0]!.question).toContain('Its 2 rules go with it.')
+  expect(w.asks[0]!.question).toContain('and its 2 rules go with it')
   await slash($, `rm ${GH}`)
-  expect(w.asks[1]!.question).toContain('Its 2 rules go with it.')
+  expect(w.asks[1]!.question).toContain('and its 2 rules go with it')
   expect(secretsOf(w).length).toBe(1)
 })
 
@@ -558,7 +558,7 @@ test('the rules judge may answer up to 1500 tokens', async ($, on) => {
   expect(w.ruleMaxTokens).toEqual([1500])
 })
 
-// ---- refusals, repeated checks and /secret allow ----
+// ---- refusals, repeated checks and /secret run-once ----
 
 test('a block-breaking command is refused even when it holds a Keychain-read token, real or in a comment', async ($, on) => {
   const w = ruleWorld(on, [['block', NO_MAIN]])
@@ -623,14 +623,14 @@ test('a check with no tool_use_id judges and answers but logs nothing, steps not
   expect((await checkId($, PUSH, 'run')).decision).toBe('allow')
 })
 
-test('/secret allow confirms first, naming the rule and the command, with the safe option first', async ($, on) => {
+test('/secret run-once confirms first, naming the rule and the command, with the safe option first', async ($, on) => {
   const w = ruleWorld(on, [['block', NO_MAIN]])
   REFUSE_SETUP(w)
   w.redactWords = ['TOPWORD']
   await $.session.start(START)
   await checkId($, `${PUSH} TOPWORD`, 'a')
   w.askAnswer = 'Keep it refused'
-  expect((await slash($, 'allow')).text).toBe('Nothing changed.')
+  expect((await slash($, 'run-once')).text).toBe('The command stays refused.')
   expect(w.asks[0]!.options).toEqual(['Keep it refused', 'Run it once'])
   expect(w.asks[0]!.question).toContain(`rule 1 of ${GH}`)
   expect(w.asks[0]!.question).toContain(NO_MAIN)
@@ -658,7 +658,7 @@ test('the command the dialog showed is the one allowed, even if another is refus
   expect((await checkId($, `${PUSH} B`, 'd')).decision).toBe('deny')
 })
 
-test('/secret allow shows a long command cut at both ends with the count, as the approval dialog does', async ($, on) => {
+test('/secret run-once shows a long command cut at both ends with the count, as the approval dialog does', async ($, on) => {
   const w = ruleWorld(on, [['block', NO_MAIN]])
   REFUSE_SETUP(w)
   await $.session.start(START)
@@ -670,7 +670,7 @@ test('/secret allow shows a long command cut at both ends with the count, as the
   expect(r.text).toContain(`${command.slice(0, 600)}\u2026 [${command.length - 900} characters left out] \u2026${command.slice(-300)}`)
 })
 
-test('/secret allow: a hiding character is shown by its number and a value is masked', async ($, on) => {
+test('/secret run-once: a hiding character is shown by its number and a value is masked', async ($, on) => {
   const w = ruleWorld(on, [['block', NO_MAIN]])
   REFUSE_SETUP(w)
   await $.session.start(START)
@@ -679,7 +679,7 @@ test('/secret allow: a hiding character is shown by its number and a value is ma
   expect(w.asks[0]!.question).toContain(`| ${PUSH} [secret:${GH}] ./x\\u{200b}.sh`)
 })
 
-test('/secret allow holds for the files the judge was shown: an edited script is judged again', async ($, on) => {
+test('/secret run-once holds for the files the judge was shown: an edited script is judged again', async ($, on) => {
   const w = ruleWorld(on, [['block', NO_MAIN]])
   REFUSE_SETUP(w)
   w.files.set(`${ROOT}/q.sql`, 'SELECT 1;')
@@ -734,14 +734,14 @@ test('a note that could not be appended is tried again, and the secret is marked
   expect(notes(w).length).toBe(1)
 })
 
-test('in a session nobody can type in, the repeated refusal does not point to /secret allow', async ($, on) => {
+test('in a session nobody can type in, the repeated refusal does not point to /secret run-once', async ($, on) => {
   const w = ruleWorld(on, [['block', NO_MAIN]])
   REFUSE_SETUP(w)
   await $.session.start({ cwd: ROOT, surface: null, isInteractive: false } as never)
   let last = ''
   for (const id of ['a', 'b', 'c', 'd']) last = (await checkId($, `${PUSH} ${id}`, id)).reason!
   expect(last).toContain('Stop trying')
-  expect(last).not.toContain('/secret allow')
+  expect(last).not.toContain('/secret run-once')
 })
 
 test('the grant note carries the description and rules, in the one note, and the secret is then told', async ($, on) => {
@@ -873,7 +873,7 @@ test('a query that filled the verdict cache does not make the real call skip its
   expect(logOf(w).filter(l => l.kind === 'check').length).toBe(1)
 })
 
-test('/secret allow: a script that was cut or could not be masked still binds the allowance, and so does a cached verdict', async ($, on) => {
+test('/secret run-once: a script that was cut or could not be masked still binds the allowance, and so does a cached verdict', async ($, on) => {
   const w = ruleWorld(on, [['block', NO_MAIN]])
   REFUSE_SETUP(w)
   await $.session.start(START)
@@ -891,7 +891,7 @@ test('/secret allow: a script that was cut or could not be masked still binds th
   }
 })
 
-test('/secret allow says so when a script it runs could not be read', async ($, on) => {
+test('/secret run-once says so when a script it runs could not be read', async ($, on) => {
   const w = ruleWorld(on, [['block', NO_MAIN]])
   REFUSE_SETUP(w)
   await $.session.start(START)

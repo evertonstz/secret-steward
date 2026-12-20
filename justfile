@@ -36,6 +36,7 @@ plugin:
 
 check-docs:
     scripts/check-docs
+    scripts/guide-needed --check
 
 actionlint:
     actionlint

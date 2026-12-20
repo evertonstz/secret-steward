@@ -1,5 +1,6 @@
 // The plugin's own approval dialog (D31): the question, the card above it and the box on the call's row.
 import { boxQuestion, boxRows, type Card, cardFor, type CardRow, cleanWords, commandView, deniedReason, fitsDialog, fullQuestion, type Said, shortQuestion, withCommand, WORDS_MAX } from './lib/card.js'
+import { LABELS } from './lib/dialogs.js'
 import { type Digest, digestRow } from './lib/digest.js'
 import type { Unread } from './lib/files.js'
 import type { Secret } from './lib/registry.js'
@@ -9,8 +10,8 @@ import { type $, logQuietly, message, omitUndefined, record, session } from './e
 import type { AskRule } from './judging.js'
 import { call, maskedModelText, maskTry } from './steward.js'
 
-const ASK_NO = "Don't run it"
-const ASK_YES = 'Run it once'
+const ASK_NO = LABELS.dontRun
+const ASK_YES = LABELS.runOnce
 // The id of the main loop's running turn (D31): a dismissed approval dialog ends it. Never a subagent's.
 let mainTurn: string | undefined
 // Approval dialogs open now, by their full question: the card is drawn only for one of these. `ids`: the open calls that asked it

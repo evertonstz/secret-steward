@@ -24,7 +24,7 @@ Two more limits per secret:
 - **Rules**, in words: "no writes", "ask before deleting". AI checks read each command against them. They can stop a command or warn you, never approve one.
 - **Programs**: with `psql` on the list, only a plain `psql` command may use the secret. No pipes, no scripts.
 
-`/secret help` lists the commands. Making a secret stricter is free; making it looser takes a touch.
+`/secret help` lists the commands, and `plugin/guide/guide.md` explains everything. Making a secret stricter is free; making it looser takes a touch.
 
 ## What it does not do
 It does not stop a program you approved from misusing the value it gets. `docs/threat-model.md` has the whole list.

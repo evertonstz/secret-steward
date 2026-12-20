@@ -75,7 +75,7 @@ Request: `{"op": string, ...fields}`.
 - `T` is 32 lowercase hex characters, made by the plugin for each call.
 - `R` is the workspace's root, without `..`, and must contain the folder the command really runs in, else `invalid`. `M` is the main worktree of its repository; the helper reads that itself from the folder's `.git` (a linked worktree must point back to it) and refuses an `M` that differs with `invalid`. Without `M` it uses what it found.
 - `<command>` is the model's command unchanged, single-quoted (`'` becomes `'\''`), so the engine and the person can read it.
-- The plugin sends `warn` with the same ticket once its checks are done, also with an empty list. When no check ran it sends nothing, and the window says that the AI checks did not run. A command let through with `/secret allow` carries the warning "Allowed by the person, not checked."
+- The plugin sends `warn` with the same ticket once its checks are done, also with an empty list. When no check ran it sends nothing, and the window says that the AI checks did not run. A command let through with `/secret run-once` carries the warning "Allowed by the person, not checked."
 - Output is streamed with every value, as it is and inside JSON, replaced by `[secret:NAME]`; from 8 bytes on also its base64, hex and URL forms. A value under 4 bytes is not looked for.
 - `secret-steward cwd T` prints the folder the command ended in, once, and forgets it. It prints nothing for an unknown ticket.
 - Exit code: the command's own. When nothing ran it is 126 and stderr holds `secret-steward: <message>`.

@@ -63,6 +63,122 @@ fn snake(name: &str) -> String {
     out
 }
 
+/// The quoted text of each line `  key: 'text',` (or in double quotes) between `start` and `end`.
+fn quoted_values(source: &str, start: &str, end: &str) -> Vec<String> {
+    let (_, rest) = source.split_once(start).expect(start);
+    rest.split_once(end)
+        .expect(end)
+        .0
+        .lines()
+        .filter_map(|l| l.split_once(": ").map(|(_, v)| v.trim()))
+        .filter_map(|v| {
+            let quote = v.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+            v[1..].split_once(quote).map(|(text, _)| text.to_owned())
+        })
+        .collect()
+}
+
+/// The guide is what people and Claude learn the program from: whatever they can type, choose or call must be in it.
+#[test]
+fn the_guide_shows_every_command_option_level_and_tool() {
+    let guide = file("plugin/guide/guide.md");
+    let mut missing = Vec::new();
+    let mut want = |kind: &str, text: String| {
+        if !guide.contains(&text) {
+            missing.push(format!("{kind}: {text}"));
+        }
+    };
+
+    let command = file("plugin/hooks/lib/command.ts");
+    let usages: Vec<_> = command
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("{ usage: '"))
+        .filter_map(|l| l.split_once('\'').map(|(u, _)| u))
+        .collect();
+    assert!(usages.len() >= 15, "{usages:?}");
+    for u in usages {
+        // A `|` in a table cell is escaped.
+        want("command", format!("`{}`", u.replace('|', "\\|")));
+    }
+
+    let labels = quoted_values(
+        &file("plugin/hooks/lib/dialogs.ts"),
+        "export const LABELS = {",
+        "} as const",
+    );
+    assert!(labels.len() >= 30, "{labels:?}");
+    for l in labels {
+        want("option", format!("\"{l}\""));
+    }
+
+    let (_, levels) = command
+        .split_once("export const LEVEL_TYPED: Record<Level, string> = {")
+        .unwrap();
+    for typed in levels
+        .lines()
+        .next()
+        .unwrap()
+        .split('\'')
+        .skip(1)
+        .step_by(2)
+    {
+        want("level", format!("| `{typed}` |"));
+    }
+
+    let tools: Vec<_> = file("plugin/hooks/lib/text.ts")
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("name: '").map(str::to_owned))
+        .filter_map(|l| l.split_once("',").map(|(n, _)| n.to_owned()))
+        .collect();
+    assert!(tools.len() >= 5, "{tools:?}");
+    for t in tools {
+        want("tool", format!("| `{t}` |"));
+    }
+
+    let number = constant;
+    want(
+        "limit",
+        format!(
+            "at most {} characters. A **block",
+            number("plugin/hooks/lib/rules.ts", "RULE_TEXT_MAX")
+        ),
+    );
+    want(
+        "limit",
+        format!(
+            "At most {} for each secret",
+            number("plugin/hooks/lib/rules.ts", "RULES_MAX")
+        ),
+    );
+    want(
+        "limit",
+        format!(
+            "A list of at most {}:",
+            number("plugin/hooks/lib/registry.ts", "PROGRAMS_MAX")
+        ),
+    );
+    want(
+        "limit",
+        format!(
+            "description, at most {} characters",
+            number("plugin/hooks/lib/describe.ts", "DESCRIPTION_MAX")
+        ),
+    );
+    want(
+        "limit",
+        format!(
+            "At most {} are kept",
+            number("plugin/hooks/lib/log.ts", "LOG_MAX")
+        ),
+    );
+
+    assert!(
+        missing.is_empty(),
+        "plugin/guide/guide.md does not show:\n{}",
+        missing.join("\n")
+    );
+}
+
 #[test]
 fn every_error_code_is_known_everywhere() {
     let source = file("crates/steward-core/src/fail.rs");

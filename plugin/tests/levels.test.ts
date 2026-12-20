@@ -142,23 +142,18 @@ test('request_secret: declining the level stores nothing, and bad programs are r
   expect(callsOf(w, 'add')).toEqual([])
 })
 
-test('update_secret: Claude may make the level stricter in the same dialog; the person can keep the level instead', async ($, on) => {
+test('update_secret: Claude may make the level stricter; the question is about the level only, and a no changes nothing', async ($, on) => {
   const w = world(on)
   await $.session.start(START)
+  w.askAnswer = 'Keep the level'
+  expect(textOf(await callTool($, 'update_secret', { name: GH, level: 'always' }))).toContain('did not approve')
+  expect(callsOf(w, 'edit')).toEqual([])
+  w.askAnswer = 'approve'
   const r = await callTool($, 'update_secret', { name: GH, level: 'always' })
-  expect(w.asks[0]!.options).toEqual([`Keep ${GH} as is`, `Change ${GH}, level always ask (Claude proposes)`, `Change ${GH}, keep level no prompt`, `Change ${GH}, level once per session`])
-  expect(w.asks[0]!.question).toContain('level no prompt -> always ask (from Claude)')
-  // `approve` is the second option: the level Claude proposed.
-  expect(secretsOf(w).find(s => s.name === GH)!.level).toBe('always')
+  expect(w.asks[1]!.options).toEqual(['Keep the level', 'Change the level'])
+  expect(w.asks[1]!.question).toBe(`Claude asks: change when ${GH} asks for your touch?\n\nNow: no prompt: commands run with no touch\nAfter: always ask: every command waits for your touch`)
   expect(callsOf(w, 'edit')).toEqual([{ op: 'edit', name: GH, by: 'agent', level: 'always' }])
   expect(textOf(r)).toBe(`updated ${GH} (level: always ask). ${HINT}`)
-  // The person picks another level than the one proposed.
-  w.helper.secrets = [secret(GH, 'GitHub token for gh')]
-  w.askAnswer = `Change ${GH}, level once per session`
-  expect(textOf(await callTool($, 'update_secret', { name: GH, level: 'always' }))).toBe(`updated ${GH} (level: once per session). ${HINT}`)
-  expect(secretsOf(w)[0]!.level).toBe('session')
-  // Keeping the level changes nothing in the helper.
-  w.askAnswer = `Change ${GH}, keep level once per session`
   await callTool($, 'update_secret', { name: GH, description: 'again' })
   expect(callsOf(w, 'edit').at(-1)).toEqual({ op: 'edit', name: GH, by: 'agent', description: 'again' })
 })
@@ -180,7 +175,7 @@ test('update_secret: a weaker level, or a wider program list, from Claude is ref
   w.helper.secrets = [{ ...secret(GH, 'GitHub token for gh'), programs: ['psql', 'curl'] }]
   await callTool($, 'update_secret', { name: GH, programs: ['psql'] })
   expect(secretsOf(w)[0]!.programs).toEqual(['psql'])
-  expect(w.asks[0]!.question).toContain('programs psql, curl -> psql')
+  expect(w.asks[0]!.question).toContain('Now: only with psql, curl\nAfter: only with psql')
 })
 
 test('/secret level and /secret programs are the person\'s alone, confirm, and tell the model', async ($, on) => {
@@ -189,36 +184,35 @@ test('/secret level and /secret programs are the person\'s alone, confirm, and t
   expect((await slashFrom($, `level ${GH} open`, { kind: 'plugin' })).text).toContain('only the person')
   expect((await slashFrom($, `programs ${GH} psql`, { kind: 'plugin' })).text).toContain('only the person')
   expect(w.asks).toEqual([])
-  w.askAnswer = `Keep ${GH} as is`
-  expect((await slash($, `level ${GH} no-prompt`)).text).toBe('Nothing changed.')
+  w.askAnswer = 'Keep the level'
+  expect((await slash($, `level ${GH} no-prompt`)).text).toBe('Nothing changed: you kept it as it was.')
   w.askAnswer = 'approve'
   const r = await slash($, `level ${GH} once`)
-  expect(w.asks[1]!.question).toBe(`You asked to change ${GH} (home ${ROOT}): level always ask -> once per session. Go ahead?`)
-  expect(w.asks[1]!.options).toEqual([`Keep ${GH} as is`, `Change ${GH}`])
+  expect(w.asks[1]!.question).toContain(`Change when ${GH} asks for your touch?\n\nNow: always ask`)
   expect(callsOf(w, 'edit').at(-1)).toEqual({ op: 'edit', name: GH, by: 'person', level: 'session' })
   expect(r.text).toContain('once per session')
   expect(notes(w).join()).toContain(`updated ${GH} (level: once per session)`)
   expect((await slash($, `level ${GH} once`)).text).toContain('already')
+  const asked = w.asks.length
+  expect((await slash($, `level ${GH}`)).text).toContain(`/secret level ${GH} always`)
+  expect((await slash($, `programs ${GH}`)).text).toContain(`Any program may use ${GH}.`)
+  expect(w.asks.length).toBe(asked)
   expect((await slash($, `level ${GH} sometimes`)).text).toContain('usage')
   await slash($, `programs ${GH} psql /usr/bin/curl`)
   expect(secretsOf(w)[0]!.programs).toEqual(['psql', '/usr/bin/curl'])
-  expect(w.asks.at(-1)!.options).toEqual([`Keep ${GH} as is`, `Change ${GH}, keep level once per session`, `Change ${GH}, level no prompt`, `Change ${GH}, level always ask`])
-  w.askAnswer = 'approve'
+  expect(w.asks.at(-1)!.options).toEqual(['Keep the programs as they are', 'Allow only the new list'])
+  expect((await slash($, `programs ${GH}`)).text).toContain(`/secret programs ${GH} any`)
+  // A touch declined in the window says so: the person did not keep it in the chat.
+  w.helper.fail = { edit: 'declined' }
+  expect((await slash($, `programs ${GH} any`)).text).toBe('Nothing changed: the touch was declined.')
+  w.helper.fail = { edit: 'timeout' }
+  expect((await slash($, `programs ${GH} any`)).text).toBe('Nothing changed: nobody answered in time.')
+  w.helper.fail = {}
   await slash($, `programs ${GH} any`)
+  expect(w.asks.at(-1)!.options).toEqual(['Keep the programs as they are', 'Let any program use it'])
   expect(secretsOf(w)[0]!.programs).toEqual([])
   expect((await slash($, `programs ${GH} a b c d e f g h i`)).text).toContain('limit')
   expect(((await slash($, `programs ${GH} 'rm -rf'`)).text ?? '').length).toBeGreaterThan(0)
-})
-
-test('/secret edit by the person offers every level, not only stricter ones', async ($, on) => {
-  const w = world(on, { secrets: [{ ...secret(GH, 'GitHub token for gh'), level: 'always' }] })
-  await $.session.start(START)
-  w.askAnswer = 'reject'
-  await slash($, `edit ${GH} new words`)
-  expect(w.asks[0]!.options).toEqual([`Keep ${GH} as is`, `Change ${GH}, keep level always ask`, `Change ${GH}, level no prompt`, `Change ${GH}, level once per session`])
-  w.askAnswer = `Change ${GH}, level no prompt`
-  await slash($, `edit ${GH} new words`)
-  expect(callsOf(w, 'edit').at(-1)).toEqual({ op: 'edit', name: GH, by: 'person', description: 'new words', level: 'open' })
 })
 
 test('list_secrets, /secret list, the prompt section and the brief show the level in words and the programs', async ($, on) => {

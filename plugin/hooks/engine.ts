@@ -90,7 +90,6 @@ export async function twice<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-export const NOTHING = 'Nothing changed.'
 /** What the whole session shares: the plugin's options, and whether a person can answer. */
 export const session: { config: Config; isInteractive: boolean } = { config: DEFAULTS, isInteractive: true }
 

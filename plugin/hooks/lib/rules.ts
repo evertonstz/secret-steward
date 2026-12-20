@@ -228,7 +228,7 @@ export const REFUSALS_BEFORE_STOP = 3
 
 const bringToPerson = (what: string, canAllow: boolean): string =>
   canAllow
-    ? `Tell the person in chat that ${what}; they can type /secret allow to let that one command run once.`
+    ? `Tell the person in chat that ${what}; they can type /secret run-once to let that one command run once.`
     : `Report in your final answer that ${what}; nobody can answer here, so do not retry.`
 
 export const ruleSentence = (r: RuleRef): string => `rule ${r.id} of ${r.name}: "${visible(r.text)}"`
@@ -250,7 +250,7 @@ export function secretBrief(s: Briefed): string {
   return `${s.name}: ${description}${/[.!?]$/.test(description) ? '' : '.'}${level}${programs}${list === '' ? '' : ` Its rules: ${list}.`}`
 }
 
-/** `streak` counts this refusal and the ones before it with no other check between. `canAllow`: false in a session nobody can type in, where `/secret allow` has no one to type it. The second refusal in a row adds each named secret's description and rules (D33). */
+/** `streak` counts this refusal and the ones before it with no other check between. `canAllow`: false in a session nobody can type in, where `/secret run-once` has no one to type it. The second refusal in a row adds each named secret's description and rules (D33). */
 export function refusalReason(r: Refusal, streak: number, canAllow = true, secrets: readonly Briefed[] = []): string {
   const text = refusalText(r, streak, canAllow)
   return streak === 2 ? `${text}${secrets.map(s => ` ${secretBrief(s)}`).join('')}` : text

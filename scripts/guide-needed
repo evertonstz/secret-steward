@@ -1,0 +1,42 @@
+#!/bin/sh
+# A feat or a fix that changes what people use must change the guide, or say in its message why it need not:
+#   Guide: <reason>
+# Usage: guide-needed <commit message file> < <list of changed files>. The commit-msg hook runs it; `--check` tests it.
+set -eu
+
+needed() { # needed <message file>; the changed files on stdin
+  head -n1 "$1" | grep -qE '^(feat|fix)(\([a-z0-9._/-]+\))?!?: ' || return 1
+  changed="$(cat)"
+  printf '%s\n' "$changed" | grep -qE '^(plugin/hooks/|crates/[^/]+/(src|swift)/)' || return 1
+  printf '%s\n' "$changed" | grep -qx 'plugin/guide/guide.md' && return 1
+  ! grep -qE '^Guide: .*[^[:space:]]' "$1"
+}
+
+if [ "${1:-}" = --check ]; then
+  dir="$(mktemp -d)"
+  trap 'rm -r "$dir"' EXIT
+  failed=0
+  try() { # try <yes|no> <message> <files>
+    printf '%b' "$2" > "$dir/message"
+    if printf '%b' "$3" | needed "$dir/message"; then got=yes; else got=no; fi
+    [ "$got" = "$1" ] || { echo "guide-needed: $got instead of $1: $2" >&2; failed=1; }
+  }
+  try yes 'feat(plugin): x\n' 'plugin/hooks/slash.ts\n'
+  try yes 'fix: x\n' 'README.md\ncrates/steward-core/src/plain.rs\n'
+  try yes 'feat(mac)!: x\n' 'crates/steward-mac/swift/Cover.swift\n'
+  try yes 'feat: x\n\nGuide:\n' 'plugin/hooks/slash.ts\n'
+  try no 'feat(plugin): x\n' 'plugin/hooks/slash.ts\nplugin/guide/guide.md\n'
+  try no 'fix: x\n\nGuide: the same for people, the store saves faster\n' 'crates/steward-store/src/lib.rs\n'
+  try no 'refactor: x\n' 'plugin/hooks/slash.ts\n'
+  try no 'fix(ci): x\n' '.github/workflows/ci.yml\n'
+  try no 'feat: x\n' 'plugin/tests/a.test.ts\n'
+  [ "$failed" = 0 ] || exit 1
+  echo "guide-needed: ok"
+  exit 0
+fi
+
+if needed "$1"; then
+  echo "guide-needed: this $(head -n1 "$1" | cut -d: -f1) changes the program or the plugin, and not plugin/guide/guide.md." >&2
+  echo "Bring the guide up to date, or add a line to the message: Guide: <why nothing changes for people>" >&2
+  exit 1
+fi

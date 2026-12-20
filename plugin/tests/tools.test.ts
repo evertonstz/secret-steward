@@ -30,7 +30,7 @@ test('request_secret asks first, the safe option first; "Don\'t add" opens no pa
   const r = await request($, { base_name: 'stripe_key', description: 'Stripe test key for the billing service' })
   expect(w.asks.length).toBe(1)
   expect(w.asks[0]!.options).toEqual(["Don't add", 'Type the value'])
-  expect(w.asks[0]!.question).toMatch(/^Claude asks for a new secret: STRIPE_KEY_[a-z0-9]{6}\n\nWhat it is: "Stripe test key for the billing service"\nOnly with: any program\n\nClaude wrote all of this\. Type its value now\?$/)
+  expect(w.asks[0]!.question).toMatch(/^Claude asks: add the secret STRIPE_KEY_[a-z0-9]{6}\?\n\nWhat it is: "Stripe test key for the billing service"\nOnly with: any program\n\nClaude wrote all of this\. If you add it, you type its value next\.$/)
   expect(typingCalls(w)).toBe(0)
   expect(secretsOf(w).length).toBe(before)
   expect(textOf(r).toLowerCase()).toContain('cancel')
@@ -113,8 +113,8 @@ test('update_secret with a description only: the dialog, the store, the delta, n
   const w = world(on)
   await $.session.start(START)
   const r = await callTool($, 'update_secret', { name: GH, description: 'GitHub token, read only' })
-  expect(w.asks[0]!.options).toEqual([`Keep ${GH} as is`, `Change ${GH}, keep level no prompt`, `Change ${GH}, level once per session`, `Change ${GH}, level always ask`])
-  expect(w.asks[0]!.question).toBe(`Claude asks to change ${GH} (home ${ROOT}): description "GitHub token for gh" -> "GitHub token, read only" (from Claude); the level is no prompt: keep it or change it. Go ahead?`)
+  expect(w.asks[0]!.options).toEqual(['Keep the description', 'Use the new description'])
+  expect(w.asks[0]!.question).toBe(`Claude asks: change the description of ${GH}?\n\nNow: "GitHub token for gh"\nAfter: "GitHub token, read only" (from Claude)`)
   expect(callsOf(w, 'edit')).toEqual([{ op: 'edit', name: GH, by: 'agent', description: 'GitHub token, read only' }])
   expect(secretsOf(w).find(s => s.name === GH)!.description).toBe('GitHub token, read only')
   expect(typeof r.result).toBe('string')
@@ -128,7 +128,7 @@ test('update_secret with a description only: the dialog, the store, the delta, n
 test('update_secret denied or dismissed changes nothing; a bad description is refused before any dialog', async ($, on) => {
   const w = world(on)
   await $.session.start(START)
-  w.askAnswer = `Keep ${GH} as is`
+  w.askAnswer = 'Keep the description'
   expect(textOf(await callTool($, 'update_secret', { name: GH, description: 'other' }))).toBe(DENIED)
   w.askAnswer = 'reject'
   expect(textOf(await callTool($, 'update_secret', { name: GH, description: 'other' }))).toBe(DENIED)
@@ -143,12 +143,12 @@ test('update_secret denied or dismissed changes nothing; a bad description is re
   expect(w.asks.length).toBe(asked)
 })
 
-test('update_secret with new_value: the helper takes the value under the same name, after one dialog that also offers the level', async ($, on) => {
+test('update_secret with new_value: the helper takes the value under the same name, after one question', async ($, on) => {
   const w = world(on)
   await $.session.start(START)
   const r = await typeInto($, w, callTool($, 'update_secret', { name: GH, new_value: true }), FAKE_NEW)
-  expect(w.asks[0]!.question).toBe(`Claude asks to change ${GH} (home ${ROOT}): the value will be replaced, you type the new one; the level is no prompt: keep it or change it. Go ahead?`)
-  expect(w.asks[0]!.options).toEqual([`Keep ${GH} as is`, `Change ${GH}, keep level no prompt`, `Change ${GH}, level once per session`, `Change ${GH}, level always ask`])
+  expect(w.asks[0]!.question).toBe(`Claude asks: type a new value for ${GH}?\n\nAfter: the value stored now is gone`)
+  expect(w.asks[0]!.options).toEqual(['Keep the value', 'Type a new value'])
   expect(callsOf(w, 'set_value')).toMatchObject([{ name: GH, by: 'agent', timeoutSec: 300 }])
   expect(callsOf(w, 'edit')).toEqual([])
   expect(textOf(r)).toBe(`updated ${GH} (value). ${HINT}`)
@@ -161,7 +161,7 @@ test('update_secret with both: a window nobody answers leaves the description un
   w.helper.typing = 'timeout'
   await $.session.start(START)
   const r = await callTool($, 'update_secret', { name: GH, description: 'a new description', new_value: true })
-  expect(w.asks[0]!.question).toContain('description "GitHub token for gh" -> "a new description" (from Claude); the value will be replaced')
+  expect(w.asks[0]!.question).toContain('After, description: "a new description" (from Claude)\nAfter, value: the value stored now is gone')
   expect(callsOf(w, 'set_value').length).toBe(1)
   expect(textOf(r)).toContain('did not answer')
   expect(secretsOf(w).find(s => s.name === GH)!.description).toBe('GitHub token for gh')
@@ -187,8 +187,8 @@ test('remove_secret approved deletes the secret in the helper, the secret and it
   const w = world(on, { grants: [{ name: GH, key: '/x', kind: 'path', at: 1 }] })
   await $.session.start(START)
   const r = await callTool($, 'remove_secret', { name: GH })
-  expect(w.asks[0]!.options).toEqual([`Keep ${GH}`, `Delete ${GH}`])
-  expect(w.asks[0]!.question).toBe(`Claude asks to delete ${GH} ("GitHub token for gh"). Its value is deleted from the helper's store and cannot be recovered. Go ahead?`)
+  expect(w.asks[0]!.options).toEqual(['Keep the secret', 'Delete the secret and its value'])
+  expect(w.asks[0]!.question).toBe(`Claude asks: delete ${GH} and its value?\n\nWhat it is: "GitHub token for gh"\nAfter: the value cannot be recovered`)
   expect(callsOf(w, 'remove')).toEqual([{ op: 'remove', name: GH }])
   expect(secretsOf(w).map(s => s.name)).toEqual([AWS])
   expect(grantsOf(w)).toEqual([])
@@ -201,7 +201,7 @@ test('remove_secret approved deletes the secret in the helper, the secret and it
 test('remove_secret denied runs nothing', async ($, on) => {
   const w = world(on)
   await $.session.start(START)
-  w.askAnswer = `Keep ${GH}`
+  w.askAnswer = 'Keep the secret'
   expect(textOf(await callTool($, 'remove_secret', { name: GH }))).toBe(DENIED)
   w.askAnswer = 'reject'
   expect(textOf(await callTool($, 'remove_secret', { name: GH }))).toBe(DENIED)
@@ -223,7 +223,7 @@ test('request_grant: the safe option first; this folder and the whole repo store
   await $.session.start(START)
   const r = await callTool($, 'request_grant', { name: AWS })
   expect(w.asks[0]!.options).toEqual(["Don't allow", 'Allow in this folder', 'Allow in all worktrees of this repo'])
-  expect(w.asks[0]!.question).toBe(`Claude asks to use ${AWS} ("AWS key", added in /elsewhere) in ${ROOT}. Go ahead?`)
+  expect(w.asks[0]!.question).toBe(`Claude asks: allow ${AWS} here?\n\nWhat it is: "AWS key"\nAdded in: /elsewhere\nThis folder: ${ROOT}\nThis repo: ${MAIN} and all its worktrees`)
   expect(grantsOf(w)).toMatchObject([{ name: AWS, key: ROOT, kind: 'path' }])
   expect(typeof r.result).toBe('string')
   expect(textOf(r)).toBe(`${AWS} is now usable here. ${HINT}`)
@@ -255,7 +255,7 @@ test('the Bash grant dialog lists the safe option first, and an approval tells t
   await $.session.start(START)
   await bashCall($, `aws s3 ls # $${AWS}`)
   expect(w.asks[0]!.options[0]).toBe("Don't allow")
-  expect(w.asks[0]!.question).toBe(`Claude asks to use ${AWS} ("AWS key", added in /elsewhere) in ${ROOT}. Go ahead?`)
+  expect(w.asks[0]!.question).toBe(`Claude asks: allow ${AWS} here?\n\nWhat it is: "AWS key"\nAdded in: /elsewhere\nThis folder: ${ROOT}\nThis repo: ${MAIN} and all its worktrees`)
   const rows = notes(w)
   expect(rows.length).toBe(1)
   expect(rows[0]).toContain(`${AWS} is now usable here. ${HINT}`)

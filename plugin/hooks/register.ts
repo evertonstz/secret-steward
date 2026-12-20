@@ -33,7 +33,7 @@ async function start($: $): Promise<void> {
     }
   }
   try {
-    await $.command.register({ name: 'secret', description: 'secret-steward: add, list, rules, rule, level, programs, allow, edit, set, grant, revoke, rm, log (never prints a value)' })
+    await $.command.register({ name: 'secret', description: 'Your stored secrets: add, see and limit them (never shows a value)', argumentHint: 'list | add | level | programs | rule | help' })
   } catch (error) {
     logQuietly($, `command registration failed: ${message(error)}`)
   }
