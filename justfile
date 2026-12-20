@@ -20,9 +20,10 @@ test-program:
     cargo build -p secret-steward --examples
     cargo test -p secret-steward --test program
 
-# As Homebrew builds it. A release links other things than a test build does.
+# As Homebrew builds it: a release links other things than a test build does, and the build runs in a sandbox.
 release-build:
-    cargo build --release --locked -p secret-steward -p steward-checker
+    touch crates/steward-mac/build.rs
+    sandbox-exec -p '(version 1)(allow default)' cargo build --release --locked -p secret-steward -p steward-checker
 
 # Only the rules of architecture.toml, and what Rust and TypeScript must both say.
 layers:

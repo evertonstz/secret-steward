@@ -47,6 +47,9 @@ fn main() -> Result<(), String> {
                 "-swift-version",
                 "5",
                 "-warnings-as-errors",
+                // SwiftUI's macros run in a helper that the compiler puts in a sandbox of its own. Homebrew builds in one
+                // already, and macOS allows none inside another.
+                "-disable-sandbox",
                 "-module-name",
                 "StewardMac",
                 "-sdk",
