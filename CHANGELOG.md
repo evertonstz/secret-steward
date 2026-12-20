@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.0 (2026-12-20)
+
+Everything that asks you something is now one window of the helper. The chat asks nothing any more.
+
+What you see:
+- One question for each thing, never two. A new secret is one window: what Claude proposes, a tick for each rule, the level and the value.
+- Some questions need only a click now: a stricter level, a new rule, a risky command with a secret that is open. What opens a protected secret, loosens a limit or cannot be undone still needs your touch. A no is one click, or Escape.
+- You can type what Claude should do instead, in the window.
+- A window closes a minute after you last did something in it.
+- `/secret`, or `secret-steward` in a terminal, opens a window with all your secrets, to see and change them.
+- `secret-steward log` in a terminal shows the last 200 commands that used a secret. It needs a touch and refuses inside Claude Code. It replaces `/secret log`.
+
+What checks your commands:
+- The helper checks every command itself, also one from another program. Until now only commands that came through the plugin were checked.
+- The checks use your own installed Claude Code, started with nothing but our question. The key for Jev is typed in the window (`/secret checker key`); the plugin's settings and `TYPESAFE_API_KEY` no longer count.
+- Programs of your own can check commands too: `/secret checker add`.
+- The scripts a command runs are read for every secret, not only for one with rules.
+
+After the update, type `/reload-plugins` in each open session. If you used Jev, type its key again with `/secret checker key` and remove the old one from your settings: nothing reads it there any more. The same goes for the old decision log, which stays in the plugin's data and holds no values.
+
 ## 0.4.0 (2026-12-20)
 
 - Each question is about one change. Changing the programs, the description or the value no longer offers a new level too. A question shows what is set now and after it, and each option says what it does.
