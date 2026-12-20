@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 (2026-12-20)
+
+- When Claude asks for a new secret, the request is a box with a line for each field and space between the rules, not one paragraph. It stays until you have answered. The question about the level is shorter.
+- Claude is told to say each thing once, and not to repeat the programs or the level in the description or a rule.
+- A session that still runs an older plugin than the installed helper says so once the two no longer understand each other, and asks for `/reload-plugins`. Until now it asked for `setup`, which would not help.
+
 ## 0.2.1 (2026-12-19)
 
 - Fix: saving a change no longer reads the store first. Since 0.2.0 that read could open a Keychain password box right after your touch.
