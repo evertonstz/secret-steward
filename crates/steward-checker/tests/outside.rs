@@ -115,6 +115,8 @@ fn a_checker_that_never_ends_is_late() {
     assert!(began.elapsed() < Duration::from_secs(24));
 }
 
+/// The signature is checked with a program of macOS.
+#[cfg(target_os = "macos")]
 #[test]
 fn without_claude_code_it_says_so() {
     let f = Folder::new("none");
