@@ -28,6 +28,8 @@ struct Shown: Decodable {
 
 typealias Act = @convention(c) (UnsafePointer<UInt8>, Int) -> Void
 
+// A row is known by its id and never by `.tag`: that needs a part of Apple's compiler library which Rust does not link.
+private let kinds = [("block", "Refuses"), ("ask", "Asks")]
 private let levels = [("open", "No prompt"), ("session", "Once per session"), ("always", "Always ask")]
 private let means = [
   "open": "Commands run with no touch", "session": "One touch, then it stays open for the session",
@@ -115,11 +117,11 @@ private struct BrowserView: View {
             VStack(alignment: .leading, spacing: 2) {
               Text(verbatim: s.name).font(.system(.body, design: .monospaced)).lineLimit(1).truncationMode(.middle)
               Text(levels.first { $0.0 == s.level }?.1 ?? s.level).font(.caption).foregroundStyle(.secondary)
-            }.tag(s.name)
+            }
           }
           if model.shown.secrets.isEmpty { Text("None yet").foregroundStyle(.secondary) }
         }
-        Section("Checks") { Text("What checks a command").tag(Self.checks) }
+        Section("Checks") { ForEach([Self.checks], id: \.self) { _ in Text("What checks a command") } }
       }
       .listStyle(.sidebar)
       .safeAreaInset(edge: .bottom) {
@@ -176,7 +178,7 @@ private struct SecretView: View {
       Section("When it asks for your touch") {
         // What is set changes only when the answer comes back: the picker shows what is, not what was pressed.
         Picker("Level", selection: Binding(get: { secret.level }, set: { if $0 != secret.level { model.change("edit", secret.name, ["level": $0]) } })) {
-          ForEach(levels, id: \.0) { Text($0.1).tag($0.0) }
+          ForEach(levels, id: \.0) { Text($0.1) }
         }
         Text(means[secret.level] ?? "").font(.caption).foregroundStyle(.secondary)
       }
@@ -192,8 +194,7 @@ private struct SecretView: View {
             Text(verbatim: r.by == "agent" ? "\(r.text)  (Claude's words)" : r.text)
             Spacer()
             Picker("Kind", selection: Binding(get: { r.kind }, set: { if $0 != r.kind { model.change("rule_kind", secret.name, ["id": r.id, "kind": $0]) } })) {
-              Text("Refuses").tag("block")
-              Text("Asks").tag("ask")
+              ForEach(kinds, id: \.0) { Text($0.1) }
             }.labelsHidden().fixedSize()
             Button("Delete…") { model.change("rule_remove", secret.name, ["id": r.id]) }
           }
@@ -201,8 +202,7 @@ private struct SecretView: View {
         HStack {
           TextField("New rule", text: $rule, prompt: Text("what must not happen"))
           Picker("Kind", selection: $kind) {
-            Text("Refuses").tag("block")
-            Text("Asks").tag("ask")
+            ForEach(kinds, id: \.0) { Text($0.1) }
           }.labelsHidden().fixedSize()
           Button("Add") { model.change("rule_add", secret.name, ["kind": kind, "text": rule]) }.disabled(rule.isEmpty)
         }

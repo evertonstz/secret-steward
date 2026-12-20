@@ -14,7 +14,8 @@ pub const U: char = '\0';
 /// Text inside text (`$(...)`, a subshell, a function body, `bash -c`) is read this deep. The command is untrusted, and
 /// every level takes a piece of the stack.
 const DEPTH_MAX: usize = 48;
-/// How many characters are read in all, text inside text counted again each time.
+/// How many characters are read and built in all: text inside text counts again each time, and so does a variable each
+/// time it is used.
 const READ_MAX: usize = 2_000_000;
 
 /// What a body (a loop, an `if`, a `case`, the commands after `&&` or `||`) may have changed.
@@ -36,7 +37,10 @@ pub trait Policy {
 
 #[derive(Debug, Default)]
 pub struct Shell {
+    /// Empty: not known, also once the command sets it.
     home: String,
+    /// With `CDPATH`, `cd sub` can go to another folder than the one below this one.
+    has_cdpath: bool,
     pub vars: BTreeMap<String, String>,
     pub cwd: Option<String>,
     frames: Vec<Frame>,
@@ -361,6 +365,19 @@ impl Shell {
         }
     }
 
+    /// The path of a file to open, when all of it is known. A `..` stays: after a folder that is a link the system goes up
+    /// from where the link leads, which no text tells.
+    pub fn file(&self, word: &str) -> Option<String> {
+        let path = self.absolute(word)?;
+        if !word.split('/').any(|part| part == "..") {
+            return Some(path);
+        }
+        if word.starts_with('/') {
+            return Some(word.to_owned());
+        }
+        self.cwd.as_ref().map(|cwd| format!("{cwd}/{word}"))
+    }
+
     /// The absolute path of a word, when all of it is known.
     pub fn absolute(&self, word: &str) -> Option<String> {
         if word.is_empty() || word.contains(U) {
@@ -416,6 +433,10 @@ impl Shell {
     }
 
     fn note_var(&mut self, name: &str) {
+        if name == "HOME" {
+            self.home.clear();
+        }
+        self.has_cdpath |= name == "CDPATH";
         self.note(|f| {
             f.vars.insert(name.to_owned());
         });
@@ -426,9 +447,16 @@ impl Shell {
         self.note_var(name);
     }
 
-    fn known(&self, name: &str) -> String {
+    fn known(&mut self, name: &str) -> String {
         match self.vars.get(name) {
-            Some(value) => value.clone(),
+            Some(value) => {
+                self.read += value.len();
+                if self.read > READ_MAX {
+                    self.gave_up = true;
+                    return U.to_string();
+                }
+                value.clone()
+            }
             None if name == "HOME" && !self.home.is_empty() => self.home.clone(),
             None => U.to_string(),
         }
@@ -554,6 +582,13 @@ impl Shell {
         in_subst: bool,
         no_effect: bool,
     ) {
+        // Also in front of one program, which may be a shell. The words of this command are read already.
+        for w in all {
+            if w.starts_with("HOME=") {
+                self.home.clear();
+            }
+            self.has_cdpath |= w.starts_with("CDPATH=");
+        }
         let Some(kept) = self.control(all) else {
             return;
         };
@@ -578,7 +613,11 @@ impl Shell {
                 // `cd old new` (zsh) goes to a folder the text does not name, and bash refuses it.
                 self.cwd = match (args.first(), plain.as_slice()) {
                     (None, _) => (!self.home.is_empty()).then(|| self.home.clone()),
-                    (Some(a), [folder]) if a != "-" => self.absolute(folder),
+                    (Some(a), [folder])
+                        if a != "-" && (!self.has_cdpath || folder.starts_with(['/', '.'])) =>
+                    {
+                        self.absolute(folder)
+                    }
                     _ => None,
                 };
                 self.note(|f| f.cd = true);

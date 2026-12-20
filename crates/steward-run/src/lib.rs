@@ -22,7 +22,10 @@ use steward_core::{
 /// After the command ended, how long a program it left behind may still write to our output.
 const LEFTOVER: Duration = Duration::from_millis(500);
 /// Variables that make a shell or the loader run something else, or a `cd` go somewhere else, than the command says.
-const DROPPED: [&str; 10] = [
+const DROPPED: [&str; 13] = [
+    "PS4",
+    "NULLCMD",
+    "READNULLCMD",
     "CDPATH",
     "FPATH",
     "SHELLOPTS",

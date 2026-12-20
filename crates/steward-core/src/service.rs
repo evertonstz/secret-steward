@@ -15,8 +15,8 @@ use crate::{
     check::{Looked, Refusal, Verdict},
     log::{LogEntry, Outcome},
     model::{
-        Data, Entry, Grant, GrantKind, Key, Level, Meta, Rule, RuleKind, Session, View, Who,
-        Workspace,
+        Checkers, Data, Entry, Grant, GrantKind, Key, Level, Meta, Rule, RuleKind, STORE_VERSION,
+        STORE_VERSION_BEFORE_CHECKERS, Session, View, Who, Workspace,
     },
     open::OpenValues,
     plain::{self, PlainCall},
@@ -202,6 +202,12 @@ impl Service {
         let mut state = lock(&self.state);
         let mut data = self.loaded(&mut state)?.clone();
         let out = change(&mut data)?;
+        // A version from before the checkers would drop them without a word. It refuses a higher number instead.
+        data.version = if data.checkers == Checkers::default() {
+            STORE_VERSION_BEFORE_CHECKERS
+        } else {
+            STORE_VERSION
+        };
         self.ports
             .store
             .save(&data)
@@ -432,6 +438,7 @@ impl Service {
         let mut is_shown = is_fine;
 
         let mut values = Vec::new();
+        let mut to_keep = Vec::new();
         let mut command = ask.command.clone();
         for entry in &entries {
             let name = &entry.meta.name;
@@ -463,8 +470,7 @@ impl Service {
             let locks = self.locks();
             let value = Arc::new(seal::open_locked(name, &entry.sealed, &locks, approval)?);
             if let Some(s) = keeper {
-                let now = self.now();
-                lock(&self.state).open.put(s, name, Arc::clone(&value), now);
+                to_keep.push((s, name.clone(), Arc::clone(&value)));
             }
             values.push((name.clone(), value));
         }
@@ -481,6 +487,10 @@ impl Service {
             ));
         }
         self.still_holds(&entries, ask)?;
+        let now = self.now();
+        for (session, name, value) in to_keep {
+            lock(&self.state).open.put(session, &name, value, now);
+        }
         Ok(Run {
             command,
             plain,
@@ -492,7 +502,8 @@ impl Service {
     fn still_holds(&self, entries: &[Entry], ask: &RunAsk) -> Result<(), Fail> {
         let data = self.data()?;
         let holds = |e: &Entry| {
-            data.entry(&e.meta.name).is_ok_and(|now| now.meta == e.meta)
+            // The value too: an old one must not run, and must not stay open.
+            data.entry(&e.meta.name).is_ok_and(|now| now == e)
                 && policy::is_usable(&e.meta, &data.grants, &ask.workspace)
         };
         if entries.iter().all(holds) {
@@ -802,7 +813,7 @@ impl Service {
         })
     }
 
-    /// The person's own new rule asks nothing: it can only make the secret stricter.
+    /// Also the person's own rule asks: its text reaches Claude and the checks, and any program can say it is the person's.
     pub fn rule_add(
         &self,
         name: &str,

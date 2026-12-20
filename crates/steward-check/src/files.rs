@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     case::File,
-    shell::{Policy, Shell, U, basename, meta_includes},
+    shell::{Policy, Shell, U, basename, meta_includes, normalise},
 };
 
 pub const FILE_MAX: usize = 16_000;
@@ -399,9 +399,9 @@ fn known(word: &str, shell: &Shell) -> String {
 
 impl Policy for Facts {
     fn read(&mut self, word: &str, shell: &Shell) {
-        match shell.absolute(word) {
+        match shell.file(word) {
             Some(p) if is_source_path(&p) => {
-                let is_stale = is_under(&p, &self.dirty);
+                let is_stale = is_under(&normalise(&p), &self.dirty);
                 self.refs.push((p, is_stale));
             }
             // A source file for sure, but in a folder or under a name that only the run knows.
@@ -495,7 +495,7 @@ pub fn plan(command: &str, cwd: &str, home: &str) -> Vec<Planned> {
     shell.scan(&src, &mut facts, false);
     let mut found: Vec<(String, bool)> = Vec::new();
     for (path, is_stale) in facts.refs {
-        let is_stale = is_stale || is_under(&path, &facts.writes);
+        let is_stale = is_stale || is_under(&normalise(&path), &facts.writes);
         match found.iter_mut().find(|(p, _)| *p == path) {
             Some(known) => known.1 |= is_stale,
             None => found.push((path, is_stale)),

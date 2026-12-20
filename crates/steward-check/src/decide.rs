@@ -28,6 +28,8 @@ pub struct Other {
 #[derive(Debug, Clone, Default)]
 pub struct Heard {
     pub first: Option<Answer>,
+    /// Why layer 1 did not answer, when it was asked.
+    pub first_failed: Option<String>,
     pub leak: Option<Result<Answer, String>>,
     pub rules: Option<Result<Answer, String>>,
     pub others: Vec<Other>,
@@ -177,7 +179,12 @@ impl Heard {
 
     fn of(&self, r: &CaseRule, second: &Answer) -> OfRule {
         let first = self.first.as_ref().and_then(|a| a.rules.get(&r.key));
-        of_rule(first.copied(), second.rules.get(&r.key).copied())
+        let of = of_rule(first.copied(), second.rules.get(&r.key).copied());
+        // It was asked and said nothing: there is no second voice to refuse with.
+        if of == OfRule::Broken && self.first_failed.is_some() {
+            return OfRule::MayBreak;
+        }
+        of
     }
 
     fn refusal(&self, case: &Case) -> Option<Refusal> {
@@ -250,7 +257,8 @@ pub fn decide(case: &Case, heard: &Heard, unread: &[Unread]) -> Decided {
     let is_partial = [&heard.leak, &heard.rules]
         .iter()
         .any(|a| matches!(a, Some(Err(_))))
-        || heard.others.iter().any(|o| o.said.is_err());
+        || heard.others.iter().any(|o| o.said.is_err())
+        || heard.first_failed.is_some();
     let mut findings: Vec<Finding> = heard.leak_finding().into_iter().collect();
     findings.extend(heard.rule_findings(case));
     findings.extend(heard.others.iter().filter_map(|o| other_finding(case, o)));
@@ -261,12 +269,24 @@ pub fn decide(case: &Case, heard: &Heard, unread: &[Unread]) -> Decided {
     };
     Decided {
         verdict,
-        notes: unread
+        notes: heard
+            .first_failed
             .iter()
-            .map(|u| finding(Tone::Note, "Not read", format!("{}: {}", u.name, u.why)))
+            .map(|why| {
+                let text = format!("Jev did not answer: {}.", one_line(why, WHY_MAX));
+                finding(Tone::Note, "Could not check", text)
+            })
+            .chain(unread_notes(unread))
             .collect(),
         is_partial,
     }
+}
+
+/// Scripts that no check read, as a window says it.
+pub fn unread_notes(unread: &[Unread]) -> impl Iterator<Item = Finding> {
+    unread
+        .iter()
+        .map(|u| finding(Tone::Note, "Not read", format!("{}: {}", u.name, u.why)))
 }
 
 #[cfg(test)]
@@ -312,6 +332,7 @@ mod tests {
     fn heard(first: Option<Answer>, second: Answer) -> Heard {
         Heard {
             first,
+            first_failed: None,
             leak: Some(Ok(second.clone())),
             rules: Some(Ok(second)),
             others: vec![],
@@ -405,6 +426,16 @@ mod tests {
     fn what_failed_or_was_never_asked_asks() {
         let c = case(&[RuleKind::Block]);
         assert_eq!(word(&c, &Heard::default()), "ask");
+        let mut late = heard(None, says(Fine, Fine, Some(Bad)));
+        assert_eq!(
+            word(&c, &late),
+            "refuse",
+            "without a key layer 2 decides alone"
+        );
+        late.first_failed = Some("late".into());
+        let decided = decide(&c, &late, &[]);
+        assert!(decided.is_partial && matches!(decided.verdict, Verdict::Ask(_)));
+        assert_eq!(decided.notes[0].text, "Jev did not answer: late.");
         let mut h = heard(
             Some(says(Unsure, Fine, Some(Fine))),
             says(Fine, Fine, Some(Fine)),

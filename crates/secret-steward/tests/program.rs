@@ -1109,3 +1109,32 @@ fn a_touch_is_asked_for_with_the_scripts_that_were_not_read() {
     assert_eq!(w.tries("sh go.sh", "yes"), (true, 1));
     assert!(w.read("asked").contains("Not read"), "{}", w.read("asked"));
 }
+
+/// The hand-over to the checking program, with a stand-in for it. Its folder's name has a space, as the real one.
+#[test]
+fn the_checking_program_gets_a_job_an_empty_folder_and_no_environment() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let below = dir.path().join("with a space");
+    fs::create_dir(&below).unwrap();
+    let program = dir.path().join("checker");
+    let ask = |script: &str| {
+        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let job = serde_json::from_value(
+            json!({ "checker": { "claude": { "model": "m" } }, "topic": "leak", "home": "/h",
+            "case": { "v": 1, "command": "made up", "secrets": [], "rules": [], "files": [] } }),
+        );
+        secret_steward::looking::ask_program(&program, &below, &job.unwrap())
+    };
+    let reply = ask("grep -q 'made up' && printf '{\"answer\":{\"Ok\":{\"why\":\"%s %s %s\"}},\"sha256\":null}' \"$(ls | wc -l | tr -d ' ')\" \"$#\" \"${HOME-none}\"").unwrap();
+    assert_eq!(reply.answer.unwrap().why.unwrap(), "0 0 none");
+    for script in ["exit 1", "echo", "echo '{}'", "kill -9 $$"] {
+        assert!(ask(script).is_err(), "{script}");
+    }
+    assert_eq!(
+        fs::read_dir(&below).unwrap().count(),
+        0,
+        "a folder was left"
+    );
+}

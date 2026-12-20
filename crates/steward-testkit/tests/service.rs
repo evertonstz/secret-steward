@@ -408,8 +408,12 @@ fn checkers_come_and_go_with_a_touch() {
         s.checkers().unwrap().programs[0].trusted.as_deref(),
         Some("ab")
     );
+    // 0.4.0 knows no checkers and would drop them: it does not open this store.
+    let version = || w.store.data.lock().unwrap().version;
+    assert_eq!(version(), 2);
     w.approver.then([Yes]);
     assert_eq!(s.remove_checker("mine").unwrap().programs, []);
+    assert_eq!(version(), 1);
     assert!(s.remove_checker("mine").is_err());
 }
 
@@ -556,7 +560,7 @@ fn go_with(
 ) -> Result<(), steward_core::Fail> {
     let look = |_: &[Meta], allowed: &dyn Fn(&str) -> bool| {
         if allowed("k") {
-            Looked::allowed_once()
+            Looked::allowed_once(Vec::new())
         } else {
             looked(verdict())
         }
@@ -945,4 +949,46 @@ fn a_question_goes_to_a_place_that_can_answer_it() {
     assert_eq!((page.asked(), w.approver.asked()), (1, 0));
     let _ = service.remove(DB, Who::Person);
     assert_eq!((page.asked(), w.approver.asked()), (1, 1));
+}
+
+/// The checks and a window can take minutes. What the person limits meanwhile counts for that command too.
+#[test]
+fn a_limit_set_while_a_command_waits_stops_it() {
+    let changes: [(&str, fn(&World)); 4] = [
+        ("a rule", |w| {
+            w.service
+                .rule_add(DB, Who::Person, RuleKind::Block, "no writes")
+                .unwrap();
+        }),
+        ("a level", |w| {
+            let level = Some(Level::Always);
+            let edit = Edit {
+                level,
+                ..Edit::default()
+            };
+            w.service.edit(DB, Who::Person, edit).unwrap();
+        }),
+        ("a new value", |w| {
+            w.approver.then([YesWith("another-fake-value-987")]);
+            w.service.set_value(DB, Who::Person).unwrap();
+        }),
+        ("a removal", |w| {
+            w.service.remove(DB, Who::Person).unwrap();
+        }),
+    ];
+    for (what, change) in changes {
+        let w = World::with(Level::Open);
+        w.approver.then([Yes]);
+        let run = w.service.run(
+            &run(&[DB], "true"),
+            None,
+            |_, _| {
+                change(&w);
+                looked(Verdict::Clear)
+            },
+            |_| None,
+        );
+        assert!(run.is_err(), "{what}");
+    }
+    assert!(go(&World::with(Level::Open), None).is_ok());
 }

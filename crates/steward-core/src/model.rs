@@ -204,7 +204,9 @@ impl Checkers {
     }
 }
 
-pub const STORE_VERSION: u32 = 1;
+/// The highest one this program reads. A store without checkers keeps the lower number, so that 0.4.0 still opens it.
+pub const STORE_VERSION: u32 = 2;
+pub const STORE_VERSION_BEFORE_CHECKERS: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Data {
@@ -220,7 +222,7 @@ pub struct Data {
 impl Default for Data {
     fn default() -> Self {
         Self {
-            version: STORE_VERSION,
+            version: STORE_VERSION_BEFORE_CHECKERS,
             secrets: Vec::new(),
             grants: Vec::new(),
             checkers: Checkers::default(),

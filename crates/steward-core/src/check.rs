@@ -46,11 +46,11 @@ pub struct Looked {
 }
 
 impl Looked {
-    /// A command the person let through after a refusal (D29).
-    pub fn allowed_once() -> Self {
+    /// A command the person let through after a refusal (D29). `notes`: what no check read, for a window that opens anyway.
+    pub fn allowed_once(notes: Vec<Finding>) -> Self {
         Self {
             verdict: Verdict::Clear,
-            notes: Vec::new(),
+            notes,
             does: None,
             key: String::new(),
             is_unread: false,

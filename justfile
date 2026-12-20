@@ -20,6 +20,10 @@ test-program:
     cargo build -p secret-steward --examples
     cargo test -p secret-steward --test program
 
+# As Homebrew builds it. A release links other things than a test build does.
+release-build:
+    cargo build --release --locked -p secret-steward -p steward-checker
+
 # Only the rules of architecture.toml, and what Rust and TypeScript must both say.
 layers:
     cargo test -p secret-steward --test architecture --test languages
@@ -54,7 +58,7 @@ formula-audit:
     scripts/formula-audit
 
 # The gate. Nothing in it is skipped when a tool is missing: install what it names.
-ci: check-hooks lint test deny plugin check-docs check-guard actionlint
+ci: check-hooks lint test release-build deny plugin check-docs check-guard actionlint
 
 # Opens the real window with a fake secret and a fake command. Needs a finger or the Mac password.
 try-window:

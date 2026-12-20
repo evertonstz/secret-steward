@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn damage_and_a_newer_version_are_errors() {
         assert!(decode(b"{").is_err());
-        assert!(decode(br#"{"version":2,"secrets":[],"grants":[]}"#).is_err());
+        assert!(decode(br#"{"version":3,"secrets":[],"grants":[]}"#).is_err());
     }
 
     /// Off for the whole test program, and never on again: tests run side by side, and the end of one would let macOS ask

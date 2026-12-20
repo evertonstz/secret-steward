@@ -171,14 +171,20 @@ impl Bench {
 
     /// As the helper asks (`looking.rs`).
     fn hear(&self, case: &Case) -> Heard {
-        let first = self.key.as_ref().and_then(|key| {
+        let first = self.key.as_ref().map(|key| {
             let key = key.clone();
-            self.ask(Checker::Jev { key }, Topic::Leak, case).ok()
+            self.ask(Checker::Jev { key }, Topic::Leak, case)
         });
+        let (first, first_failed) = match first {
+            Some(Ok(a)) => (Some(a), None),
+            Some(Err(why)) => (None, Some(why)),
+            None => (None, None),
+        };
         Heard {
             leak: needs_second_look(case, first.as_ref()).then(|| self.claude(Topic::Leak, case)),
             rules: (!case.rules.is_empty()).then(|| self.claude(Topic::Rules, case)),
             first,
+            first_failed,
             others: Vec::new(),
         }
     }

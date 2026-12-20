@@ -104,7 +104,7 @@ At most 8 for each secret, one line of at most 240 characters. A **block rule** 
 A secret works in the folder where it was added and the folders below it. Anywhere else you allow it first.
 
 ### Checks
-The helper checks every command before a value opens, whoever sent it. That takes about 3 seconds; the same command with the same scripts is not checked twice. The checks get the command, your rules and the scripts it runs, never a value. They can stop a command or warn, never approve one that needs you, and they can be wrong. With Jev, a block rule refuses only when both built-in checks agree, else the window asks; without it, Claude decides alone. "A model says" in a window is a model's one-line summary of the command, and it can be wrong.
+The helper checks every command before a value opens, whoever sent it. That takes about 3 seconds; the same command with the same scripts is not checked twice, unless a check failed or you added a checker of your own. The checks get the command, your rules and the scripts it runs, never a value. They can stop a command or warn, never approve one that needs you, and they can be wrong. With Jev, a block rule refuses only when both built-in checks agree, else the window asks, also when Jev does not answer; without a key for it, Claude decides alone. "A model says" in a window is a model's one-line summary of the command, and it can be wrong.
 
 What is checked leaves your Mac: it goes to Anthropic through your Claude Code, to TypeSafe when Jev has a key, and to a program of yours when you added one.
 

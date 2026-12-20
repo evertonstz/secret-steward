@@ -17,7 +17,7 @@ use sha2::{Digest as _, Sha256};
 use steward_check::{
     case::{Answer, Case, Topic},
     claude,
-    decide::{Heard, Other, decide, needs_second_look},
+    decide::{Heard, Other, decide, needs_second_look, unread_notes},
     files::{self, FILE_BYTES_MAX, Planned, Use, cut_file, is_source_path},
     job::{Checker, Job, Reply},
 };
@@ -195,17 +195,22 @@ impl Asking<'_> {
                     (c, s.spawn(move || ask_twice(self.host, &job)))
                 })
                 .collect();
-            // Without layer 1, layer 2 decides alone (D17).
-            let first = checkers.jev_key.as_ref().and_then(|key| {
+            let asked = checkers.jev_key.as_ref().map(|key| {
                 let key = key.0.clone();
-                let job = self.job(Checker::Jev { key }, Topic::Leak);
-                ask_twice(self.host, &job).ok().map(|(answer, _)| answer)
+                ask_twice(self.host, &self.job(Checker::Jev { key }, Topic::Leak))
             });
+            // Without layer 1, layer 2 decides alone (D17).
+            let (first, first_failed) = match asked {
+                Some(Ok((answer, _))) => (Some(answer), None),
+                Some(Err(why)) => (None, Some(why)),
+                None => (None, None),
+            };
             let leak =
                 needs_second_look(self.case, first.as_ref()).then(|| self.claude(Topic::Leak));
             let gone = || "it stopped".to_owned();
             Heard {
                 first,
+                first_failed,
                 leak,
                 rules: rules.map(|t| t.join().unwrap_or_else(|_| Err(gone()))),
                 others: others
@@ -273,7 +278,7 @@ impl Looking {
             .collect();
         let key = key_of(ask, secrets, &plan, &texts, &shown, &checkers);
         if is_allowed(&key) {
-            return Looked::allowed_once();
+            return Looked::allowed_once(unread_notes(&files::unread(&plan, &shown)).collect());
         }
         // An outside checker may change at any time, and nothing here would notice: it is asked every time.
         let is_kept = checkers.programs.is_empty();
