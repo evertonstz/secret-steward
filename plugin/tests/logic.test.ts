@@ -11,7 +11,7 @@ import { appendLog, LOG_MAX, type LogEntry } from '../hooks/lib/log.js'
 import { findNames, isName, mintName } from '../hooks/lib/names.js'
 import { checkPrograms, type Grant, isUsable, isWeaker, pathCovers, type Secret, stricter, usable, widensPrograms, type Workspace } from '../hooks/lib/registry.js'
 import { assembleFiles, cutFile, FILE_MAX, FILES_MAX, NOT_SHOWN, NOT_SHOWN_MAX, NOT_SHOWN_STALE, planFiles, referencedFiles, selectFiles } from '../hooks/lib/files.js'
-import { ASK_QUESTION, boxLabel, boxRows, CARD_ROWS, type Card, cardFor, type CardView, cleanWords, commandView, countRows, deniedReason, fullQuestion, shortQuestion } from '../hooks/lib/card.js'
+import { ASK_QUESTION, boxQuestion, boxRows as box, CARD_ROWS, type Card, cardFor, type CardView, cleanWords, commandView, countRows, deniedReason, fullQuestion, shortQuestion } from '../hooks/lib/card.js'
 import { changeNote, LIST_HINT } from '../hooks/lib/changes.js'
 import { listRows, listText } from '../hooks/lib/list.js'
 import { GRANT_FOLDER, GRANT_REPO, grantDialog, KEEP_RULES, levelDialog, NO_RULES, removeDialog, revokeDialog, ruleAddDialog, updateDialog } from '../hooks/lib/dialogs.js'
@@ -1440,14 +1440,17 @@ test('both questions put the command in its own `| ` block, so a command cannot 
 const caution = { text: 'Summary by a model, may be wrong', tone: 'dim' } as const
 const OTHER = 'AWS_KEY_a1b2c3'
 
+/** The box without its empty lines: those have a test of their own. */
+const boxRows = (v: CardView) => box(v).map(({ gap: _, ...row }) => row)
+
 test('boxRows: three ask rules and a digest give the heading, a row per rule, then Does, Risk and the caution line last', () => {
   const rules = [cardRule(2, 'ask', 'first rule'), cardRule(3, 'ask', 'q'.repeat(240)), cardRule(4, 'ask', 'third rule')]
   const rows = boxRows(view({ rules, digest: { does: 'Pauses one campaign', risk: 'Changes production' } }))
   expect(rows).toEqual([
     { text: 'May break 3 rules', tone: 'danger', bold: true },
-    { label: 'Rule 2', text: 'first rule', tone: 'rule' },
-    { label: 'Rule 3', text: 'q'.repeat(240), tone: 'rule' },
-    { label: 'Rule 4', text: 'third rule', tone: 'rule' },
+    { label: '2 ask', text: 'first rule', tone: 'ask' },
+    { label: '3 ask', text: 'q'.repeat(240), tone: 'ask' },
+    { label: '4 ask', text: 'third rule', tone: 'ask' },
     { label: 'Does', text: 'Pauses one campaign', tone: 'plain' },
     { label: 'Risk', text: 'Changes production', tone: 'warn' },
     caution,
@@ -1458,21 +1461,21 @@ test('boxRows: one rule says "1 rule", a block rule is labelled as one, and no q
   const one = boxRows(view({ rules: [{ ...cardRule(2, 'ask', 'staging only'), by: 'agent' }] }))
   expect(one).toEqual([
     { text: 'May break 1 rule', tone: 'danger', bold: true },
-    { label: 'Rule 2', text: 'staging only', tone: 'rule' },
+    { label: '2 ask', text: 'staging only', tone: 'ask' },
   ])
   const block = boxRows(view({ rules: [cardRule(1, 'block', 'never push to main')] }))
-  expect(block[1]).toEqual({ label: 'Block rule 1', text: 'never push to main', tone: 'rule' })
+  expect(block[1]).toEqual({ label: '1 block', text: 'never push to main', tone: 'rule' })
 })
 
-test('boxRows: rules of more than one secret name their secret in each label', () => {
+test('boxRows: rules of more than one secret name their secret before each rule', () => {
   const rows = boxRows(view({ names: [CN, OTHER], rules: [cardRule(2, 'ask', 'one'), cardRule(1, 'block', 'two', OTHER)] }))
   expect(rows).toEqual([
     { text: 'May break 2 rules', tone: 'danger', bold: true },
-    { label: `Rule 2 of ${CN}`, text: 'one', tone: 'rule' },
-    { label: `Block rule 1 of ${OTHER}`, text: 'two', tone: 'rule' },
+    { label: '2 ask', text: `${CN}: one`, tone: 'ask' },
+    { label: '1 block', text: `${OTHER}: two`, tone: 'rule' },
   ])
   // Two rules of one secret do not name it.
-  expect(boxRows(view({ rules: [cardRule(1, 'ask', 'a'), cardRule(2, 'ask', 'b')] }))[1]!.label).toBe('Rule 1')
+  expect(boxRows(view({ rules: [cardRule(1, 'ask', 'a'), cardRule(2, 'ask', 'b')] }))[1]!.text).toBe('a')
 })
 
 test('boxRows: a leak names the secrets, with its why when there is one', () => {
@@ -1498,9 +1501,9 @@ test('boxRows: everything at once, in order, with nothing cut and no ellipsis', 
   const rows = boxRows(view({ rules, leak: { why: 'w'.repeat(300) }, keychain: true, couldNot: 'both', hidden: 999, digest: BIG_DIGEST }))
   expect(rows.map(r => r.label ?? r.text.slice(0, 18))).toEqual([
     'May break 3 rules',
-    'Block rule 1',
-    'Rule 2',
-    'Rule 3',
+    '1 block',
+    '2 ask',
+    '3 ask',
     `May expose ${CN}`.slice(0, 18),
     'Why',
     'Reads the secret s',
@@ -1533,11 +1536,33 @@ test('boxRows: a newline, bidi or control character in a rule, the why or the di
   expect(rows.find(r => r.label === 'Risk')!.text).toBe('risk that\\u{0}')
 })
 
-test('boxLabel: up to 6 characters pad to 8 columns, a longer label gets two spaces', () => {
-  expect(boxLabel('Why')).toBe('Why     ')
-  expect(boxLabel('Rule 2')).toBe('Rule 2  ')
-  expect(boxLabel('Rule 12')).toBe('Rule 12  ')
-  expect(boxLabel(`Block rule 2 of ${CN}`)).toBe(`Block rule 2 of ${CN}  `)
+test('boxRows: an empty line before each part and each rule, not before the first row, a why, a risk or the caution', () => {
+  const rows = box(view({ rules: [cardRule(1, 'block', 'a'), cardRule(2, 'ask', 'b')], leak: { why: 'w' }, unread: [{ name: 'deploy', why: 'no ending' }], digest: { does: 'd', risk: 'r' } }))
+  expect(rows.map(r => [r.label ?? r.text.slice(0, 10), r.gap === true])).toEqual([
+    ['May break ', false], ['1 block', true], ['2 ask', true], ['May expose', true], ['Why', false], ['Not read', true], ['Does', true], ['Risk', false], ['Summary by', false],
+  ])
+})
+
+test('the leak check speaks in plain words; an unsure one does not claim that the value may get out', () => {
+  expect(boxRows(view({ leak: { why: 'Jev: clear leak' } }))[1]!.text).toBe('The check found a way the value could be printed, saved or sent elsewhere')
+  expect(boxRows(view({ leak: { why: 'Haiku: unsure' } }))).toEqual([{ text: `Could not tell if it exposes ${CN}`, tone: 'danger', bold: true }])
+  expect(textsOf(cardFor(view({ leak: { why: 'Haiku: unsure' } }))).join()).not.toContain('Haiku')
+})
+
+test('the question under the box gives the main cause and counts the others', () => {
+  const ask = (over: Partial<CardView>) => boxQuestion(view(over))
+  expect(ask({ rules: [unclear(1, 'block', 'x')], leak: { why: 'Haiku: unsure' } })).toBe('Run this command? Rule 1 could not be checked, and 1 more: see the red box above.')
+  expect(ask({ rules: [unclear(1, 'block', 'x'), cardRule(2, 'ask', 'y')] })).toBe('Run this command? It may break rule 2, and 1 more: see the red box above.')
+  expect(ask({ leak: {} })).toBe('Run this command? It may expose the secret: see the red box above.')
+  expect(ask({ leak: { why: 'Haiku: unsure' } })).toBe('Run this command? It is not clear where the secret goes: see the red box above.')
+  expect(ask({ keychain: true })).toBe('Run this command? It reads the secret store directly: see the red box above.')
+  expect(ask({ couldNot: 'both' })).toBe('Run this command? It could not be checked: see the red box above.')
+})
+
+test('a script that was not read is named in the box, and under the card where the box is not drawn', () => {
+  const v = view({ rules: [unclear(1, 'block', 'x')], unread: [{ name: 'deploy', why: 'its name has no ending such as .sh' }] })
+  expect(box(v).at(-1)).toEqual({ label: 'Not read', text: 'deploy: its name has no ending such as .sh', tone: 'plain', gap: true })
+  expect(cardFor(v).rest).toContain('Not read: deploy: its name has no ending such as .sh')
 })
 
 // ---- a whole summary, rules that could not be checked, what the agent is told ----
@@ -1592,21 +1617,21 @@ test('ruleUnclear: only an unsure verdict with Haiku unsure or missing and no Je
 
 const unclear = (id: number, kind: 'block' | 'ask', text: string, name = CN) => ({ ...cardRule(id, kind, text, name), unclear: true as const })
 
-test('boxRows: may-break rules first under their heading, then the rules it could not check under theirs, same labels and tone', () => {
+test('boxRows: may-break rules first under their heading, then the rules it could not check under theirs, same labels', () => {
   const rows = boxRows(view({ rules: [unclear(1, 'ask', 'unclear one'), cardRule(2, 'ask', 'broken two'), unclear(3, 'block', 'unclear three')] }))
   expect(rows).toEqual([
     { text: 'May break 1 rule', tone: 'danger', bold: true },
-    { label: 'Rule 2', text: 'broken two', tone: 'rule' },
+    { label: '2 ask', text: 'broken two', tone: 'ask' },
     { text: 'Could not check 2 rules', tone: 'danger', bold: true },
-    { label: 'Rule 1', text: 'unclear one', tone: 'rule' },
-    { label: 'Block rule 3', text: 'unclear three', tone: 'rule' },
+    { label: '1 ask', text: 'unclear one', tone: 'ask' },
+    { label: '3 block', text: 'unclear three', tone: 'rule' },
   ])
 })
 
 test('boxRows: only unclear rules give only the "Could not check" heading, one rule says "1 rule"', () => {
   expect(boxRows(view({ rules: [unclear(2, 'ask', 'x')] }))).toEqual([
     { text: 'Could not check 1 rule', tone: 'danger', bold: true },
-    { label: 'Rule 2', text: 'x', tone: 'rule' },
+    { label: '2 ask', text: 'x', tone: 'ask' },
   ])
 })
 

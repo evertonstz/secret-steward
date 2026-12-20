@@ -1,5 +1,6 @@
 import { DESCRIPTION_GUIDE, DESCRIPTION_MAX } from './describe.js'
 import type { Digest } from './digest.js'
+import type { Unread } from './files.js'
 import { couldNotCheckRulesReason, LEVEL_WORDS, RULE_NARROW, RULE_TEXT_MAX, ruleAskText, RULES_GUIDE, ruleSentence, ruleUnclearText, RULES_MAX, ruleLines, type RuleRef } from './rules.js'
 import { type Grant, isUsable, LEVELS, PROGRAMS_MAX, type Secret, type Workspace } from './registry.js'
 
@@ -161,6 +162,7 @@ export function promptSection(list: readonly Pick<Secret, 'name' | 'description'
     '- If the person explicitly asks you to run such a command, run it as asked: it stops for their approval, which is their decision to make.',
     '- Write to a file only the text $NAME, never a value.',
     "- What you fetch with a secret can hold other credentials, and the helper hides only the secret's own value. Keep such a response, and anything built from it, in a pipe or a shell variable: do not print it or write it to a file unless the person asks. Names, values that are not secret and hashes are fine.",
+    '- When you write a script that uses a secret, give it an ending that says its type (deploy.sh, report.py) and run it by its plain path, not through a variable. The rules check reads such a script; one it cannot read is more likely to stop for the person.',
     '- Where a program can read a value from standard input, prefer that to an argument: other programs of this user can read arguments.',
     '- A secret may have rules (listed under it). A command that breaks a block rule is refused; one that breaks an ask rule stops for the person. When a command is refused, change it so it follows the rule: do not work around it with a script or another tool, and do not try variations. After repeated refusals, stop and tell the person in chat.',
     '- Never run the secret-steward program yourself; the plugin runs it. Use $NAME and the secret tools.',
@@ -282,6 +284,10 @@ export function composeAskReason(i: Causes & { digest?: string }): string {
   const text = `secret-steward: ${askCauses(i)}`
   return i.digest === undefined ? text : `${text}\n${i.digest}`
 }
+
+/** For the agent: scripts that could not be read, and what to do about it. */
+export const unreadNote = (unread: readonly Unread[]): string =>
+  `the rules check could not read what this command runs (${unread.map(u => `${u.name}: ${u.why}`).join('; ')}), so the person was asked. For a script you wrote yourself, use an ending such as .sh or .py and run it by its plain path. Ask the person before you rename or move any other script.`
 
 /** The answer to a check whose approval dialog was dismissed (D31). The prefix tells the model who spoke. */
 export const DISMISSED_TEXT =

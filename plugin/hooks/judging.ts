@@ -1,7 +1,7 @@
 // Asks the judges about one command: Jev, Haiku, the rules judge with its files, and the digest (D8, D28).
 import { afterHaiku, afterJev } from './lib/decide.js'
 import { cutDigest, type Digest, DIGEST_SYSTEM, digestLines, digestPrompt, parseDigest } from './lib/digest.js'
-import { assembleFiles, cutFile, FILE_BYTES_MAX, type FilePlan, isSourcePath, planFiles, type RuleFile, UNRESOLVED } from './lib/files.js'
+import { assembleFiles, cutFile, FILE_BYTES_MAX, type FilePlan, isSourcePath, planFiles, type RuleFile, type Unread, unreadOf, UNRESOLVED } from './lib/files.js'
 import { HAIKU_SYSTEM_V2, haikuPrompt, JEV_QUESTIONS_V2, jevState, type Label, parseHaiku, parseJev } from './lib/judges.js'
 import type { RuleLog } from './lib/log.js'
 import type { Secret } from './lib/registry.js'
@@ -195,11 +195,11 @@ export async function judgeCommand($: $, command: string, secrets: readonly Secr
 /**
  * The files of one command. `files`: what the rules judge is shown. `key`: what a verdict and an allowance hold for, the shown texts and
  * a hash of each whole file, so an edit the judge would not be shown (past the cut, or with a locked secret) counts too.
- * `isComplete`: false when the command may run a script that was not read, so a change to it goes unnoticed.
+ * `isComplete`: false when the command may run a script that was not read, so a change to it goes unnoticed. `unread`: those scripts.
  */
-export type Sources = { files: RuleFile[]; key: string; isComplete: boolean }
+export type Sources = { files: RuleFile[]; key: string; isComplete: boolean; unread: Unread[] }
 
-export const NO_FILES: Sources = { files: [], key: '', isComplete: true }
+export const NO_FILES: Sources = { files: [], key: '', isComplete: true, unread: [] }
 
 async function sha256(text: string): Promise<string> {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))), b => b.toString(16).padStart(2, '0')).join('')
@@ -208,7 +208,7 @@ async function sha256(text: string): Promise<string> {
 function sourcesOf(plan: FilePlan, texts: ReadonlyMap<string, string>, hashes: ReadonlyMap<string, string>): Sources {
   const files = assembleFiles(plan, texts)
   const key = [...files.map(f => `${f.path}\u0000${f.text}`), ...plan.map(e => hashes.get(e.path) ?? '')].join('\u0001')
-  return { files, key, isComplete: plan.every(e => hashes.has(e.path)) }
+  return { files, key, isComplete: plan.every(e => hashes.has(e.path)), unread: unreadOf(plan, texts) }
 }
 
 // Cache key of a verdict: the command and each named secret's fingerprint, so a rule changed in any session is never judged by an old verdict.

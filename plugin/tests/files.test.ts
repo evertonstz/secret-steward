@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { callsOf, check, checkId, expectNoFileText, expectNoValue, FAKE, GH, logOf, MARK, NO_MAIN, promptsOf, ROOT, ruled, ruleWorld, RUN, SQL, START, world } from './world.js'
+import { callsOf, check, checkId, expectNoFileText, expectNoValue, FAKE, GH, logOf, MARK, notes, NO_MAIN, promptsOf, ROOT, ruled, ruleWorld, RUN, SQL, START, world } from './world.js'
 
 test('a script the command runs goes to the rules judge, under its absolute path, after the command', async ($, on) => {
   const w = ruleWorld(on, [['block', NO_MAIN]])
@@ -303,4 +303,21 @@ test('a repeated tool_use_id answers from the first check, and the files are rea
   await checkId($, RUN, 'same')
   expect(w.reads).toEqual([SQL])
   expect(w.ruleCalls).toBe(1)
+})
+
+test('a script that could not be read: the agent is told once how to fix it, and the file is never opened', async ($, on) => {
+  const w = ruleWorld(on, [['block', NO_MAIN]])
+  w.files.set(`${ROOT}/deploy`, MARK)
+  w.rulesAnswer = { rule_1: 'unsure' }
+  await $.session.start(START)
+  for (const id of ['c1', 'c2']) expect((await checkId($, `./deploy ${id} # $${GH}`, id)).decision).toBe('ask')
+  const told = notes(w).filter(n => n.includes('could not read'))
+  expect(told.length).toBe(1)
+  expect(told[0]).toContain('deploy: its name has no ending such as .sh')
+  expect(w.reads).toEqual([])
+  expectNoFileText(w, MARK)
+  // A command that the checks let through tells nothing.
+  w.rulesAnswer = {}
+  await checkId($, `./other # $${GH}`, 'c3')
+  expect(notes(w).filter(n => n.includes('could not read')).length).toBe(1)
 })

@@ -24,8 +24,12 @@ export const NOT_SHOWN_STALE = '[not shown: the command changes this file before
 export const UNRESOLVED = 'a script this command runs (which file it is could not be read from the command)'
 
 export type RuleFile = { path: string; text: string }
-/** One referenced path: `read` (one of the first four), `over` (past the cap) or `stale` (the command changes it first). At most one is `unresolved`, and it comes first. */
-export type FilePlan = { path: string; use: 'read' | 'over' | 'stale' | 'unresolved' }[]
+/**
+ * One referenced path: `read` (one of the first four), `over` (past the cap) or `stale` (the command changes it first). At most one is
+ * `unresolved`, and it comes first. `unnamed`: a program or script whose name has no source ending. It is never opened, because a key has
+ * none either, and it is for the person and the agent only: the judge's entries stay the ones the benchmark measured.
+ */
+export type FilePlan = { path: string; use: 'read' | 'over' | 'stale' | 'unresolved' | 'unnamed' }[]
 
 const EXT = /\.(sql|sh|bash|zsh|py|js|mjs|cjs|ts|mts|cts|rb|pl|jq)$/i
 const INTERPRETER = /^(node|tsx|ts-node|bun|deno|python[0-9.]*|bash|sh|zsh|ruby|perl)$/
@@ -44,7 +48,11 @@ const CHANGES = new Set(['tee', 'sponge', 'truncate', 'ed', 'ex'])
 export const isSourcePath = (path: string): boolean => EXT.test(path)
 
 type Ref = { path: string; stale: boolean }
-type Facts = { refs: Ref[]; writes: Set<string>; dirty: string[]; unresolved: boolean }
+/** `unresolved`: the judge is told that something is missing. `unnamed`: the paths that are not opened, '' for one the command does not say. */
+type Facts = { refs: Ref[]; writes: Set<string>; dirty: string[]; unresolved: boolean; unnamed: Set<string> }
+
+// Folders of installed programs: those are no scripts of a project.
+const INSTALLED = /^\/(?:bin|sbin|usr|opt\/homebrew|opt\/local|nix|System|Library|Applications)\//
 
 /** A cut file ends with a line saying how many characters are not shown. */
 export function cutFile(text: string): string {
@@ -58,11 +66,21 @@ const underAny = (p: string, dirs: Iterable<string>): boolean => {
 
 function policy(facts: Facts): Hooks {
   let depth = 0
+  /** The path as far as the command says it, '' when a part is only known at run time. */
+  const known = (word: string, ctx: Ctx): string => {
+    const p = absolute(word, ctx) ?? word
+    return p.includes(U) ? '' : p
+  }
+  /** Something that surely runs is not shown to the judge. */
+  const missing = (path: string): void => {
+    facts.unresolved = true
+    facts.unnamed.add(path)
+  }
   const read = (word: string | undefined, ctx: Ctx): void => {
     const p = absolute(word, ctx)
     if (p !== null && EXT.test(p)) facts.refs.push({ path: p, stale: underAny(p, facts.dirty) })
     // A source file for sure, but in a folder or under a name that only the run knows.
-    else if (p === null && word !== undefined && EXT.test(word)) facts.unresolved = true
+    else if (p === null && word !== undefined && EXT.test(word)) missing('')
   }
   const write = (word: string | undefined, ctx: Ctx): void => {
     const p = absolute(word, ctx)
@@ -71,12 +89,12 @@ function policy(facts: Facts): Hooks {
   /** A file that surely runs: one the judge cannot be shown must at least be named as missing. */
   const script = (word: string, ctx: Ctx): void => {
     const p = absolute(word, ctx)
-    if (p !== null && EXT.test(p)) read(word, ctx)
-    else facts.unresolved = true
+    if (p !== null && EXT.test(p)) return read(word, ctx)
+    missing(known(word, ctx))
   }
   /** Code in a word: `bash -c '...'`, `eval '...'`. It is read like the command itself; a part that is only known at run time may be any command. */
   const code = (text: string, ctx: Ctx, inSubst: boolean): void => {
-    if (depth >= CODE_DEPTH_MAX || new RegExp(`(?:^|[;&|\\n(])\\s*${U}`).test(text)) facts.unresolved = true
+    if (depth >= CODE_DEPTH_MAX || new RegExp(`(?:^|[;&|\\n(])\\s*${U}`).test(text)) missing('')
     if (depth >= CODE_DEPTH_MAX) return
     depth++
     scanSub(text, ctx, inSubst)
@@ -188,6 +206,10 @@ function policy(facts: Facts): Hooks {
     else if (prog === 'cat' && (pipes || inSubst)) for (const a of plain) read(a, ctx)
     // A program run by path: ./run.sh, scripts/run.sh. A bare name comes from PATH and is not a file here.
     if (name.includes('/') && EXT.test(name)) read(name, ctx)
+    else if (name.includes('/') || name.includes(U)) {
+      const p = known(name, ctx)
+      if (!INSTALLED.test(p)) facts.unnamed.add(p)
+    }
   }
   return { read, write, command }
 }
@@ -202,14 +224,14 @@ export function planFiles(command: string, cwd: string, home: string): FilePlan 
   const unknown: FilePlan = [{ path: UNRESOLVED, use: 'unresolved' }]
   if (command.length > COMMAND_MAX) return unknown
   try {
-    const facts: Facts = { refs: [], writes: new Set(), dirty: [], unresolved: false }
+    const facts: Facts = { refs: [], writes: new Set(), dirty: [], unresolved: false, unnamed: new Set() }
     const ctx: Ctx = { home, vars: new Map(), cwd: cwd.startsWith('/') ? normalise(cwd) : null, frames: [], orSpan: null, hooks: policy(facts) }
     scan(command, ctx, false)
     const stale = new Map<string, boolean>()
     for (const r of facts.refs) stale.set(r.path, (stale.get(r.path) ?? false) || r.stale || underAny(r.path, facts.writes))
     let shown = 0
     const found: FilePlan = [...stale].map(([path, isStale]) => ({ path, use: isStale ? 'stale' : shown++ < FILES_MAX ? 'read' : 'over' }))
-    return facts.unresolved ? [...unknown, ...found] : found
+    return [...(facts.unresolved ? unknown : []), ...found, ...[...facts.unnamed].map(path => ({ path, use: 'unnamed' as const }))]
   } catch {
     return unknown
   }
@@ -228,6 +250,7 @@ export function assembleFiles(plan: FilePlan, texts: ReadonlyMap<string, string>
   const out: RuleFile[] = []
   let hidden = 0
   for (const { path, use } of plan) {
+    if (use === 'unnamed') continue
     const text = use === 'read' ? texts.get(path) : undefined
     if (text !== undefined) out.push({ path, text })
     else if (hidden < NOT_SHOWN_MAX) {
@@ -241,4 +264,30 @@ export function assembleFiles(plan: FilePlan, texts: ReadonlyMap<string, string>
 /** The files of `available` that `command` references, as the plugin would send them (cut), with `[not shown]` for the rest: one place for the plugin's choice and the benchmark's. */
 export function selectFiles(command: string, cwd: string, home: string, available: readonly RuleFile[]): RuleFile[] {
   return assembleFiles(planFiles(command, cwd, home), new Map(available.map(f => [f.path, cutFile(f.text)])))
+}
+
+/** A script of the command that no check read: its name, and why, for the box and for the agent. */
+export type Unread = { name: string; why: string }
+
+const UNREAD_WHY = {
+  unnamed: 'its name has no ending such as .sh',
+  stale: 'the command changes it first',
+  over: `only the first ${FILES_MAX} scripts are read`,
+  read: 'it is missing or too large, or a secret is locked',
+} as const
+
+const UNREAD_MAX = 8
+// The box and the agent's note speak as the plugin, and a hostile repository can choose a file's name: no name may hold a sentence.
+const PLAIN_NAME = /^[\w.@+-]{1,60}$/
+
+/** What of `plan` was not read, at most `UNREAD_MAX` and a count of the rest. The `unresolved` entry is skipped when there are `unnamed` ones: they list the same scripts. */
+export function unreadOf(plan: FilePlan, texts: ReadonlyMap<string, string>): Unread[] {
+  const isListed = plan.some(e => e.use === 'unnamed')
+  const all = plan.flatMap(({ path, use }): Unread[] => {
+    if (use === 'unresolved' ? isListed : texts.has(path)) return []
+    if (use === 'unresolved' || path === '') return [{ name: 'a script', why: 'the command does not say plainly which file it is' }]
+    const name = basename(path)
+    return [{ name: PLAIN_NAME.test(name) ? name : 'a script with an unusual name', why: UNREAD_WHY[use] }]
+  })
+  return all.length <= UNREAD_MAX ? all : [...all.slice(0, UNREAD_MAX), { name: `${all.length - UNREAD_MAX} more`, why: 'not listed here' }]
 }

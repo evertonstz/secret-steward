@@ -1,26 +1,39 @@
 import type { EngineInterface } from 'claude-code'
 
-import { boxLabel, type Card, type CardRow, padLabel } from './lib/card.js'
+import { type Card, type CardRow, padLabel } from './lib/card.js'
 import type { ListRow } from './lib/list.js'
 import { REQUEST_AUTHOR, REQUEST_TITLE, type RequestView, RULES_HINT } from './lib/request.js'
 
-const TONE_COLOR = { danger: 'error', warn: 'warning', plain: undefined, dim: undefined, rule: undefined } as const
-const LABEL_COLOR = { danger: 'error', warn: 'warning', plain: 'suggestion', dim: undefined, rule: 'error' } as const
+const TONE_COLOR = { danger: 'error', warn: 'warning', plain: undefined, dim: undefined, rule: undefined, ask: undefined } as const
+const LABEL_COLOR = { danger: 'error', warn: 'warning', plain: 'suggestion', dim: undefined, rule: 'error', ask: 'warning' } as const
 
 type Render = Parameters<EngineInterface['ui']['resolve']>[0]
 type Elements = ReturnType<EngineInterface['ui']['resolve']>
 
-/** One row of the card or the box: a heading, a dim line, or a text with an optional bold label (`pad` makes the label). */
-function drawRow({ Text }: Elements, r: CardRow, key: string, pad: (label: string) => string) {
+/** One row of the card: a heading, a dim line, or a text with an optional bold label. */
+function drawRow({ Text }: Elements, r: CardRow, key: string) {
   if (r.tone === 'dim') return <Text key={key} dimColor>{r.text}</Text>
   if (r.bold === true) return <Text key={key} color="error" weight="bold">{r.text}</Text>
   const color = TONE_COLOR[r.tone]
   if (r.label === undefined) return <Text key={key} color={color}>{r.text}</Text>
   return (
     <Text key={key} color={color}>
-      <Text weight="bold" color={LABEL_COLOR[r.tone]}>{pad(r.label)}</Text>
+      <Text weight="bold" color={LABEL_COLOR[r.tone]}>{padLabel(r.label)}</Text>
       {r.text}
     </Text>
+  )
+}
+
+// The longest label, `What it is` of a request, and room after it.
+const LABEL_COLUMN = 12
+
+/** A row of a box with its label in a column of its own: a long text wraps under its own start. */
+function drawLabelled({ Box, Text }: Elements, r: CardRow, label: string) {
+  return (
+    <Box flexDirection="row">
+      <Box width={LABEL_COLUMN} flexShrink={0}><Text weight="bold" color={LABEL_COLOR[r.tone]}>{label}</Text></Box>
+      <Box flexGrow={1} flexShrink={1}><Text color={TONE_COLOR[r.tone]}>{r.text}</Text></Box>
+    </Box>
   )
 }
 
@@ -34,7 +47,7 @@ export function drawCard($: EngineInterface, e: Render, card: Card, inner: unkno
   return (
     <Box flexDirection="column">
       <Box borderStyle="round" borderColor="error" paddingX={1} flexDirection="column">
-        {card.rows.map((r, i) => drawRow(el, r, String(i), padLabel))}
+        {card.rows.map((r, i) => drawRow(el, r, String(i)))}
       </Box>
       {inner as never}
     </Box>
@@ -51,7 +64,9 @@ export function drawBox($: EngineInterface, e: Render, rows: readonly CardRow[],
     <Box flexDirection="column">
       {inner as never}
       <Box borderStyle="round" borderColor="error" paddingX={1} flexDirection="column">
-        {rows.map((r, i) => drawRow(el, r, String(i), boxLabel))}
+        {rows.map((r, i) => (
+          <Box key={String(i)} marginTop={r.gap === true ? 1 : 0}>{r.label === undefined ? drawRow(el, r, 't') : drawLabelled(el, r, r.label)}</Box>
+        ))}
       </Box>
     </Box>
   )
@@ -73,9 +88,6 @@ export function drawCommand($: EngineInterface, e: Render, command: string, inne
   )
 }
 
-// Two spaces, a number, a space and `block`, or the longest label, and room after it.
-const REQUEST_LABEL_WIDTH = 12
-
 /** Claude's request for a new secret (D72): a long text wraps under its own start, and each rule stands apart. */
 export function drawRequest($: EngineInterface, e: Render, v: RequestView) {
   const { Box, Text } = $.ui.resolve(e)
@@ -86,14 +98,14 @@ export function drawRequest($: EngineInterface, e: Render, v: RequestView) {
       <Text> </Text>
       {v.fields.map(f => (
         <Box key={f.label} flexDirection="row">
-          <Box width={REQUEST_LABEL_WIDTH} flexShrink={0}><Text dimColor>{f.label}</Text></Box>
+          <Box width={LABEL_COLUMN} flexShrink={0}><Text dimColor>{f.label}</Text></Box>
           <Box flexGrow={1} flexShrink={1} flexDirection="column">{f.lines.map((l, i) => <Text key={String(i)}>{l}</Text>)}</Box>
         </Box>
       ))}
       {v.rules.length === 0 ? null : <Box marginTop={1}><Text><Text weight="bold">{'Rules  '}</Text><Text dimColor>{RULES_HINT}</Text></Text></Box>}
       {v.rules.map((r, i) => (
         <Box key={String(i)} flexDirection="row" marginTop={1}>
-          <Box width={REQUEST_LABEL_WIDTH} flexShrink={0}><Text>{`  ${i + 1} `}<Text weight="bold" color={r.kind === 'block' ? 'error' : 'warning'}>{r.kind}</Text></Text></Box>
+          <Box width={LABEL_COLUMN} flexShrink={0}><Text>{`  ${i + 1} `}<Text weight="bold" color={r.kind === 'block' ? 'error' : 'warning'}>{r.kind}</Text></Text></Box>
           <Box flexGrow={1} flexShrink={1}><Text>{r.text}</Text></Box>
         </Box>
       ))}

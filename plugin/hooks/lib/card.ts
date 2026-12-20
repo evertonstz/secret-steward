@@ -1,5 +1,6 @@
 import { quoted } from './dialogs.js'
 import type { Digest } from './digest.js'
+import type { Unread } from './files.js'
 import { abbreviation, type Briefed, type Cut, RULE_TEXT_MAX, type RuleKind, secretBrief } from './rules.js'
 import { asBlock, visible } from './visible.js'
 
@@ -15,10 +16,10 @@ const MORE_CAUSES_AT = 3
 export const ASK_QUESTION = 'Run this command?'
 export const SUMMARY_CAUTION = 'Summary by a model, may be wrong'
 
-/** `rule`: a rule's own words in the box: the label red, the text in the normal colour. */
-export type Tone = 'danger' | 'warn' | 'plain' | 'dim' | 'rule'
-/** `bold` marks a heading. A labelled row is one Text: the label padded to `LABEL_WIDTH`, then the text. */
-export type CardRow = { label?: string; text: string; tone: Tone; bold?: true }
+/** `rule` and `ask`: a block rule's and an ask rule's own words in the box: the label red or yellow, the text in the normal colour. */
+export type Tone = 'danger' | 'warn' | 'plain' | 'dim' | 'rule' | 'ask'
+/** `bold` marks a heading. In the card a labelled row is one Text: the label padded to `LABEL_WIDTH`, then the text. `gap`: an empty line before it, in the box only. */
+export type CardRow = { label?: string; text: string; tone: Tone; bold?: true; gap?: true }
 /** `rest`: the lines the card had to cut, for the question under the card. */
 export type Card = { rows: CardRow[]; rest: string[] }
 
@@ -61,13 +62,24 @@ export type CardView = {
   keychain: boolean
   couldNot?: 'leak' | 'rules' | 'both'
   digest?: Digest
+  unread?: readonly Unread[]
   /** Characters of the command the question leaves out. */
   hidden?: number
 }
 
 const COULD_NOT = { leak: 'Could not check for a leak', rules: 'Could not check the rules', both: 'Could not check this command' } as const
 const KEYCHAIN_HEADING = 'Reads the secret store directly'
-const exposes = (v: CardView): string => `May expose ${v.names.join(', ')}`
+
+/** The leak check's own words, for a person. A text that is none of its fixed ones stays as it is. */
+const WHY: Record<string, string> = {
+  'Jev: clear leak': 'The check found a way the value could be printed, saved or sent elsewhere',
+  'Haiku: leak': 'The check found a way the value could be printed, saved or sent elsewhere',
+  'Haiku: unsure': 'The check could not tell where the value goes',
+}
+const isUnsure = (v: CardView): boolean => v.leak?.why === 'Haiku: unsure'
+const whyOf = (v: CardView): string => WHY[v.leak?.why ?? ''] ?? visible(v.leak?.why ?? '')
+const exposes = (v: CardView): string => `${isUnsure(v) ? 'Could not tell if it exposes' : 'May expose'} ${v.names.join(', ')}`
+const unreadLine = (u: Unread): string => `${u.name}: ${u.why}`
 const longCommand = (hidden: number): string => `Long command: ${hidden} characters not shown`
 
 /** The rules that may be broken, then the ones that could not be checked; each group keeps its order. */
@@ -114,7 +126,7 @@ function build(v: CardView, keep: Keep): Card {
   }
 
   const bottom: CardRow[] = []
-  const why = visible(v.leak?.why ?? '')
+  const why = whyOf(v)
   if (why !== '' && keep.why) bottom.push({ text: why, tone: 'plain' })
   if (v.hidden !== undefined && v.hidden > 0) bottom.push({ text: longCommand(v.hidden), tone: 'danger' })
   const d = v.digest === undefined ? undefined : { does: visible(v.digest.does), risk: visible(v.digest.risk) }
@@ -139,6 +151,7 @@ function build(v: CardView, keep: Keep): Card {
   }
   for (const r of rules.slice(1)) rest.push(ruleInFull(r))
   if (why !== '' && !keep.why) rest.push(`Why: ${why}`)
+  for (const u of v.unread ?? []) rest.push(`Not read: ${unreadLine(u)}`)
   if (d !== undefined && !keep.does) rest.push(`Does: ${d.does}`)
   if (d !== undefined && !keep.risk) rest.push(`Risk: ${d.risk}`)
   return { rows: [...top, ...middle, ...bottom], rest }
@@ -157,42 +170,57 @@ export function cardFor(v: CardView): Card {
 /**
  * Every cause of the flagged command, whole, for the box on the command's own row: it has no row limit, so nothing is cut or
  * moved to the question. Every text is one line (`visible`); a rule is its own words, with no quotes and no mark of who wrote it.
+ * An empty line stands before each part and each rule but the first.
  */
 export function boxRows(v: CardView): CardRow[] {
   const rows: CardRow[] = []
+  const part = (row: CardRow): void => void rows.push(rows.length === 0 ? row : { ...row, gap: true })
+  const heading = (text: string): void => part({ text, tone: 'danger', bold: true })
   const several = new Set(v.rules.map(r => r.name)).size > 1
-  for (const [heading, group] of [['May break', v.rules.filter(r => r.unclear !== true)], ['Could not check', v.rules.filter(r => r.unclear === true)]] as const) {
+  for (const [title, group] of [['May break', v.rules.filter(r => r.unclear !== true)], ['Could not check', v.rules.filter(r => r.unclear === true)]] as const) {
     if (group.length === 0) continue
-    rows.push({ text: `${heading} ${group.length} rule${group.length === 1 ? '' : 's'}`, tone: 'danger', bold: true })
-    for (const r of group) rows.push({ label: `${r.kind === 'block' ? 'Block rule' : 'Rule'} ${r.id}${several ? ` of ${r.name}` : ''}`, text: visible(r.text), tone: 'rule' })
+    heading(`${title} ${group.length} rule${group.length === 1 ? '' : 's'}`)
+    for (const r of group) part({ label: `${r.id} ${r.kind}`, text: `${several ? `${r.name}: ` : ''}${visible(r.text)}`, tone: r.kind === 'block' ? 'rule' : 'ask' })
   }
   if (v.leak !== undefined) {
-    rows.push({ text: exposes(v), tone: 'danger', bold: true })
-    const why = visible(v.leak.why ?? '')
-    if (why !== '') rows.push({ label: 'Why', text: why, tone: 'plain' })
+    heading(exposes(v))
+    const why = whyOf(v)
+    // The heading of an unsure check says it already.
+    if (why !== '' && !isUnsure(v)) rows.push({ label: 'Why', text: why, tone: 'plain' })
   }
-  if (v.keychain) rows.push({ text: KEYCHAIN_HEADING, tone: 'danger', bold: true })
-  if (v.couldNot !== undefined) rows.push({ text: COULD_NOT[v.couldNot], tone: 'danger', bold: true })
-  if (v.hidden !== undefined && v.hidden > 0) rows.push({ text: longCommand(v.hidden), tone: 'danger' })
+  if (v.keychain) heading(KEYCHAIN_HEADING)
+  if (v.couldNot !== undefined) heading(COULD_NOT[v.couldNot])
+  for (const u of v.unread ?? []) part({ label: 'Not read', text: unreadLine(u), tone: 'plain' })
+  if (v.hidden !== undefined && v.hidden > 0) part({ text: longCommand(v.hidden), tone: 'danger' })
   if (v.digest !== undefined) {
-    rows.push({ label: 'Does', text: visible(v.digest.does), tone: 'plain' }, { label: 'Risk', text: visible(v.digest.risk), tone: 'warn' }, { text: SUMMARY_CAUTION, tone: 'dim' })
+    part({ label: 'Does', text: visible(v.digest.does), tone: 'plain' })
+    rows.push({ label: 'Risk', text: visible(v.digest.risk), tone: 'warn' }, { text: SUMMARY_CAUTION, tone: 'dim' })
   }
   return rows
 }
-
-/** A box label as drawn: up to 6 characters pad to 8 columns, a longer one gets two spaces. */
-export const boxLabel = (label: string): string => (label.length <= 6 ? label.padEnd(8) : `${label}  `)
 
 export const fullQuestion = (reason: string, shown: string): string => `${reason}\n\n${asBlock(shown)}\n\n${ASK_QUESTION}`
 
 /** The question line, what the card cut, then the command last: only `| ` lines follow the plugin's own rows. */
 export const shortQuestion = (shown: string, rest: readonly string[]): string => [ASK_QUESTION, '', ...(rest.length === 0 ? [] : [...rest, '']), asBlock(shown)].join('\n')
 
-/** First line of the question when the box is drawn on the command's row. */
-export const BOX_QUESTION = 'Run this command? The red box above says why.'
+/** The main cause in a few words, for a question that may stand far from its box: other calls can be drawn between them. */
+function mainCause(v: CardView): string {
+  const r = ordered(v.rules)[0]
+  const causes = v.rules.length + [v.leak !== undefined, v.keychain, v.couldNot !== undefined].filter(Boolean).length
+  const first =
+    r !== undefined ? (r.unclear === true ? `Rule ${r.id} could not be checked` : `It may break rule ${r.id}`)
+    : v.leak !== undefined ? (isUnsure(v) ? 'It is not clear where the secret goes' : 'It may expose the secret')
+    : v.keychain ? 'It reads the secret store directly'
+    : 'It could not be checked'
+  return `${first}${causes > 1 ? `, and ${causes - 1} more` : ''}`
+}
 
-/** The question under the box: nothing the box says is repeated, and the command comes last behind `| `. */
-export const boxQuestion = (shown: string): string => `${BOX_QUESTION}\n\n${asBlock(shown)}`
+/** The question when the box is drawn on the command's row. */
+export const boxQuestion = (v: CardView): string => `${ASK_QUESTION} ${mainCause(v)}: see the red box above.`
+
+/** With a command that does not fit into the dialog's tree: it comes last, behind `| `. */
+export const withCommand = (question: string, shown: string): string => `${question}\n\n${asBlock(shown)}`
 
 // The rows a dialog may use on the other surfaces (48), less the frame and some room.
 const WIDE_ROWS = 40

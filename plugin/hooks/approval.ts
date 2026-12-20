@@ -1,6 +1,7 @@
 // The plugin's own approval dialog (D31): the question, the card above it and the box on the call's row.
-import { BOX_QUESTION, boxQuestion, boxRows, type Card, cardFor, type CardRow, cleanWords, commandView, deniedReason, fitsDialog, fullQuestion, type Said, shortQuestion, WORDS_MAX } from './lib/card.js'
+import { boxQuestion, boxRows, type Card, cardFor, type CardRow, cleanWords, commandView, deniedReason, fitsDialog, fullQuestion, type Said, shortQuestion, withCommand, WORDS_MAX } from './lib/card.js'
 import { type Digest, digestRow } from './lib/digest.js'
+import type { Unread } from './lib/files.js'
 import type { Secret } from './lib/registry.js'
 import { askCauses, DISMISSED_TEXT } from './lib/text.js'
 import { visible } from './lib/visible.js'
@@ -14,7 +15,7 @@ const ASK_YES = 'Run it once'
 let mainTurn: string | undefined
 // Approval dialogs open now, by their full question: the card is drawn only for one of these. `ids`: the open calls that asked it
 // (two calls can ask the same text). `short` is the question under the card; with the box on the row, `command` is drawn in colour above the question.
-let pending = new Map<string, { card: Card; short: string; command: string; ids: Set<string>; drawn: boolean }>()
+let pending = new Map<string, { card: Card; short: string; boxed: string; command: string; ids: Set<string>; drawn: boolean }>()
 // Invariant: one entry per call whose own dialog is open, deleted when it closes, however it closes. `rows` are drawn on that call's
 // transcript row; `surfaces` are the ones that drew them, so the dialog on a surface that drew no box keeps its card.
 type Box = { rows: CardRow[]; surfaces: Set<string>; drawn: () => void }
@@ -41,6 +42,8 @@ type AskCase = {
   keychain: boolean
   couldNot?: 'leak' | 'rules' | 'both'
   digest?: Digest
+  /** The scripts of the command that no check read. */
+  unread?: Unread[]
 }
 export type CheckAnswer = { decision: 'ask' | 'deny'; reason: string; ask?: AskCase } | undefined
 
@@ -86,7 +89,7 @@ async function askPerson($: $, c: AskCase, reason: string, agentId: string | und
   // Built before anything is registered: a throw here leaves no entry behind.
   const rows = agentId === undefined ? boxRows(view) : undefined
   const full = fullQuestion(reason, shown)
-  const entry = pending.get(full) ?? { card, short: shortQuestion(shown, card.rest), command: shown, ids: new Set<string>(), drawn: false }
+  const entry = pending.get(full) ?? { card, short: shortQuestion(shown, card.rest), boxed: boxQuestion(view), command: shown, ids: new Set<string>(), drawn: false }
   entry.ids.add(id)
   pending.set(full, entry)
   // A subagent's call gets no box and no wait: the person may not have its row on screen, so its dialog keeps the card.
@@ -231,7 +234,7 @@ export function openDialog(question: unknown, surface: string): { question: stri
   open.drawn = true
   const isBoxed = open.ids.size > 0 && [...open.ids].every(id => boxes.get(id)?.surfaces.has(surface) === true)
   if (!isBoxed) return { question: open.short, card: open.card }
-  return fitsDialog(open.command, surface) ? { question: BOX_QUESTION, command: open.command } : { question: boxQuestion(open.command) }
+  return fitsDialog(open.command, surface) ? { question: open.boxed, command: open.command } : { question: withCommand(open.boxed, open.command) }
 }
 
 /** The box under the row of a call that waits for the person. */

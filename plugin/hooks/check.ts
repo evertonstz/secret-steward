@@ -1,11 +1,12 @@
 // The answer of `tool.check` for one command: the helper guard, the engine's rules, the judges, refusals and the one-time allowance.
 import { allowDialog } from './lib/dialogs.js'
 import { digestBlock } from './lib/digest.js'
+import type { Unread } from './lib/files.js'
 import { KEYCHAIN_READ, mentionsHelper, unwrapCommand } from './lib/helper.js'
 import { findNames } from './lib/names.js'
 import type { Secret } from './lib/registry.js'
 import { abbreviate, type Refusal, refusalLabel, refusalReason, ruleSentence, rulesOf } from './lib/rules.js'
-import { ALLOWED_WARNING, composeAskReason, couldNotCheckReason, HELPER_MENTION, keychainReason, warningLines } from './lib/text.js'
+import { ALLOWED_WARNING, composeAskReason, couldNotCheckReason, HELPER_MENTION, keychainReason, unreadNote, warningLines } from './lib/text.js'
 import { type CheckAnswer, type CheckEvent, settle, shownCommand, showWhileWaiting, warn } from './approval.js'
 import { type $, logQuietly, NOTHING, omitUndefined, record, session } from './engine.js'
 import { askDigest, cacheKey, type Checked, judgeCommand, logWhy, NO_FILES, ruleFiles, ruleLogOf, type Sources } from './judging.js'
@@ -26,6 +27,8 @@ let answers = new Map<string, Promise<CheckAnswer>>()
 let refusals = 0
 // `sources`: the files it was judged with.
 let lastRefused: { command: string; names: readonly string[]; sources: Sources; refusal: Refusal } | undefined
+// The scripts the agent was told about, by name.
+let unreadTold = new Set<string>()
 // Exact command text -> the time its one-time allowance ends, and the files it was given for.
 let allowed = new Map<string, { until: number; files: string }>()
 // The model's commands this plugin is asking Claude Code's own rules about right now: its own hook passes those through (no recursion).
@@ -115,12 +118,20 @@ async function checkBash($: $, command: string, live: boolean, wrapped: Ticketed
   }
   if (checked.action === 'run' && !isRead) return { answer: undefined, warnings: [] }
   if (isRead && live) await logKeychain($, names)
-  const ask = omitUndefined({ names, command, secrets, leak: checked.leakAsk ? { why: checked.why } : undefined, rules: checked.asks, keychain: isRead, couldNot: checked.couldNot, digest: checked.digest })
+  const ask = omitUndefined({ names, command, secrets, leak: checked.leakAsk ? { why: checked.why } : undefined, rules: checked.asks, keychain: isRead, couldNot: checked.couldNot, digest: checked.digest, unread: sources.unread.length === 0 ? undefined : sources.unread })
+  if (live) await tellUnread($, sources.unread)
   return {
     answer: { decision: 'ask', reason: composeAskReason({ ...ask, digest: checked.digest && digestBlock(checked.digest) }), ask },
     warnings: warningLines(ask),
     approved: warningLines(omitUndefined({ names, rules: [], couldNot: checked.couldNot })),
   }
+}
+
+/** The agent does not see the box: one note for each script tells it how to make the next command one that can be checked. */
+async function tellUnread($: $, unread: readonly Unread[]): Promise<void> {
+  const fresh = unread.filter(u => !unreadTold.has(u.name))
+  // Marked only once the note is in: a failed one is tried again next time.
+  if (fresh.length > 0 && (await reminder($, unreadNote(fresh)))) for (const u of fresh) unreadTold.add(u.name)
 }
 
 function remember(key: string, checked: Checked): void {
@@ -242,6 +253,7 @@ export function resetCheck(): void {
   judged = new Map()
   refusals = 0
   lastRefused = undefined
+  unreadTold = new Set()
   allowed = new Map()
   probing = new Map()
   answers = new Map()
