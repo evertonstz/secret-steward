@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.0](https://github.com/evertonstz/secret-steward/compare/v0.5.1...v0.6.0) (2026-12-21)
+
+
+### Features
+
+* a library reads the shell text, in the checking program ([d156432](https://github.com/evertonstz/secret-steward/commit/d1564328164efcc958029c9cff309bfdd0991cee))
+* clearer windows, a log that tells all, and /secret allow-refused ([878cc95](https://github.com/evertonstz/secret-steward/commit/878cc95c8ea9217c29b0cfcd8cde194e54148bad))
+
+
+### Bug Fixes
+
+* **run:** a script that zsh runs, or a planner that fails, always reaches the person ([12f9a31](https://github.com/evertonstz/secret-steward/commit/12f9a31fcde061cca056f788ccb9feb3919de2b5))
+
 ## 0.5.1 (2026-12-20)
 
 - Fix: 0.5.0 did not build with Homebrew, so nobody could install it. Everything new in it arrives with this version.
