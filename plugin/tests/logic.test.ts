@@ -217,6 +217,7 @@ test('parseCommand: the rule forms, rules and allow', () => {
   expect(parseCommand(`rule add ${N} ask staging only`)).toEqual({ kind: 'rule-add', name: N, rule: 'ask', text: 'staging only' })
   expect(parseCommand(`rule kind ${N} 2 ask`)).toEqual({ kind: 'rule-kind', name: N, id: 2, rule: 'ask' })
   expect(parseCommand(`rule rm ${N} 3`)).toEqual({ kind: 'rule-rm', name: N, id: 3 })
+  expect(parseCommand('allow-refused')).toEqual({ kind: 'allow' })
   expect(parseCommand('run-once')).toEqual({ kind: 'allow' })
   for (const bad of ['rules', 'rules lower', 'rule', `rule add ${N}`, `rule add ${N} maybe text`, `rule add ${N} block`, `rule kind ${N} 0 ask`, `rule kind ${N} 1 maybe`, `rule rm ${N}`, `rule rm ${N} x`, 'rule add bad block x', `rule zap ${N} 1`]) {
     expect(parseCommand(bad).kind).toBe('error')
@@ -388,7 +389,8 @@ test('a renamed command keeps its old name, and help shows only the new one', ()
   for (const [old, now] of Object.entries(OLD_NAMES)) {
     expect(parseCommand(`${old} A_aaaaaa some words`)).toEqual(parseCommand(`${now} A_aaaaaa some words`))
     expect(parseCommand(old).kind).not.toBe('help')
-    expect(HELP).not.toContain(`/secret ${old}`)
+    // Whole words: `allow` is the start of `allow-refused`.
+    expect(HELP).not.toMatch(new RegExp(`/secret ${old}(?![\\w-])`))
   }
 })
 

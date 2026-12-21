@@ -175,6 +175,9 @@ final class AskPanel: Panel {
   private let fields = Fields()
   private let sensor = NSView(), status: NSTextField
   private var box: CommandBox?, password: NSButton!, yes: YesButton!, no: NSButton!
+  /// Writing to Claude instead of answering: the bottom row is the field, and nothing can allow the command (D103).
+  private var isWriting = false
+  private var write: NSButton?, send: NSButton?, answers: NSView!, writing: NSView?
   private var context: LAContext?
   private var isPassword = false
   /// A finger is needed: the question says so, or the click was not the person's.
@@ -196,7 +199,9 @@ final class AskPanel: Panel {
   func start(idle: Double, most: Double) -> Bool {
     guard let place = Place.now() else { return false }
     let wanted = sheet.body.map { CommandBox.width(of: $0) + 40 } ?? 0
-    let width = min(max(620, wanted), 800, place.screen.width - 80)
+    // The third button needs room beside the sensor and the password.
+    let least: CGFloat = fields.hasWordsPart(sheet.parts) ? 760 : 620
+    let width = min(max(least, wanted), 800, place.screen.width - 80)
     let inner = width - 40
 
     var rows = [head(inner)]
@@ -282,9 +287,69 @@ final class AskPanel: Panel {
       l.preferredMaxLayoutWidth = 200
       l.setContentCompressionResistancePriority(.required, for: .horizontal)
     }
-    let f = row([no, password, NSView(), column(sheet.note.isEmpty ? [status] : [status, note], 2, .trailing), sensor, yes], 10)
-    f.widthAnchor.constraint(equalToConstant: inner).isActive = true
-    return f
+    for b in [no, password] as [NSView] { b.setContentCompressionResistancePriority(.required, for: .horizontal) }
+    var left: [NSView] = [no]
+    if fields.wordsField != nil {
+      // Beside the sensor and the password there is room for the long title only on a card of full width.
+      let w = button(inner >= 720 ? "Tell Claude what to do instead…" : "Tell Claude instead…", #selector(startWriting))
+      w.setContentCompressionResistancePriority(.required, for: .horizontal)
+      write = w
+      left.append(w)
+    }
+    let a = row(left + [password, NSView(), column(sheet.note.isEmpty ? [status] : [status, note], 2, .trailing), sensor, yes], 10)
+    a.widthAnchor.constraint(equalToConstant: inner).isActive = true
+    answers = a
+    guard let field = fields.wordsField else { return a }
+    // Both rows in one place of the same height: the card never changes size, and so never moves under the pointer.
+    let back = button("Back", #selector(stopWriting))
+    let s = button("Send to Claude", #selector(sendWords))
+    s.bezelColor = .controlAccentColor
+    send = s
+    let over = text("The command will not run. Claude reads this instead.", 11, .regular, .secondaryLabelColor, width: inner - 260)
+    let middle = column([over, field], 4)
+    field.widthAnchor.constraint(equalToConstant: inner - 260).isActive = true
+    let w = row([back, middle, NSView(), s], 10, .bottom)
+    w.widthAnchor.constraint(equalToConstant: inner).isActive = true
+    w.isHidden = true
+    writing = w
+    fields.sent = { [weak self] in self?.sendWords() }
+    fields.back = { [weak self] in self?.stopWriting() }
+    let both = NSStackView()
+    both.orientation = .vertical
+    both.setViews([a, w], in: .center)
+    // The sensor sets the height when there is one; else the field with its line above.
+    both.heightAnchor.constraint(equalToConstant: max(isTouch ? 64 : 0, w.fittingSize.height)).isActive = true
+    return both
+  }
+
+  @objc private func startWriting() {
+    guard !done, let field = fields.wordsField else { return }
+    isWriting = true
+    // Escape belongs to the field now: it goes back, it does not refuse.
+    no.keyEquivalent = ""
+    disarmSensor()
+    answers.isHidden = true
+    writing?.isHidden = false
+    window.makeFirstResponder(field)
+    update()
+  }
+
+  /// The words stay, for a second try.
+  @objc private func stopWriting() {
+    guard !done else { return }
+    isWriting = false
+    // The row under the pointer changed: a click or a finger meant for "Send to Claude" must not answer the yes there now.
+    seen = nil
+    no.keyEquivalent = "\u{1b}"
+    writing?.isHidden = true
+    answers.isHidden = false
+    window.makeFirstResponder(nil)
+    update()
+  }
+
+  @objc private func sendWords() {
+    guard !done, isWriting, fields.hasWords else { return }
+    end(End.no)
   }
 
   /// What stays under the notch while macOS asks for the password. A click brings the card back, to read it again.
@@ -316,7 +381,8 @@ final class AskPanel: Panel {
     let ctx = context
     context = nil
     steady = []
-    let filled = result == End.late || result == End.hidden ? Filled() : fields.filled()
+    var filled = result == End.late || result == End.hidden ? Filled() : fields.filled()
+    if !isWriting { filled.words = "" }
     fields.wipe()
     hide(answered: result != End.late && result != End.hidden)
     if result <= 0 { ctx?.invalidate() }
@@ -338,11 +404,11 @@ final class AskPanel: Panel {
   /// The strip holds the level.
   private var isCovered: Bool { Cover.isOver(page, above: place.strip) }
   /// Everything a yes needs but the yes itself.
-  private var isReady: Bool { isSettled && !isUnread && fields.hasAllItNeeds && !fields.hasWords }
+  private var isReady: Bool { isSettled && !isUnread && fields.hasAllItNeeds && !isWriting }
 
   /// Why there is no yes yet.
   private var waiting: String {
-    isUnread ? "Scroll to the end first" : !fields.hasAllItNeeds ? "Type the value first" : fields.hasWords ? "Your words go with a no" : "One moment…"
+    isUnread ? "Scroll to the end first" : !fields.hasAllItNeeds ? "Type the value first" : "One moment…"
   }
 
   /// Looks again until the card closes, at random intervals: another window could flash between looks of an even beat.
@@ -355,7 +421,7 @@ final class AskPanel: Panel {
   /// Shows what can be answered now.
   private func update() {
     guard !done else { return }
-    no.title = fields.hasWords ? "Send to Claude" : sheet.no
+    send?.isEnabled = fields.hasWords
     yes.isHidden = isTouch
     sensor.isHidden = !isTouch
     password.isHidden = !isTouch

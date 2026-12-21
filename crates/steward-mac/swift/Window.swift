@@ -64,6 +64,7 @@ class Panel: NSObject, NSWindowDelegate {
   private(set) var done = false
   /// Keeps open panels alive: a window's delegate is a weak reference.
   private static var open: Set<Panel> = []
+  static var isAnyOpen: Bool { !open.isEmpty }
   /// When the person last did something here (D86).
   private var active = Date()
   private var monitor: Any?
@@ -180,11 +181,23 @@ public func ssAsk(_ json: UnsafePointer<UInt8>, _ count: Int, _ idle: Double, _ 
   return result
 }
 
+/// While the window with the secrets is in the Dock, the Dock offers Quit. It closes that window: the helper holds the
+/// open secrets. At any other time a quit, at logout too, ends the helper as before.
+private final class Stays: NSObject, NSApplicationDelegate {
+  static let one = Stays()
+  func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+    guard Browser.isOpen else { return .terminateNow }
+    Browser.close()
+    return .terminateCancel
+  }
+}
+
 /// Runs the windows. Never returns. `locked` is called each time the screen locks, sleeps or the user switches away.
 @_cdecl("ss_app_run")
 public func ssAppRun(_ locked: @escaping @convention(c) () -> Void) {
   let app = NSApplication.shared
   app.setActivationPolicy(.accessory)
+  app.delegate = Stays.one
   Focus.watch()
   // Without an Edit menu a field has no Command-V.
   let edit = NSMenu(title: "Edit")

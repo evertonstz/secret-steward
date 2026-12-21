@@ -27,7 +27,7 @@ Every question comes in the helper's own window, which grows out of the notch. S
 Type `/secret add GITHUB_TOKEN repo scope, for gh`. One window asks when it should want your touch and takes the value. Or let Claude ask: the same window then shows what Claude proposes, with a tick beside each rule you may keep. Never type a value into the chat.
 
 ### See and change my secrets
-Type `/secret`, or `secret-steward` in a terminal. A window shows every secret with its limits and changes any of them. `/secret list` prints the secrets of this folder in the chat.
+Type `/secret`, or `secret-steward` in a terminal. A window shows every secret with its limits; it is in the Dock while it is open. To change something, click its **Edit…** button, change the text and click **Save**; each change is then asked about like one from the chat. `/secret list` prints the secrets of this folder in the chat.
 
 ### Let any program use a secret
 `/secret programs <NAME> any`, then choose "Let any program use it". The level does not change.
@@ -48,7 +48,7 @@ Type `/secret`, or `secret-steward` in a terminal. A window shows every secret w
 Type `/secret grant <NAME>` there, or `/secret grant <NAME> repo` for all worktrees of the repository. `/secret revoke <NAME>` stops it again. In the folder where a secret was added it always works.
 
 ### Run a command that was refused
-`/secret run-once` shows the last refused command and lets exactly that one run, one time, within 10 minutes. If it is refused often, change the rule instead.
+A rule says "never push to main", and you want this one push anyway. `/secret allow-refused` shows the last refused command and lets exactly that one run, one time, within 10 minutes. Claude then runs it again by itself. The rule stays; if it is refused often, change the rule instead.
 
 ### Use a secret in a script
 The script does not see the secret by itself: pass it on the same line, `TOKEN="$<NAME>" ./report.sh`. Give the script an ending that says its type (`.sh`, `.py`) and run it by its plain path. The checks then read it. A script with no ending is never opened, because a key file has none either, and the window says "Not read".
@@ -59,7 +59,7 @@ Claude checks through your own Claude Code, with nothing to set up. `/secret che
 A program of your own can check too: `/secret checker add <name> <path>`. It reads one command as JSON and answers with JSON. At first it can only make the window ask you. With `/secret checker trust <name>` it can also clear a command that the built-in checks are not sure about, until its file changes. It never clears one that they call risky.
 
 ### See what ran
-Type `secret-steward log` in a terminal outside Claude Code, and touch. It prints the last 20 commands that used a secret, what was found and what you answered; `secret-steward log 200` prints all that are kept. At most 200 are kept, with no values. No window and no chat shows it.
+Type `secret-steward log` in a terminal outside Claude Code, and touch. It prints the last 20 commands that used a secret, what was found and what you answered, and which ones you allowed after a refusal. A long command shows its first 6 lines; `secret-steward log --full` shows all of them, and `secret-steward log 200` all commands that are kept. At most 200 are kept, with no values. No window and no chat shows it.
 
 ### Update
 Run `brew upgrade evertonstz/secret-steward/secret-steward`, then `secret-steward setup` in a terminal outside Claude, with the same passphrase. While `setup` runs, macOS may show one box that asks for your Mac password to open `secret-steward` in the Keychain: choose Always Allow in that one. Choose Deny if a second box appears, or one at any other time: another program can use the same name. Then type `/reload-plugins` in each open session. Until `setup` has run, the earlier version keeps working. `secret-steward status` shows which version is installed.
@@ -71,10 +71,10 @@ Run `brew upgrade evertonstz/secret-steward/secret-steward`, then `secret-stewar
 
 | You see | It means | What to do |
 |---|---|---|
-| "Run this command?" with "May leak" or "May break" | A check found a risk | Read the command. "Run it once" or "Don't run it"; you can also type what Claude should do instead |
+| "Run this command?" with "May leak" or "May break" | A check found a risk | Read the command. "Run it once" or "Don't run it". "Tell Claude what to do instead…" opens a field: Enter sends it and the command does not run, Escape goes back |
 | "Not sure", "May not follow", "Could not check" | No check could tell, or one did not answer. The window says why | Read the command yourself |
 | "Not read" | A script that no check could read | Read the script yourself, or give it an ending |
-| "refused" | The command breaks a block rule, or sends the value to a host that is not its own service | Let Claude change the command, or `/secret run-once` |
+| "refused" | The command breaks a block rule, or sends the value to a host that is not its own service | Let Claude change the command, or `/secret allow-refused` |
 | "Nothing changed: you kept it as it was." | The first option was chosen, or the window was closed | Run it again and choose the other option |
 | A command that uses a program not on the list is refused | The program list | `/secret programs <NAME>` shows the way to change it |
 | "the secret helper is missing, too old, not set up or not signed" | The program on the Mac does not answer | `secret-steward setup` in a terminal |
@@ -139,21 +139,21 @@ What is checked leaves your Mac: it goes to Anthropic through your Claude Code, 
 | `/secret rule rm <NAME> <id>` | Deletes a rule |
 | `/secret grant <NAME> [repo]` | Allows it in this folder, or in all worktrees of this repository |
 | `/secret revoke <NAME>` | Stops allowing it in this folder |
-| `/secret run-once` | Lets the last refused command run one time |
+| `/secret allow-refused` | Lets the last refused command run one time; the rule stays |
 | `/secret checkers` | What checks your commands |
 | `/secret checker key` | Takes a key for Jev |
 | `/secret checker add <name> <path>` | Adds a program of yours as a checker |
 | `/secret checker trust <name>` | Lets it clear a command too, until its file changes |
 | `/secret checker rm <name>` | Removes it; `jev` removes the key |
 
-Older names still work: `edit` is now `describe`, `set` is `value`, `allow` is `run-once`.
+Older names still work: `edit` is now `describe`, `set` is `value`, `run-once` and `allow` are `allow-refused`.
 
 In a terminal:
 
 | Command | What it does |
 |---|---|
 | `secret-steward` | Opens the window with your secrets |
-| `secret-steward log [count]` | The last commands that used a secret. It asks for your touch, and refuses inside Claude Code |
+| `secret-steward log [count] [--full]` | The last commands that used a secret. It asks for your touch, and refuses inside Claude Code |
 | `secret-steward status` | The installed version, and whether an update waits |
 | `secret-steward setup` | Signs and installs the program. Run it after every install or upgrade |
 | `secret-steward uninstall` | Removes the program and the plugin. The secrets stay |

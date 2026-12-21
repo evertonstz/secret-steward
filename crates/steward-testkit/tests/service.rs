@@ -641,7 +641,7 @@ fn a_refused_command_runs_at_no_level_and_says_more_each_time() {
             "{second}"
         );
         let third = go_with(&w, Some(SESSION), broken_rule).unwrap_err().message;
-        assert!(third.contains("/secret run-once"), "{third}");
+        assert!(third.contains("/secret allow-refused"), "{third}");
         assert_eq!(
             w.approver.asked(),
             0,
@@ -674,6 +674,12 @@ fn the_person_lets_one_refused_command_through_once() {
     assert_eq!(w.approver.last().question().needs(), Needs::Touch);
     assert!(go_with(&w, Some(OTHER_SESSION), broken_rule).is_err());
     assert!(go_with(&w, Some(SESSION), broken_rule).is_ok());
+    // The log says it was let through, and which rule it broke: "ran" alone looked as if nobody was asked.
+    w.approver.then([Yes]);
+    let log = w.service.read_log(None).unwrap();
+    let last = log.last().unwrap();
+    assert_eq!(last.outcome, Outcome::AllowedOnce);
+    assert!(last.why.iter().any(|w| w.starts_with("rule 1")), "{last:?}");
     assert!(
         go_with(&w, Some(SESSION), broken_rule).is_err(),
         "only once"
@@ -691,6 +697,16 @@ fn the_persons_words_reach_claude_with_the_no() {
     w.approver.then([NoSaying("use staging")]);
     let fail = go_with(&w, Some(SESSION), risky).unwrap_err();
     assert_eq!(fail.message, "The person said no, and: \"use staging\"");
+    // The log is the person's: it speaks to them.
+    w.approver.then([Yes]);
+    let log = w.service.read_log(None).unwrap();
+    assert!(
+        log.last()
+            .unwrap()
+            .why
+            .contains(&"You said no, and: \"use staging\"".to_owned()),
+        "{log:?}"
+    );
 }
 
 // ---- adding and changing ----

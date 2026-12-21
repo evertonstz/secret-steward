@@ -194,7 +194,7 @@ flow('each tool makes its change and says so', {}, async ($, w) => {
 flow('Claude cannot loosen a secret', { secrets: [secret(GH, 'd', { level: 'session', programs: ['gh'] })] }, async ($, w) => {
   expect(await tool($, 'update_secret', { name: GH, level: 'open' })).toContain('only the person')
   expect(await tool($, 'update_secret', { name: GH, programs: [] })).toContain('only the person')
-  for (const c of [`level ${GH} no-prompt`, `programs ${GH} any`, `rule rm ${GH} 1`, 'run-once', 'checkers', 'checker key', 'checker trust x']) expect(await slash($, c, 'plugin')).toContain('only the person')
+  for (const c of [`level ${GH} no-prompt`, `programs ${GH} any`, `rule rm ${GH} 1`, 'allow-refused', 'run-once', 'checkers', 'checker key', 'checker trust x']) expect(await slash($, c, 'plugin')).toContain('only the person')
   expect(w.helper.asked).toEqual([])
 })
 
@@ -220,7 +220,6 @@ flow('each command of the person is one request, and Claude gets one note', {}, 
     [`rule rm ${GH} 1`, { op: 'rule_remove', id: 1 }, 'Deleted rule 1', 'removed rule 1'],
     [`grant ${AWS} repo`, { op: 'allow', only: 'repo' }, `all worktrees of ${MAIN}`, 'is now usable here'],
     [`revoke ${AWS}`, { op: 'stop_allowing' }, 'no longer allowed', 'no longer usable'],
-    ['run-once', { op: 'run_once' }, 'Allowed once', 'run once, within 10 minutes'],
     [`rm ${GH}`, { op: 'remove' }, `Deleted ${GH}`, `removed ${GH}`],
   ]
   for (const [command, request, says, note] of commands) {
@@ -234,8 +233,32 @@ flow('each command of the person is one request, and Claude gets one note', {}, 
   expect(notes(w)).not.toContain(FAKE)
 })
 
+// What a timer started runs on later promises: let them all run.
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 50; i++) await Promise.resolve()
+}
+
+flow('after the person allows a refused command, Claude goes on by itself', {}, async ($, w) => {
+  // The old names keep working (docs/questions.md).
+  for (const name of ['allow-refused', 'run-once', 'allow']) {
+    const [asked, submitted] = [w.helper.asked.length, w.submitted.length]
+    expect(await slash($, name)).toContain('Allowed once')
+    await settle()
+    expect(w.helper.asked.at(-1)).toMatchObject({ op: 'run_once' })
+    expect(w.helper.asked.length).toBe(asked + 1)
+    expect(w.submitted.length).toBe(submitted + 1)
+    expect(w.submitted.at(-1)!.text).toContain('Run it again exactly as it was')
+  }
+  expect(w.appended).toEqual([])
+  // No new turn: Claude still gets the note, and waits for the person.
+  w.submitFail = true
+  expect(await slash($, 'allow-refused')).toContain('Allowed once')
+  await settle()
+  expect(JSON.stringify(w.appended.at(-1))).toContain('Run it again exactly as it was')
+})
+
 flow('a no to a command of the person tells Claude nothing', {}, async ($, w) => {
-  for (const c of [`level ${GH} always`, `rm ${GH}`, `grant ${AWS}`, `rule add ${GH} ask x y`, 'run-once', 'checker key']) {
+  for (const c of [`level ${GH} always`, `rm ${GH}`, `grant ${AWS}`, `rule add ${GH} ask x y`, 'allow-refused', 'checker key']) {
     w.helper.answer = 'declined'
     expect([c, await slash($, c)]).toEqual([c, 'Nothing changed: you kept it as it was.'])
   }

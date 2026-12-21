@@ -42,7 +42,7 @@ const LEVEL_USAGE = `/secret level <NAME> no-prompt|once|always, ${NAME_USAGE}`
 const PROGRAMS_USAGE = `/secret programs <NAME> any, or /secret programs <NAME> <program>..., ${NAME_USAGE}`
 
 /** Names a command had before. They keep working; help and the guide show the new ones. */
-export const OLD_NAMES: Record<string, string> = { allow: 'run-once', edit: 'describe', set: 'value' }
+export const OLD_NAMES: Record<string, string> = { allow: 'allow-refused', 'run-once': 'allow-refused', edit: 'describe', set: 'value' }
 
 type Command = { usage: string; does: string }
 /** Every command, by what the person wants to do. The help is made from it, and `languages.rs` looks for each usage in the guide. */
@@ -82,7 +82,7 @@ export const COMMANDS: { group: string; commands: Command[] }[] = [
       { usage: '/secret revoke <NAME>', does: 'stop allowing it in this folder' },
     ],
   },
-  { group: 'After a refusal', commands: [{ usage: '/secret run-once', does: 'let the last refused command run one time, unchanged, within 10 minutes' }] },
+  { group: 'After a refusal', commands: [{ usage: '/secret allow-refused', does: 'let the last refused command run one time, unchanged, within 10 minutes; the rule stays' }] },
   {
     group: 'What checks your commands',
     commands: [
@@ -177,7 +177,7 @@ export function parseCommand(args: string): Parsed {
       if ('error' in checked) return { kind: 'error', error: checked.error }
       return { kind: 'programs', name, programs: checked.programs }
     }
-    case 'run-once':
+    case 'allow-refused':
       return { kind: 'allow' }
     case 'describe': {
       const [name, ...words] = rest

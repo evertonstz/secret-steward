@@ -88,7 +88,7 @@ impl Refusal {
         };
         if streak >= 3 {
             return format!(
-                "refused {streak} times in a row. Stop trying this command and variations of it. It {what}. Tell the person in chat that {stands}; they can type /secret run-once to let that one command run once. {NO_WORKAROUND}"
+                "refused {streak} times in a row. Stop trying this command and variations of it. It {what}. Tell the person in chat that {stands}; they can type /secret allow-refused to let that one command run once. {NO_WORKAROUND}"
             );
         }
         let briefs: String = if streak == 2 {
@@ -176,7 +176,7 @@ mod tests {
         assert!(two.ends_with("GH_a1b2c3: for gh. Its level: no prompt. Its programs: gh. Its rules: 1 (block) \"no pushes\"."));
         let three = r.reason(3, &[meta()]);
         assert!(three.starts_with("refused 3 times in a row. Stop trying"));
-        assert!(three.contains("/secret run-once"));
+        assert!(three.contains("/secret allow-refused"));
         let foreign = Refusal::Foreign {
             names: vec!["GH_a1b2c3".into()],
         };

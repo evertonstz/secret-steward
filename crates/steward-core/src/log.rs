@@ -29,6 +29,9 @@ pub enum Outcome {
     Refused,
     /// The person said no or did not answer, or it could not run.
     Stopped,
+    /// A refused command the person let through once.
+    #[serde(rename = "allowed_once")]
+    AllowedOnce,
 }
 
 impl Outcome {
@@ -38,6 +41,7 @@ impl Outcome {
             Self::Approved => "ran after your yes",
             Self::Refused => "refused",
             Self::Stopped => "did not run",
+            Self::AllowedOnce => "ran once, because you allowed it",
         }
     }
 }

@@ -1,4 +1,8 @@
 //! A plain call: one program with its arguments and nothing else (D62). It runs without a shell.
+//!
+//! Ours (D102): `shell-words` and `shlex` only split words and take `psql; env` or `psql $(env)` as plain ones, so every
+//! refusal here would stay. `brush-parser` agrees on 55 of 63 of our cases but is too big for the program that holds open
+//! values (tried 2026-12-21).
 
 /// A piece of an argument: text as it is, or the value of a secret.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -73,6 +73,8 @@ struct Allowed {
     session: Option<Session>,
     command: String,
     key: String,
+    /// What it broke, for the log.
+    broke: String,
     until: u64,
 }
 
@@ -325,14 +327,18 @@ impl Service {
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Run, Fail> {
         let mut why = Vec::new();
-        let mut is_asked = false;
-        let run = self.decide_run(ask, session, look, resolve, &mut why, &mut is_asked);
+        // How it may run: nobody asked, asked, or let through once.
+        let mut ran = Outcome::Ran;
+        let run = self.decide_run(ask, session, look, resolve, &mut why, &mut ran);
         let outcome = match &run {
-            Ok(_) if is_asked => Outcome::Approved,
-            Ok(_) => Outcome::Ran,
+            Ok(_) => ran,
             Err(f) if f.code == Code::Refused => Outcome::Refused,
             Err(f) => {
-                why.push(f.message.clone());
+                // The message is written for Claude; the log is read by the person.
+                why.push(match f.message.strip_prefix("The person said no") {
+                    Some(rest) if f.code == Code::Declined => format!("You said no{rest}"),
+                    _ => f.message.clone(),
+                });
                 Outcome::Stopped
             }
         };
@@ -359,7 +365,7 @@ impl Service {
         look: impl FnOnce(&[Meta], &dyn Fn(&str) -> bool) -> Looked,
         resolve: impl Fn(&str) -> Option<String>,
         why: &mut Vec<String>,
-        is_asked: &mut bool,
+        ran: &mut Outcome,
     ) -> Result<Run, Fail> {
         check_ticket(&ask.ticket)?;
         if ask.names.is_empty() || ask.names.len() > 16 {
@@ -393,7 +399,19 @@ impl Service {
             .map_or(ask.shell.as_str(), |p| p.program.as_str())
             .to_owned();
         let metas: Vec<Meta> = entries.iter().map(|e| e.meta.clone()).collect();
-        let looked = look(&metas, &|key| self.take_allowed(session, &ask.command, key));
+        let broke = Mutex::new(None);
+        let looked = look(&metas, &|key| {
+            let taken = self.take_allowed(session, &ask.command, key);
+            let is_taken = taken.is_some();
+            if is_taken {
+                *lock(&broke) = taken;
+            }
+            is_taken
+        });
+        if let Some(b) = lock(&broke).take() {
+            why.push(b);
+            *ran = Outcome::AllowedOnce;
+        }
         let findings = match looked.verdict {
             Verdict::Clear => Vec::new(),
             Verdict::Ask(findings) => findings,
@@ -464,7 +482,9 @@ impl Service {
             let question = asks::run(&facts(name, entry.meta.level, false));
             let (request, approval, _) = self.ask_touch(question)?;
             is_shown = true;
-            *is_asked = true;
+            if *ran == Outcome::Ran {
+                *ran = Outcome::Approved;
+            }
             // What runs is what the approved text says.
             command = approved_command(&request)?;
             let locks = self.locks();
@@ -479,7 +499,9 @@ impl Service {
             let m = &entries[0].meta;
             let question = asks::run(&facts(&m.name, m.level, true));
             let (Consent { .. }, _) = self.ask_click(question)?;
-            *is_asked = true;
+            if *ran == Outcome::Ran {
+                *ran = Outcome::Approved;
+            }
         }
         if command != ask.command {
             return Err(Fail::internal(
@@ -526,7 +548,7 @@ impl Service {
     }
 
     /// True once, for exactly the command the person let through, with the same scripts and rules.
-    fn take_allowed(&self, session: Option<Session>, command: &str, key: &str) -> bool {
+    fn take_allowed(&self, session: Option<Session>, command: &str, key: &str) -> Option<String> {
         let now = self.now();
         let mut state = lock(&self.state);
         state.allowed.retain(|a| a.until > now);
@@ -534,7 +556,7 @@ impl Service {
             .allowed
             .iter()
             .position(|a| a.session == session && a.command == command && a.key == key);
-        at.map(|i| state.allowed.remove(i)).is_some()
+        at.map(|i| state.allowed.remove(i).broke)
     }
 
     /// Lets the last refused command of this session run one time, after a touch (D29, D80).
@@ -557,6 +579,7 @@ impl Service {
             session,
             command: refused.command,
             key: refused.key,
+            broke: refused.refusal.short(),
             until,
         });
         Ok(())

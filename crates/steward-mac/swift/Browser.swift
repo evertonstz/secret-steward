@@ -46,6 +46,8 @@ final class Browser: NSObject, ObservableObject, NSWindowDelegate {
 
   static var isOpen: Bool { one.window?.isVisible == true }
 
+  static func close() { one.window?.close() }
+
   static func front() {
     one.window?.makeKeyAndOrderFront(nil)
   }
@@ -68,9 +70,29 @@ final class Browser: NSObject, ObservableObject, NSWindowDelegate {
       w.center()
       window = w
     }
+    // In the Dock while it is open, so it can be found behind other windows. Only this window: a question must not
+    // stay behind in the Dock once it is answered.
+    NSApp.setActivationPolicy(.regular)
+    NSApp.applicationIconImage = Browser.icon
     Focus.take()
     Browser.front()
   }
+
+  /// Drawn here: the program is a bare file, with no bundle to hold an icon.
+  static let icon: NSImage = {
+    let size = NSSize(width: 512, height: 512)
+    return NSImage(size: size, flipped: false) { r in
+      let card = NSBezierPath(roundedRect: r.insetBy(dx: 50, dy: 50), xRadius: 92, yRadius: 92)
+      NSGradient(starting: NSColor(calibratedRed: 0.20, green: 0.42, blue: 0.95, alpha: 1), ending: NSColor(calibratedRed: 0.10, green: 0.20, blue: 0.62, alpha: 1))?
+        .draw(in: card, angle: -90)
+      let config = NSImage.SymbolConfiguration(pointSize: 220, weight: .semibold).applying(.init(paletteColors: [.white]))
+      if let key = NSImage(systemSymbolName: "key.fill", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
+        let k = key.size
+        key.draw(in: NSRect(x: (r.width - k.width) / 2, y: (r.height - k.height) / 2, width: k.width, height: k.height))
+      }
+      return true
+    }
+  }()
 
   func send(_ request: [String: Any]) {
     guard !isWaiting, let act, let data = try? JSONSerialization.data(withJSONObject: request) else { return }
@@ -85,6 +107,9 @@ final class Browser: NSObject, ObservableObject, NSWindowDelegate {
   }
 
   func windowWillClose(_: Notification) {
+    // A question on screen keeps the keyboard and the Dock: it gives both back when it is answered. Another program can
+    // close this window with a quit message while a value is being typed into a question.
+    guard !Panel.isAnyOpen else { return }
     DispatchQueue.main.async { Focus.giveBack() }
   }
 }
@@ -151,26 +176,39 @@ private struct BrowserView: View {
 private struct SecretView: View {
   @ObservedObject var model: Browser
   let secret: Stored
-  @State private var description = ""
-  @State private var programs = ""
-  @State private var rule = ""
-  @State private var kind = "block"
+  @State private var editing: Editing?
+
+  /// One change per sheet, as one question per change.
+  enum Editing: String, Identifiable { case description, programs, rule; var id: String { rawValue } }
 
   private var grants: [Grant] { model.shown.grants.filter { $0.name == secret.name } }
-  private var typedPrograms: [String] { programs.split(whereSeparator: \.isWhitespace).map(String.init) }
 
   var body: some View {
     Form {
       Section {
-        LabeledContent("Name") { Text(verbatim: secret.name).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
-        HStack {
-          TextField("What it is for", text: $description)
-          Button("Change") { model.change("edit", secret.name, ["description": description]) }
-            .disabled(description == secret.description || description.isEmpty)
+        HStack(alignment: .center, spacing: 14) {
+          Image(systemName: "key.fill").font(.system(size: 20, weight: .medium)).foregroundStyle(.white)
+            .frame(width: 42, height: 42).background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.gradient))
+          VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: secret.name).font(.system(.title3, design: .monospaced).weight(.semibold)).textSelection(.enabled)
+            Text(levels.first { $0.0 == secret.level }?.1 ?? secret.level).foregroundStyle(.secondary)
+          }
         }
-        if secret.describedBy == "agent" { Text("These are Claude's words.").font(.caption).foregroundStyle(.secondary) }
+        .padding(.vertical, 4)
+      }
+      Section("What it is for") {
+        HStack(alignment: .firstTextBaseline) {
+          VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: secret.description).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            if secret.describedBy == "agent" { Text("Claude's words").font(.caption).foregroundStyle(.secondary) }
+          }
+          Spacer()
+          Button("Edit…") { editing = .description }
+        }
+      }
+      Section("Value") {
         HStack {
-          Text("Value")
+          Text("Hidden. It is never shown, here or to Claude.").foregroundStyle(.secondary)
           Spacer()
           Button("Type a new one…") { model.change("edit", secret.name, ["newValue": true]) }
         }
@@ -183,29 +221,37 @@ private struct SecretView: View {
         Text(means[secret.level] ?? "").font(.caption).foregroundStyle(.secondary)
       }
       Section("Programs that may use it") {
-        HStack {
-          TextField("Programs", text: $programs, prompt: Text("any program")).font(.system(.body, design: .monospaced))
-          Button("Change") { model.change("edit", secret.name, ["programs": typedPrograms]) }.disabled(typedPrograms == secret.programs)
+        HStack(alignment: .firstTextBaseline) {
+          if secret.programs.isEmpty {
+            Text("Any program")
+          } else {
+            Text(verbatim: secret.programs.joined(separator: "  ")).font(.system(.body, design: .monospaced))
+          }
+          Spacer()
+          Button("Edit…") { editing = .programs }
         }
       }
       Section("Rules") {
         ForEach(secret.rules) { r in
-          HStack(alignment: .firstTextBaseline) {
-            Text(verbatim: r.by == "agent" ? "\(r.text)  (Claude's words)" : r.text)
+          HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Menu {
+              ForEach(kinds, id: \.0) { k in
+                Button(k.1) { if k.0 != r.kind { model.change("rule_kind", secret.name, ["id": r.id, "kind": k.0]) } }
+              }
+            } label: {
+              Text(kinds.first { $0.0 == r.kind }?.1 ?? r.kind).font(.caption.weight(.semibold))
+            }
+            .menuStyle(.button).buttonStyle(.bordered).tint(r.kind == "block" ? .red : .orange).fixedSize()
+            VStack(alignment: .leading, spacing: 3) {
+              Text(verbatim: r.text).fixedSize(horizontal: false, vertical: true)
+              if r.by == "agent" { Text("Claude's words").font(.caption).foregroundStyle(.secondary) }
+            }
             Spacer()
-            Picker("Kind", selection: Binding(get: { r.kind }, set: { if $0 != r.kind { model.change("rule_kind", secret.name, ["id": r.id, "kind": $0]) } })) {
-              ForEach(kinds, id: \.0) { Text($0.1) }
-            }.labelsHidden().fixedSize()
             Button("Delete…") { model.change("rule_remove", secret.name, ["id": r.id]) }
           }
         }
-        HStack {
-          TextField("New rule", text: $rule, prompt: Text("what must not happen"))
-          Picker("Kind", selection: $kind) {
-            ForEach(kinds, id: \.0) { Text($0.1) }
-          }.labelsHidden().fixedSize()
-          Button("Add") { model.change("rule_add", secret.name, ["kind": kind, "text": rule]) }.disabled(rule.isEmpty)
-        }
+        if secret.rules.isEmpty { Text("No rules yet.").foregroundStyle(.secondary) }
+        Button("Add a rule…") { editing = .rule }
       }
       Section("Where it works") {
         LabeledContent("Added in") { Text(verbatim: secret.home) }
@@ -225,14 +271,86 @@ private struct SecretView: View {
       Section { Button("Delete this secret…", role: .destructive) { model.change("remove", secret.name) } }
     }
     .formStyle(.grouped)
-    .onAppear(perform: reset)
-    .onChange(of: model.isWaiting) { _, waits in if !waits { reset() } }
+    .sheet(item: $editing) { e in
+      switch e {
+      case .description:
+        EditSheet(title: "What \(secret.name) is for", hint: "Claude reads this to know when to use it. How it may be used goes in a rule.",
+                  start: secret.description, isLong: true) { model.change("edit", secret.name, ["description": $0]) }
+      case .programs:
+        EditSheet(title: "Programs that may use \(secret.name)", hint: "Names or full paths, with spaces between them. Leave it empty for any program. More programs need your touch.",
+                  start: secret.programs.joined(separator: " "), isLong: false, mayBeEmpty: true) {
+          model.change("edit", secret.name, ["programs": $0.split(whereSeparator: \.isWhitespace).map(String.init)])
+        }
+      case .rule:
+        RuleSheet(secret: secret.name) { text, kind in model.change("rule_add", secret.name, ["kind": kind, "text": text]) }
+      }
+    }
   }
+}
 
-  private func reset() {
-    description = secret.description
-    programs = secret.programs.joined(separator: " ")
-    rule = ""
+/// A real field, with its own Save: a row of plain text and a grey button did not look like something to change.
+private struct EditSheet: View {
+  let title, hint, start: String
+  let isLong: Bool
+  var mayBeEmpty = false
+  let save: (String) -> Void
+  @State private var text = ""
+  @Environment(\.dismiss) private var dismiss
+
+  private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(verbatim: title).font(.headline)
+      TextField("", text: $text, axis: .vertical).lineLimit(isLong ? 3...6 : 1...3).textFieldStyle(.roundedBorder)
+        .font(isLong ? .body : .system(.body, design: .monospaced))
+      Text(hint).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      HStack {
+        Spacer()
+        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Save") {
+          dismiss()
+          save(trimmed)
+        }
+        .keyboardShortcut(.defaultAction)
+        .disabled(trimmed == start.trimmingCharacters(in: .whitespacesAndNewlines) || (!mayBeEmpty && trimmed.isEmpty))
+      }
+    }
+    .padding(20)
+    .frame(width: 480)
+    .onAppear { text = start }
+  }
+}
+
+private struct RuleSheet: View {
+  let secret: String
+  let add: (String, String) -> Void
+  @State private var text = ""
+  @State private var kind = "block"
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(verbatim: "A new rule for \(secret)").font(.headline)
+      TextField("", text: $text, prompt: Text("what must not happen, and what is fine"), axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
+      Picker("When a command breaks it", selection: $kind) {
+        ForEach(kinds, id: \.0) { Text($0.1) }
+      }
+      .pickerStyle(.segmented).fixedSize()
+      Text(kind == "block" ? "The command is refused." : "The command waits for your yes.").font(.caption).foregroundStyle(.secondary)
+      HStack {
+        Spacer()
+        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Add the rule") {
+          dismiss()
+          add(text.trimmingCharacters(in: .whitespacesAndNewlines), kind)
+        }
+        .keyboardShortcut(.defaultAction)
+        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+    }
+    .padding(20)
+    .frame(width: 480)
   }
 }
 

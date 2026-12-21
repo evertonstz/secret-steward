@@ -7,10 +7,30 @@ import { listText } from './lib/list.js'
 import { grantReaches, isUsable, type Who } from './lib/registry.js'
 import { LEVEL_WORDS, ruleLines } from './lib/rules.js'
 import { checkersText, LOG_TEXT, unknownSecret } from './lib/text.js'
-import { type $ } from './engine.js'
+import { type $, logQuietly, message } from './engine.js'
 import { addSecret, allowHere, change, changeRule, type RuleChange } from './secrets.js'
 import { call, currentWorkspace, failureText, listing } from './steward.js'
 import { reminder, tell } from './told.js'
+
+const ALLOWED_NOTE = 'the person let the last refused command run once, within 10 minutes. Run it again exactly as it was; any change to it, or to a script of it that was read, makes it refused again.'
+
+/**
+ * Starts Claude's next turn with this note, right after this command's answer. A command hook may not submit itself: the
+ * engine would wait on the turn the hook holds. So it is framed as the plugin's message, not the person's. When no turn
+ * starts, the note waits for the person instead.
+ */
+function goOn($: $, note: string): void {
+  const fallBack = async (why: string): Promise<void> => {
+    logQuietly($, `no new turn: ${why}`)
+    await reminder($, note)
+  }
+  $.clock.after(0, () => {
+    $.prompt.submit({ text: `secret-steward: ${note}` }).then(
+      r => (r.drop === undefined ? undefined : fallBack(r.drop)),
+      (error: unknown) => fallBack(message(error)),
+    )
+  })
+}
 
 // The last answer of `/secret`: the reminder of an update is drawn under it.
 export let lastAnswer: string | undefined
@@ -36,8 +56,9 @@ async function runSecretCommand($: $, args: string, fromPerson: boolean): Promis
       if (!fromPerson) return ONLY_PERSON
       const r = await change($, { op: 'run_once' }, who)
       if (!r.ok) return r.text
-      await reminder($, 'the person let the last refused command run once, within 10 minutes. Run it again exactly as it was; any change to it, or to a script of it that was read, makes it refused again.')
-      return 'Allowed once, for 10 minutes. Claude was told it may run that exact command once.'
+      // A turn of its own, so Claude goes on without a message from the person. It counts as theirs: they typed this.
+      goOn($, ALLOWED_NOTE)
+      return 'Allowed once, for 10 minutes. Claude runs that exact command again now.'
     }
     case 'checkers':
     case 'checker-key':

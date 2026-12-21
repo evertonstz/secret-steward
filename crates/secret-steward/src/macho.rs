@@ -2,6 +2,9 @@
 //!
 //! Signing works on a file in a folder that every program of the user can write: a program swapped in there would get the
 //! user's signature. So the signed bytes are compared in memory with the ones that were read before.
+//!
+//! Ours (D102): `goblin` and `object` find the same load commands, but `goblin` accepts a command of size 0 and `object` a
+//! header that claims 100,000 commands; what may differ after signing is our own rule (tried 2026-12-21).
 
 const MAGIC: u32 = 0xfeed_facf;
 const HEADER: usize = 32;

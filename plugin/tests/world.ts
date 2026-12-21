@@ -48,6 +48,9 @@ export type World = {
   env: Record<string, string>
   appended: unknown[]
   appendFail: boolean
+  /** Prompts the plugin submitted. */
+  submitted: { text: string }[]
+  submitFail?: boolean
   logs: string[]
   tools: string[]
   commands: string[]
@@ -163,7 +166,7 @@ export function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; env?
     monitors: [],
     checked: [],
     env: seed.env ?? {},
-    appended: [],
+    appended: [], submitted: [],
     appendFail: false,
     logs: [],
     tools: [],
@@ -172,6 +175,8 @@ export function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; env?
     now: 0,
   }
   on('clock.now', () => ({ value: w.now }))
+  // A timer fires at once: its wait is not what a test looks at.
+  on('clock.after', () => ({ value: undefined }))
   mock.env(on, w.env)
   on('session.append', (_, e, next) => {
     // A refused append resolves to { deny }, it does not throw.
@@ -195,7 +200,13 @@ export function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; env?
     return { value: { command: e.name } }
   })
   on('prompt.compose', () => ({ sections: [] }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('prompt.submit', (_, e) => {
+    if (e.origin?.kind === 'plugin') {
+      if (w.submitFail) return { drop: 'no turn' }
+      w.submitted.push({ text: e.text })
+    }
+    return { text: e.text }
+  })
   on('classic.PreToolUse', () => ({}))
   // The bottom of the chain stands for the engine and its own permission rules.
   on('tool.check', (_, e) => {

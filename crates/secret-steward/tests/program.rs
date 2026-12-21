@@ -767,6 +767,34 @@ fn the_log_is_for_the_person_in_a_terminal() {
         shown.contains("echo \\u{1b}[2J; false") && !shown.contains("echo one"),
         "{shown}"
     );
+    // A long command is shortened, unless the person asks for all of it. Who asked and where is said once for a run of
+    // commands from the same place.
+    let twelve: String = (1..=12).map(|n| format!("echo {n}\n")).collect();
+    assert!(w.tries(&twelve, "yes").0);
+    w.answers(&["yes"]);
+    let shown = text(&w.cmd().args(["log", "3"]).output().unwrap().stdout);
+    assert!(
+        shown.contains("echo 6\n") && !shown.contains("echo 7\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("6 more lines. All of them: secret-steward log --full"),
+        "{shown}"
+    );
+    assert_eq!(
+        shown.matches(" in /").count(),
+        2,
+        "three commands from two places: {shown}"
+    );
+    w.answers(&["yes"]);
+    let all = text(
+        &w.cmd()
+            .args(["log", "1", "--full"])
+            .output()
+            .unwrap()
+            .stdout,
+    );
+    assert!(all.contains("echo 12\n"), "{all}");
     w.answers(&["no"]);
     let out = w.cmd().arg("log").output().unwrap();
     assert!(!out.status.success() && out.stdout.is_empty());
@@ -951,6 +979,40 @@ fn status(w: &World) -> String {
     let out = w.cmd().arg("status").output().unwrap();
     assert!(out.status.success());
     text(&out.stdout)
+}
+
+/// The name in a terminal is Homebrew's copy, which is never signed. What only the installed copy can do, it hands over.
+#[test]
+fn homebrews_copy_hands_the_log_and_the_window_to_the_installed_one() {
+    let w = World::with("always");
+    fs::remove_file(w.path("session")).unwrap();
+    w.put("homebrew", "");
+    w.answers(&["yes"]);
+    let out = w.cmd().arg("log").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("No command has used a secret yet."));
+    let out = w.cmd().output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(w.read("window").contains(DB));
+    // Nothing installed: it says so, and does not send the person to a setup that already ran.
+    w.put("not-installed", "");
+    let out = w.cmd().arg("log").output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("Not installed yet. Run: secret-steward setup"),
+        "{}",
+        text(&out.stderr)
+    );
+    // An installed copy that is not signed either does not hand over to itself for ever.
+    fs::remove_file(w.path("not-installed")).unwrap();
+    w.put("unsigned", "");
+    let out = w.cmd().arg("log").output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("The helper is not signed"),
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 /// Whichever copy is asked, the answer is about the installed one.
@@ -1162,8 +1224,11 @@ fn a_command_that_nobody_can_read_is_said_and_holds_nothing_up() {
     assert!(plan.unwrap_err().contains("too long"));
     assert!(began.elapsed() < Duration::from_secs(5));
 
-    let w = World::with("always");
-    w.put("no-plan", "");
-    assert_eq!(w.tries("echo a", "yes"), (true, 1));
-    assert!(w.read("asked").contains("Not read"));
+    // Asked at every level: what was not found was never shown to a checker (rule 6). Another program can stop it.
+    for level in ["always", "open"] {
+        let w = World::with(level);
+        w.put("no-plan", "");
+        assert_eq!(w.tries("echo a", "yes"), (true, 1), "{level}");
+        assert!(w.read("asked").contains("which scripts it runs"), "{level}");
+    }
 }

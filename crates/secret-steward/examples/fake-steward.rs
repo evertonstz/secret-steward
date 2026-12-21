@@ -4,6 +4,7 @@
 //! `session` (the session every caller belongs to; none when missing), `values` (typed values, one per line),
 //! `jev`, `claude-leak`, `claude-rules`, `program` (what each checker says), `cases` (what they got), `no-plan` (nobody can read a command), `suffixes` (the ends of the next names),
 //! `ahead` (seconds the clock runs ahead), `lock-screen` (locks once), `dead` (the session ended), `unsigned`,
+//! `homebrew` (this copy is not signed, the installed one is),
 //! `stranger` (the other side of every socket is another program).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -184,7 +185,9 @@ impl Host for Fake {
         read("dead").is_none()
     }
     fn is_signed(&self) -> bool {
-        read("unsigned").is_none()
+        let is_homebrew =
+            read("homebrew").is_some() && env::var_os(secret_steward::cli::HANDED).is_none();
+        read("unsigned").is_none() && !is_homebrew
     }
     /// Each checker says what its file says, about the leak, every rule and the host alike: `fine` when there is none.
     /// `fail`: it breaks. Anything else is its whole answer.

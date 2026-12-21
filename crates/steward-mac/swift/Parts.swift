@@ -146,20 +146,28 @@ final class Fields: NSObject, NSTextFieldDelegate {
   var hasAllItNeeds: Bool { value.map { !$0.stringValue.isEmpty } ?? true }
   var hasWords: Bool { !(words?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty }
 
+  func hasWordsPart(_ parts: [Part]) -> Bool {
+    parts.contains { if case .words = $0 { return true } else { return false } }
+  }
+  /// The field for words to Claude, when the question has one.
+  var wordsField: NSTextField? { words }
+  /// Return and Escape in that field.
+  var sent: () -> Void = {}, back: () -> Void = {}
+
   func draw(_ parts: [Part], _ width: CGFloat) -> [NSView] {
-    parts.map { part in
+    parts.compactMap { part -> NSView? in
       switch part {
       case .pick(let id, let label, let choices, let chosen): return pick(id, label, choices, chosen, width)
       case .ticks(let id, let label, let choices, let claude): return ticks(id, label, choices, claude, width)
       case .words(let label):
+        // Not among the rows: it takes the place of the buttons, when the person chooses to write (D103).
         let f = NSTextField()
         f.placeholderString = label
         f.delegate = self
         f.controlSize = .large
         f.font = .systemFont(ofSize: 13)
-        f.widthAnchor.constraint(equalToConstant: width).isActive = true
         words = f
-        return f
+        return nil
       case .value(let label):
         let f = NSSecureTextField()
         f.controlSize = .large
@@ -214,6 +222,13 @@ final class Fields: NSObject, NSTextFieldDelegate {
     changed()
   }
   @objc private func ticked() { changed() }
+
+  func control(_ c: NSControl, textView _: NSTextView, doCommandBy s: Selector) -> Bool {
+    guard c === words else { return false }
+    if s == #selector(NSResponder.insertNewline(_:)) { sent(); return true }
+    if s == #selector(NSResponder.cancelOperation(_:)) { back(); return true }
+    return false
+  }
 
   func controlTextDidChange(_ n: Notification) {
     tell()

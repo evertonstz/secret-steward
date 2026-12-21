@@ -64,7 +64,7 @@ Request: `{"op": string, ...fields}`.
 | `checker_add` | `name, path` | `checkers` |
 | `checker_trust` | `name` | `checkers`. Trust is for the file as it is now |
 | `checker_remove` | `name` | `checkers`. `jev` removes the key |
-| `log` | | `log`: the last commands, at most 200. Refused with `not_allowed` for a Claude Code session |
+| `log` | | `log`: the last commands, at most 200, each with its `outcome`: `ran`, `approved`, `refused`, `stopped` or `allowed_once`. Refused with `not_allowed` for a Claude Code session |
 | `lock_add`, `lock_remove` | `name, lock` | `secret`. This release has one lock, `mac` |
 
 **`protocol`** is in both answers, because `setup` can replace the helper while a session runs. A plugin that reads a higher number than its own asks for `/reload-plugins`, a lower one for `setup`, and starts nothing new with a secret until then. The number is compared at each `list`, not in `add` or `run`. `list` of a helper before 0.3.0 leaves it out: that is protocol 1.

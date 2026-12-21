@@ -22,6 +22,10 @@ use crate::{
     wire::{self, Allowed, Body, Call, RunMessage},
 };
 
+/// Set on the installed copy when Homebrew's copy hands it a command, so that it never hands it on again. The caller can
+/// set it too: that only stops a hand-over, which then fails.
+pub const HANDED: &str = "SECRET_STEWARD_HANDED";
+
 /// Nothing ran: the code a shell uses for a command it could not execute.
 const NOT_RUN: u8 = 126;
 
@@ -50,6 +54,9 @@ enum Cmd {
         /// How many
         #[arg(default_value_t = 20)]
         count: usize,
+        /// Long commands whole
+        #[arg(long)]
+        full: bool,
     },
     /// One request from the plugin: JSON on stdin, JSON on stdout
     #[command(hide = true)]
@@ -87,7 +94,15 @@ pub fn commands() -> clap::Command {
 #[allow(clippy::needless_pass_by_value)]
 pub fn main(host: Arc<dyn Host>) -> ExitCode {
     let h = host.as_ref();
-    let Some(command) = Cli::parse().command else {
+    let cli = Cli::parse();
+    // The name in a terminal is Homebrew's copy, never signed. The log and the window need the installed one.
+    if matches!(cli.command, None | Some(Cmd::Log { .. }))
+        && !h.is_signed()
+        && env::var_os(HANDED).is_none()
+    {
+        return hand_over(h);
+    }
+    let Some(command) = cli.command else {
         return told(asked(h, Call::Window).map(|_| {
             println!("Your secrets are open in a window.");
         }));
@@ -99,8 +114,8 @@ pub fn main(host: Arc<dyn Host>) -> ExitCode {
             print!("{}", status(h));
             ExitCode::SUCCESS
         }
-        Cmd::Log { count } => told(asked(h, Call::Log).map(|a| {
-            print!("{}", log_text(&a, count));
+        Cmd::Log { count, full } => told(asked(h, Call::Log).map(|a| {
+            print!("{}", log_text(&a, count, full));
         })),
         Cmd::Call => {
             println!("{}", call(h).unwrap_or_else(|f| wire::no(&f)));
@@ -166,8 +181,11 @@ fn ago(seconds: u64) -> String {
     }
 }
 
+/// Lines of a command the log shows unless asked for all.
+const LINES_SHOWN: usize = 6;
+
 /// The newest last, as a terminal reads. A command is others' text: nothing in it may steer the terminal.
-fn log_text(answer: &Value, count: usize) -> String {
+fn log_text(answer: &Value, count: usize, full: bool) -> String {
     let entries: Vec<LogEntry> = serde_json::from_value(answer["log"].clone()).unwrap_or_default();
     if entries.is_empty() {
         return "No command has used a secret yet.\n".to_owned();
@@ -177,24 +195,54 @@ fn log_text(answer: &Value, count: usize) -> String {
         .map_or(0, |d| d.as_secs());
     let from = entries.len().saturating_sub(count);
     let mut out = String::new();
+    let mut place = None;
     for e in &entries[from..] {
+        // Who asked and where, once for a run of commands from the same place.
+        let here = format!("{} in {}", visible(&e.asked_by), visible(&e.folder));
+        if place.as_ref() != Some(&here) {
+            out.push_str(&format!("{here}\n\n"));
+            place = Some(here);
+        }
         out.push_str(&format!(
-            "{}, {}: {}\n  {} in {}\n",
+            "  {}, {}: {}\n",
             ago(now.saturating_sub(e.at)),
             e.outcome.words(),
             e.names.join(", "),
-            visible(&e.asked_by),
-            visible(&e.folder),
         ));
         for why in &e.why {
-            out.push_str(&format!("  {}\n", visible(why)));
+            out.push_str(&format!("    {}\n", visible(why)));
         }
-        for line in visible(&e.command).lines() {
-            out.push_str(&format!("    {line}\n"));
+        let command = visible(&e.command);
+        let lines: Vec<&str> = command.lines().collect();
+        let shown = if full {
+            lines.len()
+        } else {
+            lines.len().min(LINES_SHOWN)
+        };
+        for line in &lines[..shown] {
+            out.push_str(&format!("      {line}\n"));
+        }
+        if shown < lines.len() {
+            out.push_str(&format!(
+                "      … {} more lines. All of them: secret-steward log --full\n",
+                lines.len() - shown
+            ));
         }
         out.push('\n');
     }
     out
+}
+
+/// Runs the same command in the installed copy, in this terminal.
+fn hand_over(host: &dyn Host) -> ExitCode {
+    let mut installed = host.installed();
+    installed.args(env::args_os().skip(1)).env(HANDED, "1");
+    match installed.status() {
+        Ok(done) => ExitCode::from(done.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)),
+        Err(_) => report(Err(anyhow::anyhow!(
+            "Not installed yet. Run: secret-steward setup"
+        ))),
+    }
 }
 
 fn report(result: anyhow::Result<()>) -> ExitCode {

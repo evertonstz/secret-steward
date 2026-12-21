@@ -4,7 +4,8 @@ import AppKit
 /// with nothing on screen, and the keyboard would go nowhere until the person clicks.
 /// Main thread only.
 enum Focus {
-  /// The ordinary app the person used last. Never this one, nor the macOS password box: neither is `.regular`.
+  /// The ordinary app the person used last. Never this one, which is `.regular` while the window with the secrets is
+  /// open, nor the macOS password box.
   private static var before: NSRunningApplication?
   private static var pending: DispatchWorkItem?
 
@@ -16,7 +17,7 @@ enum Focus {
   }
 
   private static func note(_ app: NSRunningApplication?) {
-    if let app, app.activationPolicy == .regular { before = app }
+    if let app, app.activationPolicy == .regular, app != NSRunningApplication.current { before = app }
   }
 
   static func take() {
@@ -32,6 +33,9 @@ enum Focus {
     let work = DispatchWorkItem {
       // The window with the secrets is still there: it is where the person came from.
       if Browser.isOpen { return Browser.front() }
+      // Out of the Dock once nothing of ours is left. After the window is gone: switching back with it open leaves it
+      // behind (developer reports, macOS 14).
+      NSApp.setActivationPolicy(.accessory)
       guard NSApp.isActive, let app = before else { return }
       NSApp.yieldActivation(to: app)
       app.activate(from: .current, options: [])

@@ -1,7 +1,9 @@
+call clock.after
 call clock.now
 call command.register
 call env.get
 call process.run
+call prompt.submit
 call session.append
 call session.root
 call tool.check

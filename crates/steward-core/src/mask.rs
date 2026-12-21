@@ -1,4 +1,8 @@
 //! Takes values out of output, also when a value arrives in pieces.
+//!
+//! Ours (D102): `aho-corasick` finds the same matches on whole texts, but streams only with its standard match kind, where
+//! a shorter value wins and the rest of a longer one leaks (`ababbab` became `[secret:0]bab`). `percent-encoding` and `hex`
+//! give the same encoded forms; the core may not depend on them for these few lines (tried 2026-12-21).
 
 use base64::{Engine as _, engine::general_purpose as b64};
 use zeroize::Zeroizing;

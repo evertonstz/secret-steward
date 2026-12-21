@@ -74,7 +74,8 @@ impl Request {
 
 /// Characters that hide, reorder text or imitate a space: controls, line separators, direction marks, zero-width ones and
 /// those drawn as nothing or as a blank (a shell does not split words at such a blank). The plugin has the same list in
-/// `plugin/hooks/lib/visible.ts`.
+/// `plugin/hooks/lib/visible.ts`. A table and not `regex`: the class `[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}]`
+/// gives the same answer for every code point (checked 2026-12-21), and the core takes no regex engine (D102).
 pub fn is_hidden(c: char) -> bool {
     c.is_control()
         || (c.is_whitespace() && c != ' ')
