@@ -266,14 +266,15 @@ impl Looking {
             return nobody_looked("the values could not be masked.");
         };
         let home = host.home().to_string_lossy().into_owned();
-        // A command that cannot be read counts as one with a script nobody saw.
-        let plan = host
-            .plan(&Read {
-                command: command.clone(),
-                folder: ask.folder.clone(),
-                home: home.clone(),
-            })
-            .unwrap_or_else(|_| vec![Planned::unresolved()]);
+        // The program that finds the scripts is not signed and can be stopped by another program: when it gives no
+        // answer, what ran is unknown and nobody may clear the command (rule 6).
+        let Ok(plan) = host.plan(&Read {
+            command: command.clone(),
+            folder: ask.folder.clone(),
+            home: home.clone(),
+        }) else {
+            return nobody_looked("which scripts it runs could not be found.");
+        };
         let texts = read_scripts(&plan);
         // Masked whole before the cut, or a value across the cut would leave its first part. A script stays out while a
         // secret is locked: a value of that secret could be in it.

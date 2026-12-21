@@ -191,6 +191,36 @@ fn a_folder_that_may_have_changed_is_not_known() {
 
 /// Text that the parser cannot read is said, never skipped.
 #[test]
+fn what_zsh_runs_through_its_own_words_is_found_or_not_read() {
+    // zsh runs these, bash reads them as plain words (found by the security review of 2026-12-21).
+    for command in [
+        "builtin . ./evil.sh",
+        "builtin source ./evil.sh",
+        "noglob . ./evil.sh",
+        "nocorrect source ./evil.sh",
+        "- . ./evil.sh",
+        "repeat 1 . ./evil.sh",
+    ] {
+        assert_eq!(
+            paths(command),
+            [(Use::Read, "/w/evil.sh".to_owned())],
+            "{command}"
+        );
+    }
+    for command in [
+        "echo ${(e):-'$(. ./evil.sh)'}",
+        "ls *(e:'. ./evil.sh':)",
+        "ls *(.)",
+    ] {
+        assert_eq!(
+            paths(command).first().map(|p| p.0),
+            Some(Use::Unresolved),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn text_that_cannot_be_read_counts_as_not_read() {
     for command in ["if", "echo 'a", "sh x.sh; )", "a=$(", "echo \0"] {
         assert_eq!(paths(command)[0].0, Use::Unresolved, "{command}");

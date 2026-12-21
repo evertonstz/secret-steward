@@ -3,7 +3,8 @@
 //!
 //! `brush-parser` reads the shell text (D102). It was picked on 2026-12-20 over `yash-syntax` (GPL), `tree-sitter-bash`
 //! (C code beside open secrets) and our own reader, which took `[` for a file pattern. Ours is only what a command
-//! changes for the ones after it. Text it cannot read, such as what only zsh knows, counts as not read.
+//! changes for the ones after it. Text it cannot read counts as not read. brush reads bash: what only zsh runs is caught
+//! here by hand where we know it (its precommand words, a bare `(`), and the rest is a known gap (threat model).
 //!
 //! What may or may not have run leaves what it changed unknown: a branch, a loop, what follows `&&` or `||` once its
 //! list ends. A command in a pipeline or before a single `&` runs in a shell of its own.
@@ -132,7 +133,8 @@ fn is_duration(word: &str) -> bool {
 }
 
 /// The command a wrapper runs, and whether there was one: env, time, sudo, timeout, nice, npx, bunx, pnpm/yarn exec or
-/// dlx, uv run, and leading assignments.
+/// dlx, uv run, the precommand words of zsh (`builtin`, `noglob`, `nocorrect`, `-`, `repeat <n>`), and leading
+/// assignments.
 fn unwrap(all: &[String]) -> (&[String], bool) {
     let mut words = all;
     let mut is_wrapped = false;
@@ -158,6 +160,8 @@ fn unwrap(all: &[String]) -> (&[String], bool) {
                 }
             }
             "nice" => skip_flags(rest, &["-n", "--adjustment"]),
+            "builtin" | "noglob" | "nocorrect" | "-" => rest,
+            "repeat" if !next.is_empty() && next.chars().all(|c| c.is_ascii_digit()) => &rest[1..],
             "npx" | "bunx" => skip_flags(rest, &["-p", "--package"]),
             "pnpm" | "yarn" | "npm" if next == "exec" || next == "dlx" => {
                 skip_flags(&rest[1..], &[])
@@ -686,6 +690,8 @@ impl Shell {
             match &p.piece {
                 WordPiece::Text(t) if is_quoted => out.push_str(t),
                 WordPiece::Text(t) => {
+                    // A bare `(` is zsh's: a glob qualifier can run code (`*(e:...:)`), and bash reads it as text.
+                    self.gave_up |= t.contains('(');
                     let is_pattern = |c| matches!(c, '*' | '?' | '[' | '{');
                     out.extend(t.chars().map(|c| if is_pattern(c) { U } else { c }));
                 }
