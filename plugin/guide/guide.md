@@ -54,7 +54,7 @@ A rule says "never push to main", and you want this one push anyway. `/secret al
 The script does not see the secret by itself: pass it on the same line, `TOKEN="$<NAME>" ./report.sh`. Give the script an ending that says its type (`.sh`, `.py`) and run it by its plain path. The checks then read it. A script with no ending is never opened, because a key file has none either, and the window says "Not read".
 
 ### Choose what checks my commands
-Claude checks through your own Claude Code, with nothing to set up. `/secret checker key` adds Jev, a service of TypeSafe, as a second opinion: it settles the clearest commands at once, about 1 in 10, and a block rule then refuses only when both agree. It needs a key from them. `/secret checkers` shows what is in use.
+Claude checks through your own Claude Code, with nothing to set up. `/secret checker key jev`, or `secret-steward checker key jev` in a terminal, adds Jev, a service of TypeSafe, as a second opinion: it settles the clearest commands at once, about 1 in 10, and a block rule then refuses only when both agree. It needs a key from them. `/secret checkers` shows what is in use.
 
 A program of your own can check too: `/secret checker add <name> <path>`. It reads one command as JSON and answers with JSON. At first it can only make the window ask you. With `/secret checker trust <name>` it can also clear a command that the built-in checks are not sure about, until its file changes. It never clears one that they call risky.
 
@@ -141,7 +141,7 @@ What is checked leaves your Mac: it goes to Anthropic through your Claude Code, 
 | `/secret revoke <NAME>` | Stops allowing it in this folder |
 | `/secret allow-refused` | Lets the last refused command run one time; the rule stays |
 | `/secret checkers` | What checks your commands |
-| `/secret checker key` | Takes a key for Jev |
+| `/secret checker key <name>` | Takes the key of a checker that needs one; today only `jev` |
 | `/secret checker add <name> <path>` | Adds a program of yours as a checker |
 | `/secret checker trust <name>` | Lets it clear a command too, until its file changes |
 | `/secret checker rm <name>` | Removes it; `jev` removes the key |
@@ -154,6 +154,7 @@ In a terminal:
 |---|---|
 | `secret-steward` | Opens the window with your secrets |
 | `secret-steward log [count] [--full]` | The last commands that used a secret. It asks for your touch, and refuses inside Claude Code |
+| `secret-steward checker key <name>` | Opens the box for a checker's key; today only `jev` |
 | `secret-steward status` | The installed version, and whether an update waits |
 | `secret-steward setup` | Signs and installs the program. Run it after every install or upgrade |
 | `secret-steward uninstall` | Removes the program and the plugin. The secrets stay |

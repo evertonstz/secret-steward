@@ -58,6 +58,9 @@ enum Cmd {
         #[arg(long)]
         full: bool,
     },
+    /// What checks a command that uses a secret
+    #[command(subcommand)]
+    Checker(CheckerCmd),
     /// One request from the plugin: JSON on stdin, JSON on stdout
     #[command(hide = true)]
     Call,
@@ -85,6 +88,15 @@ enum Cmd {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum CheckerCmd {
+    /// Type the key of a checker that needs one, in the helper's window: jev
+    Key { name: String },
+}
+
+/// The checkers that take a key (D105).
+const KEYED: [&str; 1] = ["jev"];
+
 /// The command line as it is, for the test that looks for each command in the guide.
 pub fn commands() -> clap::Command {
     use clap::CommandFactory as _;
@@ -96,10 +108,8 @@ pub fn main(host: Arc<dyn Host>) -> ExitCode {
     let h = host.as_ref();
     let cli = Cli::parse();
     // The name in a terminal is Homebrew's copy, never signed. The log and the window need the installed one.
-    if matches!(cli.command, None | Some(Cmd::Log { .. }))
-        && !h.is_signed()
-        && env::var_os(HANDED).is_none()
-    {
+    let is_installed_only = matches!(cli.command, None | Some(Cmd::Log { .. } | Cmd::Checker(_)));
+    if is_installed_only && !h.is_signed() && env::var_os(HANDED).is_none() {
         return hand_over(h);
     }
     let Some(command) = cli.command else {
@@ -109,6 +119,16 @@ pub fn main(host: Arc<dyn Host>) -> ExitCode {
     };
     match command {
         Cmd::Setup(options) => report(setup::run(h, &options)),
+        Cmd::Checker(CheckerCmd::Key { name }) => {
+            if !KEYED.contains(&name.as_str()) {
+                return report(Err(anyhow::anyhow!(
+                    "Only Jev takes a key. Run: secret-steward checker key jev"
+                )));
+            }
+            told(asked(h, Call::JevKey).map(|_| {
+                println!("Jev's key is stored. Jev checks commands from now on.");
+            }))
+        }
         Cmd::Uninstall => report(setup::uninstall(h)),
         Cmd::Status => {
             print!("{}", status(h));

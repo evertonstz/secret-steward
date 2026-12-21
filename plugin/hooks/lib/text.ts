@@ -225,7 +225,7 @@ export const LOG_TEXT = 'The log of commands is not shown here. Type in a termin
 export function checkersText(c: Checkers): string {
   return [
     'Every command that uses a secret is checked by:',
-    c.jev ? '  Jev: settles the clear cases (to remove its key: /secret checker rm jev)' : '  Jev: off, it has no key (to add one: /secret checker key)',
+    c.jev ? '  Jev: settles the clear cases (to remove its key: /secret checker rm jev)' : '  Jev: off, it has no key (to add one: /secret checker key jev)',
     '  Claude, through your Claude Code: judges the rest, and the rules',
     ...c.programs.map(p => `  ${p.name}: ${visible(p.path, 'path')}, ${p.isTrusted ? 'trusted: it can stop and clear a command' : `not trusted: it can only stop a command (to trust it: /secret checker trust ${p.name})`}`),
   ].join('\n')

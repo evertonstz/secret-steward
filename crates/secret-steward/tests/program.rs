@@ -1015,6 +1015,33 @@ fn homebrews_copy_hands_the_log_and_the_window_to_the_installed_one() {
     );
 }
 
+/// A checker's key is typed in the helper's box, started from the terminal too, for the checker it names (D105).
+#[test]
+fn a_checkers_key_is_asked_for_from_the_terminal_by_its_name() {
+    let w = World::with("open");
+    fs::remove_file(w.path("session")).unwrap();
+    let out = w.cmd().args(["checker", "key", "other"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("secret-steward checker key jev"),
+        "{}",
+        text(&out.stderr)
+    );
+    w.put("values", "a-fake-jev-key-456\n");
+    w.answers(&["yes"]);
+    let out = w.cmd().args(["checker", "key", "jev"]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("Jev"), "{}", text(&out.stdout));
+    assert!(!text(&out.stdout).contains("a-fake-jev-key-456"));
+    assert_eq!(
+        w.call(&json!({ "op": "checkers" }))["checkers"]["jev"],
+        true
+    );
+    w.answers(&["no"]);
+    let out = w.cmd().args(["checker", "key", "jev"]).output().unwrap();
+    assert!(!out.status.success());
+}
+
 /// Whichever copy is asked, the answer is about the installed one.
 #[test]
 fn status_tells_the_person_about_the_installed_program() {

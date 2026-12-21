@@ -87,7 +87,7 @@ export const COMMANDS: { group: string; commands: Command[] }[] = [
     group: 'What checks your commands',
     commands: [
       { usage: '/secret checkers', does: 'what checks a command that uses a secret' },
-      { usage: '/secret checker key', does: 'type a key for Jev, a second opinion' },
+      { usage: '/secret checker key <name>', does: 'type the key of a checker that needs one: jev, a second opinion' },
       { usage: '/secret checker add <name> <path>', does: 'let a program of yours check commands too; it can only stop them' },
       { usage: '/secret checker trust <name>', does: 'let it also clear a command, until its file changes' },
       { usage: '/secret checker rm <name>', does: 'remove it; jev removes the key' },
@@ -121,10 +121,15 @@ export function showSetting(s: Pick<Secret, 'name' | 'level' | 'programs'>, what
 
 const programsText = (programs: readonly string[]): string => programs.map(p => visible(p, 'path')).join(', ')
 
-const CHECKER_USAGE = ['/secret checker key', '/secret checker add <name> <path>', '/secret checker trust <name>', '/secret checker rm <name>'].join('\n')
+/** The checkers that take a key, each typed in the helper's box (D105). */
+const KEYED = ['jev']
+const CHECKER_USAGE = ['/secret checker key <name>', '/secret checker add <name> <path>', '/secret checker trust <name>', '/secret checker rm <name>'].join('\n')
 
 function parseChecker([sub, name, path, ...more]: string[]): Parsed {
-  if (sub === 'key' && name === undefined) return { kind: 'checker-key' }
+  if (sub === 'key') {
+    if (name !== undefined && KEYED.includes(name) && path === undefined) return { kind: 'checker-key' }
+    return { kind: 'error', error: `Name the checker. Only Jev takes a key: ${KEYED.map(k => `/secret checker key ${k}`).join(', ')}` }
+  }
   if (sub === 'add' && name !== undefined && path !== undefined) return { kind: 'checker-add', name, path: [path, ...more].join(' ') }
   if ((sub === 'trust' || sub === 'rm') && name !== undefined && path === undefined) return { kind: `checker-${sub}`, name }
   return { kind: 'error', error: `usage:\n${CHECKER_USAGE}` }

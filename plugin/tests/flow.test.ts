@@ -194,7 +194,7 @@ flow('each tool makes its change and says so', {}, async ($, w) => {
 flow('Claude cannot loosen a secret', { secrets: [secret(GH, 'd', { level: 'session', programs: ['gh'] })] }, async ($, w) => {
   expect(await tool($, 'update_secret', { name: GH, level: 'open' })).toContain('only the person')
   expect(await tool($, 'update_secret', { name: GH, programs: [] })).toContain('only the person')
-  for (const c of [`level ${GH} no-prompt`, `programs ${GH} any`, `rule rm ${GH} 1`, 'allow-refused', 'run-once', 'checkers', 'checker key', 'checker trust x']) expect(await slash($, c, 'plugin')).toContain('only the person')
+  for (const c of [`level ${GH} no-prompt`, `programs ${GH} any`, `rule rm ${GH} 1`, 'allow-refused', 'run-once', 'checkers', 'checker key jev', 'checker trust x']) expect(await slash($, c, 'plugin')).toContain('only the person')
   expect(w.helper.asked).toEqual([])
 })
 
@@ -258,7 +258,7 @@ flow('after the person allows a refused command, Claude goes on by itself', {}, 
 })
 
 flow('a no to a command of the person tells Claude nothing', {}, async ($, w) => {
-  for (const c of [`level ${GH} always`, `rm ${GH}`, `grant ${AWS}`, `rule add ${GH} ask x y`, 'allow-refused', 'checker key']) {
+  for (const c of [`level ${GH} always`, `rm ${GH}`, `grant ${AWS}`, `rule add ${GH} ask x y`, 'allow-refused', 'checker key jev']) {
     w.helper.answer = 'declined'
     expect([c, await slash($, c)]).toEqual([c, 'Nothing changed: you kept it as it was.'])
   }
@@ -279,7 +279,10 @@ flow('what there is nothing to do about is said without a window', {}, async ($,
 
 flow('the checkers are shown and changed', {}, async ($, w) => {
   expect(await slash($, 'checkers')).toContain('Jev: off')
-  expect(await slash($, 'checker key')).toContain('Jev: settles the clear cases')
+  // The checker is named: no command means one of them without saying so (D105).
+  expect(await slash($, 'checker key')).toContain('/secret checker key jev')
+  expect(await slash($, 'checker key other')).toContain('/secret checker key jev')
+  expect(await slash($, 'checker key jev')).toContain('Jev: settles the clear cases')
   expect(await slash($, 'checker add mine /opt/my check')).toContain('mine: /opt/my check, not trusted')
   expect(await slash($, 'checker trust mine')).toContain('trusted: it can stop and clear')
   expect(await slash($, 'checker rm mine')).not.toContain('mine')

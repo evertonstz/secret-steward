@@ -396,7 +396,7 @@ test('a renamed command keeps its old name, and help shows only the new one', ()
 
 test('every command of the help is understood', () => {
   for (const { usage } of COMMANDS.flatMap(g => g.commands)) {
-    const typed = usage.replace(/^\/secret ?/, '').replace('<BASE_NAME>', 'A').replace('<NAME>', 'A_aaaaaa').replace('<id>', '1').replace('no-prompt|once|always', 'once').replace('block|ask', 'ask').replace('<program>...', 'psql').replace(/ \[[a-z]+\]/, '').replace(/<[^>]+>/g, 'words')
+    const typed = usage.replace(/^\/secret ?/, '').replace('<BASE_NAME>', 'A').replace('<NAME>', 'A_aaaaaa').replace('<id>', '1').replace('no-prompt|once|always', 'once').replace('block|ask', 'ask').replace('<program>...', 'psql').replace('key <name>', 'key jev').replace(/ \[[a-z]+\]/, '').replace(/<[^>]+>/g, 'words')
     expect([usage, ['help', 'error'].includes(parseCommand(typed).kind)]).toEqual([usage, false])
   }
 })
