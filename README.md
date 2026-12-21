@@ -105,10 +105,10 @@ Two AI checkers are built in. They look for two things: whether a command may le
 | **Claude Haiku** | Your own Claude Code, on your plan | None | 2 to 4 seconds |
 | **Jev**, by TypeSafe (optional) | TypeSafe's API | A key from TypeSafe | 0.2 to 0.3 seconds |
 
-Haiku works alone. With Jev beside it:
+Haiku works alone. With Jev, Jev checks first and Haiku is the fallback:
 
-- **Clear cases are faster.** Jev settles the leak question alone when it is sure, for about 1 command in 10. Haiku still judges every rule.
-- **A refusal needs both.** A block rule refuses a command only when both say it breaks the rule. If they disagree, or Jev does not answer, the window asks you.
+- **Jev answers first.** What Jev is sure about is settled at once: in our tests, the leak question for about 2 commands in 5, and the rules for about half of the commands. Haiku is asked only about what Jev left open, so most commands wait less and use less of your plan.
+- **A refusal needs both.** A block rule refuses a command only when Haiku says it breaks the rule and Jev agrees. If they disagree, or Jev does not answer, the window asks you.
 - **Unrelated hosts are refused.** When both see the value going to a host that is not its own service, the command does not run.
 
 To add Jev, type `/secret checker key jev` and enter the key in the helper's window. `/secret checkers` shows what is in use.

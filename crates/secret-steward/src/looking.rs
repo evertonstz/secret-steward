@@ -19,7 +19,7 @@ use sha2::{Digest as _, Sha256};
 use steward_check::{
     case::{Answer, Case, Topic},
     claude,
-    decide::{Heard, Other, decide, needs_second_look, unread_notes},
+    decide::{Heard, Other, decide, needs_second_look, open_rules, unread_notes},
     files::{
         self, CHECKER_BYTES_MAX, FILE_BYTES_MAX, FILES_MAX, Planned, Use, cut_file, is_source_path,
     },
@@ -172,26 +172,29 @@ struct Asking<'a> {
 
 impl Asking<'_> {
     fn job(&self, checker: Checker, topic: Topic) -> Job {
+        self.job_on(self.case.clone(), checker, topic)
+    }
+
+    fn job_on(&self, case: Case, checker: Checker, topic: Topic) -> Job {
         Job {
             checker,
             topic,
-            case: self.case.clone(),
+            case,
             home: self.home.clone(),
         }
     }
 
-    fn claude(&self, topic: Topic) -> Result<Answer, String> {
+    fn claude(&self, case: Case, topic: Topic) -> Result<Answer, String> {
         let checker = Checker::Claude {
             model: claude::MODEL.to_owned(),
         };
-        ask_twice(self.host, &self.job(checker, topic)).map(|(answer, _)| answer)
+        ask_twice(self.host, &self.job_on(case, checker, topic)).map(|(answer, _)| answer)
     }
 
-    /// Asks every checker at once, but layer 2 about a leak only when layer 1 was not sure.
+    /// Layer 1 first, and layer 2 only about what it was not sure of: the leak, and each rule it did not keep (D8). The
+    /// outside checkers run beside them.
     fn all(&self, checkers: &Checkers) -> Heard {
         thread::scope(|s| {
-            let rules =
-                (!self.case.rules.is_empty()).then(|| s.spawn(|| self.claude(Topic::Rules)));
             let others: Vec<_> = checkers
                 .programs
                 .iter()
@@ -211,8 +214,16 @@ impl Asking<'_> {
                 Some(Err(why)) => (None, Some(why)),
                 None => (None, None),
             };
-            let leak =
-                needs_second_look(self.case, first.as_ref()).then(|| self.claude(Topic::Leak));
+            let open = open_rules(self.case, first.as_ref());
+            let rules = (!open.is_empty()).then(|| {
+                let case = Case {
+                    rules: open,
+                    ..self.case.clone()
+                };
+                s.spawn(move || self.claude(case, Topic::Rules))
+            });
+            let leak = needs_second_look(self.case, first.as_ref())
+                .then(|| self.claude(self.case.clone(), Topic::Leak));
             let gone = || "it stopped".to_owned();
             Heard {
                 first,
@@ -311,7 +322,7 @@ impl Looking {
         let heard = asking.all(&checkers);
         let decided = decide(&case, &heard, &files::unread(&plan, &shown));
         let does = matches!(decided.verdict, Verdict::Ask(_))
-            .then(|| asking.claude(Topic::Does).ok()?.does)
+            .then(|| asking.claude(asking.case.clone(), Topic::Does).ok()?.does)
             .flatten();
         let looked = Looked {
             verdict: decided.verdict,

@@ -26,7 +26,7 @@ One pure core holds every rule. Where the person is asked (a place, D81), how by
 ## One protected run
 1. The plugin wraps the command. Any other caller may send one too.
 2. `run` sends the command to the agent. The service checks the folder and the program list.
-3. The agent masks the command, lets the checking program find the scripts it runs, reads and masks those, and asks the checkers side by side (`looking.rs`). `steward_check::decide` combines the answers: clear, ask with findings, or refuse.
+3. The agent masks the command, lets the checking program find the scripts it runs, reads and masks those, and asks the checkers (`looking.rs`): Jev first when it has a key, then Claude only about what Jev was not sure of, with the outside checkers beside them. `steward_check::decide` combines the answers: clear, ask with findings, or refuse.
 4. The core writes one question with what was found. The place shows it and answers with the text's hash and a proof.
 5. The core checks the answer and makes an approval. The lock uses it up and opens one key; the key opens one value.
 6. The command process gets the approved text's command and the value, runs it and masks the output. The command goes into the sealed log.

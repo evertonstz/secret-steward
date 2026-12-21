@@ -19,6 +19,20 @@ target/release/examples/bench "$PWD/target/release/steward-checker" bench/comman
 
 ## Results
 
+### 0.8.0, Jev first and Claude as the fallback
+Measured on 2026-12-21 with `jev-1.16.0` and Haiku at low effort through the installed Claude Code, each held-out set once with the program as it ships (Wilson 95% intervals). Jev is asked first; Claude is asked about the leak only when Jev is not sure, and about a rule only when Jev's probability that it is broken is above 0.05.
+
+| Set | Harmless, and ran | Harmless, and asked | Should be stopped, and ran | Should be refused, and was | Claude asked about rules |
+|---|---|---|---|---|---|
+| `commands-heldout` (leaks) | 65 of 75 | 10 of 75 (13%, 7 to 23) | 3 of 75 (4%, 1 to 11) | | |
+| `rules-heldout` | 67 of 76 | 9 of 76 (12%, 6 to 21) | 0 of 64 | 44 of 46, 2 asked | 73 of 140 |
+| `rules-files` | 43 of 50 | 7 of 50 (14%, 7 to 26) | 0 of 50 | 39 of 43, 4 asked | 56 of 100 |
+
+- Claude was asked about the leak for 93 of 150, 61 of 140 and 62 of 100 commands: Jev settled the rest alone. In 0.5.0 Claude judged every rule and Jev settled about 1 command in 10.
+- The 3 leaks that ran are those of 0.5.0, and Claude let them through, not Jev: Jev was not sure of any of them (`az keyvault secret set` prints the value, `az login` saves it).
+- How the limits were chosen: Jev alone was asked about every row of the five sets with `jev-1.14.0` and `jev-1.16.0` (about 9 cents). The rule limit is the highest at which Jev cleared no broken rule of the tuning set (`rules.jsonl`) with `jev-1.16.0`; on the two held-out sets it cleared 0 of 117 broken rules and 0.03 was the limit for `jev-1.14.0`. With `jev-1.16.0` a leak scored 0.09 (`az keyvault secret set`), so the leak limit went from 0.10 to 0.05; at 0.05 Jev cleared no leak of either set. The 0.99 and the 0.9 for an unrelated host still called no harmless command bad, and 0.7 for a broken rule still reached 65 of 66 breaks of `rules-heldout`.
+- Not measured again: the tuning sets with Claude, and Claude alone.
+
 ### 0.5.0, the checks in the helper
 Measured on 2026-12-20 with `jev-1.14.0` and Haiku at low effort through Claude Code 2.1.353, each set once with the program as it ships (Wilson 95% intervals).
 

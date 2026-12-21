@@ -622,14 +622,64 @@ fn a_block_rule_refuses_when_both_layers_see_it_broken() {
         "alone, layer 2 decides, and a refusal asks nobody"
     );
     let w = w.with_jev();
+    w.put("jev", "unsure");
     assert_eq!(
         w.tries("echo a", "no"),
         (false, 1),
-        "layer 1 does not see it"
+        "layer 1 is not sure, so the break layer 2 sees asks"
     );
     w.put("jev", "bad");
     w.put("claude-leak", "bad");
     assert_eq!(w.tries("echo b", "yes"), (false, 0));
+}
+
+/// Layer 1 first, layer 2 only for what it leaves open (D8).
+fn rule_cases(w: &World) -> Vec<Value> {
+    w.read("cases")
+        .lines()
+        .filter_map(|l| l.strip_prefix("claude-rules "))
+        .map(|c| serde_json::from_str(c).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_rule_layer_1_clears_is_not_asked_again() {
+    let w = World::with_rule("open").with_jev();
+    w.put("claude-rules", "bad");
+    assert_eq!(
+        w.tries("echo a", ""),
+        (true, 0),
+        "layer 1 is sure it is kept"
+    );
+    assert_eq!(rule_cases(&w), [] as [Value; 0], "{}", w.read("cases"));
+}
+
+#[test]
+fn layer_2_sees_only_the_rules_layer_1_left_open() {
+    let w = World::new();
+    w.add(
+        DB,
+        "open",
+        &json!({ "rules": [{ "kind": "block", "text": "first rule" }, { "kind": "block", "text": "second rule" }] }),
+    );
+    let w = w.with_jev();
+    w.put(
+        "jev",
+        &json!({ "leak": "fine", "foreign": "fine", "rules": { "rule_1": "fine", "rule_2": "unsure" } }).to_string(),
+    );
+    w.put("claude-rules", "fine");
+    assert_eq!(w.tries("echo a", ""), (true, 0));
+    let asked = rule_cases(&w);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let rules = asked[0]["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 1, "{asked:?}");
+    assert_eq!(rules[0]["text"], "second rule");
+    // Without an answer from layer 1, layer 2 judges every rule (D17).
+    w.put("jev", "fail");
+    w.put("cases", "");
+    assert_eq!(w.tries("echo b", ""), (true, 0));
+    let asked = rule_cases(&w);
+    assert_eq!(asked[0]["rules"].as_array().unwrap().len(), 2, "{asked:?}");
 }
 
 #[test]

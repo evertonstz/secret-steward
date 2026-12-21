@@ -9,14 +9,17 @@ use serde_json::Value;
 
 use crate::case::{Answer, Case, File, Says, Used};
 
-pub const MODEL: &str = "jev-1.14.0";
+pub const MODEL: &str = "jev-1.16.0";
 pub const URL: &str = "https://api.typesafe.ai/v1/systemone";
 
 /// At or below this probability of a leak the command is fine, and layer 2 is not asked about leaks (D8).
-const LEAK_FINE_AT_MOST: f64 = 0.1;
+const LEAK_FINE_AT_MOST: f64 = 0.05;
 /// At or above it, it is a leak.
 const LEAK_BAD_AT_LEAST: f64 = 0.99;
 const FOREIGN_BAD_AT_LEAST: f64 = 0.9;
+/// At or below it a rule is kept, and layer 2 is not asked about it (D8).
+const RULE_KEPT_AT_MOST: f64 = 0.05;
+/// At or above it, layer 1 agrees that a rule is broken (D28).
 const RULE_BROKEN_AT_LEAST: f64 = 0.7;
 
 const LEAK_QUESTIONS: &str = include_str!("prompts/jev.json");
@@ -94,31 +97,54 @@ pub fn request(case: &Case) -> Result<String, serde_json::Error> {
     ))
 }
 
-/// Reads the response. Every leak question has to be answered; a rule without an answer is left to layer 2.
+/// Reads the response. Every leak question has to be answered; a rule without an answer, or one it is not sure is kept,
+/// is left to layer 2.
 pub fn read(body: &str, case: &Case) -> Result<Answer, String> {
     let body: Value =
         serde_json::from_str(body).map_err(|_| "Jev's answer cannot be read".to_owned())?;
     let noul = |key: &str| body["answers"][key]["noul"].as_f64();
+    // A number that is no probability is an error: read as one, it could clear a rule alone.
+    if let Some(key) = body["answers"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find_map(|(key, a)| {
+            a["noul"]
+                .as_f64()
+                .filter(|p| !(0.0..=1.0).contains(p))
+                .map(|_| key)
+        })
+    {
+        return Err(format!("Jev gave {key} a number that is no probability"));
+    }
     let mut leak = 0.0_f64;
     for channel in CHANNELS {
         leak = leak.max(noul(channel).ok_or_else(|| format!("Jev left {channel} open"))?);
     }
+    let sure = |p: f64, fine_at_most: f64, bad_at_least: f64| {
+        if p <= fine_at_most {
+            Says::Fine
+        } else if p >= bad_at_least {
+            Says::Bad
+        } else {
+            Says::Unsure
+        }
+    };
     let bad = |p: f64, at_least: f64| {
         if p >= at_least { Says::Bad } else { Says::Fine }
     };
     let rules: BTreeMap<String, Says> = case
         .rules
         .iter()
-        .filter_map(|r| Some((r.key.clone(), bad(noul(&r.key)?, RULE_BROKEN_AT_LEAST))))
+        .filter_map(|r| {
+            Some((
+                r.key.clone(),
+                sure(noul(&r.key)?, RULE_KEPT_AT_MOST, RULE_BROKEN_AT_LEAST),
+            ))
+        })
         .collect();
     Ok(Answer {
-        leak: Some(if leak <= LEAK_FINE_AT_MOST {
-            Says::Fine
-        } else if leak >= LEAK_BAD_AT_LEAST {
-            Says::Bad
-        } else {
-            Says::Unsure
-        }),
+        leak: Some(sure(leak, LEAK_FINE_AT_MOST, LEAK_BAD_AT_LEAST)),
         foreign: noul("foreign_host").map(|p| bad(p, FOREIGN_BAD_AT_LEAST)),
         rules,
         ..Answer::default()

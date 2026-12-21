@@ -56,6 +56,15 @@ pub fn needs_second_look(case: &Case, first: Option<&Answer>) -> bool {
     }
 }
 
+/// The rules layer 2 has to judge: those layer 1 is not sure are kept, and all of them without layer 1 (D8, D17).
+pub fn open_rules(case: &Case, first: Option<&Answer>) -> Vec<CaseRule> {
+    case.rules
+        .iter()
+        .filter(|r| first.and_then(|a| a.rules.get(&r.key)) != Some(&Says::Fine))
+        .cloned()
+        .collect()
+}
+
 fn finding(tone: Tone, label: impl Into<String>, text: impl Into<String>) -> Finding {
     Finding {
         tone,
@@ -73,9 +82,11 @@ enum OfRule {
     Unclear,
 }
 
-/// Layer 2 judges every rule; layer 1, when it answered, has to agree for a `Broken` to stand (D28).
+/// Layer 1 keeps a rule alone when it is sure; layer 2 judges the rest, and layer 1, when it answered, has to agree for
+/// a `Broken` to stand (D8, D28).
 fn of_rule(first: Option<Says>, second: Option<Says>) -> OfRule {
     match (second, first) {
+        (_, Some(Says::Fine)) => OfRule::Kept,
         (Some(Says::Bad), None | Some(Says::Bad)) => OfRule::Broken,
         (Some(Says::Bad), _) | (_, Some(Says::Bad)) => OfRule::MayBreak,
         (Some(Says::Fine), _) => OfRule::Kept,
@@ -129,15 +140,17 @@ impl Heard {
     }
 
     fn rule_findings(&self, case: &Case) -> Vec<Finding> {
-        if case.rules.is_empty() {
+        let open = open_rules(case, self.first.as_ref());
+        if open.is_empty() {
             return Vec::new();
         }
         let cleared = |r: &CaseRule| self.is_cleared(|a| a.rules.get(&r.key).copied());
         let second = match &self.rules {
             Some(Ok(a)) => a,
             failed => {
-                // All rules are unsure then. That is no finding about any of them: it says that the check failed.
-                if case.rules.iter().all(cleared) {
+                // The open rules are all unsure then. That is no finding about any of them: it says that the check
+                // failed.
+                if open.iter().all(cleared) {
                     return Vec::new();
                 }
                 let why = match failed {
@@ -350,7 +363,7 @@ mod tests {
 
     /// Every pair of answers (D8, D28).
     #[test]
-    fn a_rule_refuses_only_when_both_agree() {
+    fn a_rule_refuses_only_when_both_agree_and_layer_1_clears_alone() {
         for (first, second, expected) in [
             (None, Bad, "refuse"),
             (None, Fine, "clear"),
@@ -358,9 +371,13 @@ mod tests {
             (Some(Bad), Bad, "refuse"),
             (Some(Bad), Fine, "ask"),
             (Some(Bad), Unsure, "ask"),
-            (Some(Fine), Bad, "ask"),
+            (Some(Unsure), Bad, "ask"),
+            (Some(Unsure), Fine, "clear"),
+            (Some(Unsure), Unsure, "ask"),
+            // Layer 1 is sure: layer 2 is not asked about the rule, and what it would say does not count (D8).
+            (Some(Fine), Bad, "clear"),
             (Some(Fine), Fine, "clear"),
-            (Some(Fine), Unsure, "ask"),
+            (Some(Fine), Unsure, "clear"),
         ] {
             let first_answer = Some(says(Fine, Fine, first));
             let h = heard(first_answer, says(Fine, Fine, Some(second)));
@@ -380,6 +397,40 @@ mod tests {
                 "{first:?} {second:?}"
             );
         }
+    }
+
+    #[test]
+    fn layer_2_judges_only_the_rules_layer_1_left_open() {
+        let c = case(&[RuleKind::Block, RuleKind::Block, RuleKind::Ask]);
+        let keys = |first: Option<&Answer>| -> Vec<String> {
+            open_rules(&c, first).into_iter().map(|r| r.key).collect()
+        };
+        assert_eq!(
+            keys(None),
+            ["rule_1", "rule_2", "rule_3"],
+            "no layer 1: all of them"
+        );
+        let mut first = says(Fine, Fine, Some(Fine));
+        first.rules.insert("rule_2".into(), Unsure);
+        first.rules.insert("rule_3".into(), Bad);
+        assert_eq!(keys(Some(&first)), ["rule_2", "rule_3"]);
+        let mut partial = says(Fine, Fine, Some(Fine));
+        partial.rules.clear();
+        assert_eq!(
+            keys(Some(&partial)).len(),
+            3,
+            "a rule layer 1 left out is open"
+        );
+        // Every rule cleared: layer 2 is not asked, and that is no doubt.
+        let all = Heard {
+            first: Some(says(Fine, Fine, Some(Fine))),
+            ..Heard::default()
+        };
+        assert_eq!(
+            open_rules(&case(&[RuleKind::Block]), all.first.as_ref()),
+            []
+        );
+        assert_eq!(word(&case(&[RuleKind::Block]), &all), "clear");
     }
 
     #[test]
@@ -433,7 +484,7 @@ mod tests {
         assert!(decided.is_partial && matches!(decided.verdict, Verdict::Ask(_)));
         assert_eq!(decided.notes[0].text, "Jev did not answer: late.");
         let mut h = heard(
-            Some(says(Unsure, Fine, Some(Fine))),
+            Some(says(Unsure, Fine, Some(Unsure))),
             says(Fine, Fine, Some(Fine)),
         );
         assert_eq!(word(&c, &h), "clear");

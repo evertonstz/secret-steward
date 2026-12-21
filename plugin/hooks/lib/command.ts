@@ -90,7 +90,7 @@ export const COMMANDS: { group: string; commands: Command[] }[] = [
     group: 'What checks your commands',
     commands: [
       { usage: '/secret checkers', does: 'what checks a command that uses a secret' },
-      { usage: '/secret checker key <name>', does: 'type the key of a checker that needs one: jev, a second opinion' },
+      { usage: '/secret checker key <name>', does: 'type the key of a checker that needs one: jev, a faster first check' },
       { usage: '/secret checker add <name> <path>', does: 'let a program of yours check commands too; it can only stop them' },
       { usage: '/secret checker trust <name>', does: 'let it also clear a command, until its file changes' },
       { usage: '/secret checker rm <name>', does: 'remove it; jev removes the key' },

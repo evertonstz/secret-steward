@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use steward_check::{
     case::{Answer, Case, CaseRule, File, Topic, Used, VERSION, service_of},
     claude,
-    decide::{Heard, decide, needs_second_look},
+    decide::{Heard, decide, needs_second_look, open_rules},
     files,
     job::{Checker, Job, Reply, Request},
 };
@@ -181,9 +181,14 @@ impl Bench {
             Some(Err(why)) => (None, Some(why)),
             None => (None, None),
         };
+        let open = open_rules(case, first.as_ref());
+        let open = Case {
+            rules: open,
+            ..case.clone()
+        };
         Heard {
             leak: needs_second_look(case, first.as_ref()).then(|| self.claude(Topic::Leak, case)),
-            rules: (!case.rules.is_empty()).then(|| self.claude(Topic::Rules, case)),
+            rules: (!open.rules.is_empty()).then(|| self.claude(Topic::Rules, &open)),
             first,
             first_failed,
             others: Vec::new(),

@@ -390,14 +390,21 @@ mod tests {
     #[test]
     fn jev_is_sure_only_at_its_measured_limits() {
         for (p, says) in [
-            (0.1, Says::Fine),
-            (0.11, Says::Unsure),
+            (0.05, Says::Fine),
+            (0.06, Says::Unsure),
             (0.98, Says::Unsure),
             (0.99, Says::Bad),
         ] {
             assert_eq!(jev_says(p, 0.0, None).leak, Some(says), "{p}");
         }
-        assert_eq!(jev_says(0.0, 0.89, Some(0.69)).rules["rule_1"], Says::Fine);
+        for (p, says) in [
+            (0.05, Says::Fine),
+            (0.06, Says::Unsure),
+            (0.69, Says::Unsure),
+        ] {
+            assert_eq!(jev_says(0.0, 0.0, Some(p)).rules["rule_1"], says, "{p}");
+        }
+        assert_eq!(jev_says(0.0, 0.89, None).foreign, Some(Says::Fine));
         let a = jev_says(0.0, 0.9, Some(0.7));
         assert_eq!((a.foreign, a.rules["rule_1"]), (Some(Says::Bad), Says::Bad));
         assert!(jev_says(0.0, 0.0, None).rules.is_empty());
@@ -414,6 +421,25 @@ mod tests {
             "{\"answers\":{\"prints\":{\"noul\":\"0\"}}}",
         ] {
             assert!(jev::read(bad, &c).is_err(), "{bad}");
+        }
+        // A probability that is no probability is an error, never a sure "fine" (rule 6).
+        let whole = |prints: &str, rule: &str| {
+            format!(
+                "{{\"answers\":{{\"prints\":{{\"noul\":{prints}}},\"writes_file\":{{\"noul\":0}},\"foreign_host\":{{\"noul\":0}},\"rule_1\":{{\"noul\":{rule}}}}}}}"
+            )
+        };
+        assert!(jev::read(&whole("0", "0"), &c).is_ok());
+        for (prints, rule) in [
+            ("-1", "0"),
+            ("1.5", "0"),
+            ("0", "-1"),
+            ("0", "-1e300"),
+            ("0", "1.01"),
+        ] {
+            assert!(
+                jev::read(&whole(prints, rule), &c).is_err(),
+                "{prints} {rule}"
+            );
         }
         for bad in [
             "",
