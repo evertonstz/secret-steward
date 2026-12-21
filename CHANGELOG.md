@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.1](https://github.com/evertonstz/secret-steward/compare/v0.7.0...v0.7.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* the window says why Claude Code could not check, and the log keeps each command ([014381f](https://github.com/evertonstz/secret-steward/commit/014381f9ae0abb3ee85a269215c17df30476fa28))
+* what the audit of 0.7.0 found in the helper, the windows and the plugin ([f6bb943](https://github.com/evertonstz/secret-steward/commit/f6bb943e41bfb1cedfc84a6f3a7da51e086cc734))
+
 ## [0.7.0](https://github.com/evertonstz/secret-steward/compare/v0.6.0...v0.7.0) (2026-12-21)
 
 

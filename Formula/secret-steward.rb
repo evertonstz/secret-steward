@@ -3,7 +3,7 @@ class SecretSteward < Formula
   homepage "https://github.com/evertonstz/secret-steward"
   # Private repo: cloned over SSH with the user's key. Do not pin `revision:` (needs a second commit).
   url "ssh://git@github.com/evertonstz/secret-steward.git",
-      tag: "v0.7.0" # x-release-please-version
+      tag: "v0.7.1" # x-release-please-version
   license :cannot_represent
   head "ssh://git@github.com/evertonstz/secret-steward.git", branch: "main"
 
