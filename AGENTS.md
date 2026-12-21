@@ -1,6 +1,6 @@
 # secret-steward
 
-Keeps secrets that Claude Code can use but not read. A signed Mac program (Rust, with a small Swift part) stores them, checks the command, asks the person in its own window, runs it and masks the output. A Claude Code plugin is its thin client. Private repository (D57).
+Keeps secrets that Claude Code can use but not read. A signed Mac program (Rust, with a small Swift part) stores them, checks the command, asks the person in its own window, runs it and masks the output. A Claude Code plugin is its thin client. Public repository, MIT.
 
 ## Never broken
 1. The core touches no files, network, clock or screen.
@@ -40,7 +40,7 @@ Before you write a parser, a format, a protocol, a cipher, a matcher or anything
 ## Secrets and privacy
 - Tests and examples use made-up values only. Never read, list or name a real stored secret.
 - Running the installed program against the real store is the maintainer's to do. `just try-window` uses a made-up key.
-- No personal names, employer or client data, or vault content in the repository, except the maintainer's name in package metadata.
+- No personal names, employer or client data, or private notes in the repository, except the maintainer's name in package metadata.
 
 ## Decisions
-Cited as `(Dn)`. They live in the maintainer's vault, note `01-Projects/secret-input/Decisions.md`, read through the `obsidian-vault` MCP. Never invent a number. If the MCP is down, say so.
+Cited as `(Dn)`. The numbers belong to the maintainer's own notes, which are not public. Every sentence has to make sense without them. Never invent one: a contributor who has no number leaves it out.

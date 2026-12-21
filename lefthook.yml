@@ -1,4 +1,4 @@
-# GitHub cannot protect `main` of this repository, so CI only reports after a push: this is what stops a bad one.
+# The maintainer pushes to `main`, where CI only reports afterwards: this is what stops a bad push.
 # Install: brew install lefthook && lefthook install. `just ci` fails without it.
 pre-commit:
   parallel: true

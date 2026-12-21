@@ -466,7 +466,7 @@ mod tests {
             "sk-0123456789abcde",
             "AKIA0123456789A",
             &hex[1..],
-            "GitHub token with repo scope for the plugins-monorepo",
+            "GitHub token with repo scope for the shop repository",
         ] {
             let mut m = meta();
             m.description = ok.into();

@@ -1,11 +1,11 @@
 class SecretSteward < Formula
   desc "Keeps secrets that Claude Code can use but not read"
   homepage "https://github.com/evertonstz/secret-steward"
-  # Private repo: cloned over SSH with the user's key. Do not pin `revision:` (needs a second commit).
-  url "ssh://git@github.com/evertonstz/secret-steward.git",
+  # No `revision:`: the commit of a tag is not known before tagging.
+  url "https://github.com/evertonstz/secret-steward.git",
       tag: "v0.7.1" # x-release-please-version
   license "MIT"
-  head "ssh://git@github.com/evertonstz/secret-steward.git", branch: "main"
+  head "https://github.com/evertonstz/secret-steward.git", branch: "main"
 
   depends_on "rust" => :build
   depends_on macos: :sonoma

@@ -62,10 +62,12 @@ A program of your own can check too: `/secret checker add <name> <path>`. It rea
 Type `secret-steward log` in a terminal outside Claude Code, and touch. It prints the last 20 commands that used a secret, what was found and what you answered, and which ones you allowed after a refusal. A long command shows its first 6 lines; `secret-steward log --full` shows all that is kept of it, at most 2,000 characters, and `secret-steward log 200` all commands that are kept. At most 200 are kept, encrypted and with the values hidden. One value it cannot hide: that of a secret that stayed locked, as after a no, when somebody typed it straight into the command. No window and no chat shows it.
 
 ### Update
-Run `brew upgrade evertonstz/secret-steward/secret-steward`, then `secret-steward setup` in a terminal outside Claude, with the same passphrase. If you lost it, `secret-steward setup --new-passphrase` starts with a new one, of at least 16 characters; every secret must then be typed again. While `setup` runs, macOS may show one box that asks for your Mac password to open `secret-steward` in the Keychain: choose Always Allow in that one. Choose Deny if a second box appears, or one at any other time: another program can use the same name. Then type `/reload-plugins` in each open session. Until `setup` has run, the earlier version keeps working. `secret-steward status` shows which version is installed.
+Run `brew upgrade evertonstz/secret-steward/secret-steward`, then `secret-steward setup` in a terminal outside Claude, with the same passphrase. If you lost it, `secret-steward setup --new-passphrase` starts with a new one, of at least 16 characters; every secret must then be typed again. While `setup` runs, macOS may show one box that asks for your Mac password to open `secret-steward` in the Keychain: choose Always Allow in that one. Choose Deny if a second box appears, or one at any other time: another program can use the same name. Then type `/reload-plugins` in each open session. Setup turns the plugin on for every user of the Mac, but only the one who ran it can store secrets; from 0.7.2 on it refuses a second user. When somebody on the Mac moves to a Team or Enterprise plan of Claude, run setup again: it then turns on Claude Code's built-in guard, which those plans have. Until `setup` has run, the earlier version keeps working. `secret-steward status` shows which version is installed.
 
 ### Remove it
-`secret-steward uninstall`, then `brew uninstall secret-steward`. The stored secrets stay in the Keychain item `secret-steward`.
+`secret-steward uninstall`, then `brew uninstall secret-steward`. In this order: `brew uninstall` alone leaves the program and the plugin in place.
+
+Your secrets and the log stay, so that you can install it again with the same passphrase. To delete them too, delete the item `secret-steward` in Keychain Access and the folder `~/Library/Application Support/secret-steward`. To forget the source, `brew untap evertonstz/secret-steward`.
 
 ## When something stops
 
@@ -80,6 +82,7 @@ Run `brew upgrade evertonstz/secret-steward/secret-steward`, then `secret-stewar
 | "Nothing changed: you kept it as it was." | The first option was chosen, or the window was closed | Run it again and choose the other option |
 | A command that uses a program not on the list is refused | The program list | `/secret programs <NAME>` shows the way to change it |
 | "the secret helper is missing, too old, not set up or not signed" | The program on the Mac does not answer | `secret-steward setup` in a terminal |
+| `/secret` is missing after setup | A company policy for Claude Code hides the setting that turns the plugin on | `/status` in Claude Code shows which policy counts; ask your administrator |
 | "this session runs an older secret-steward plugin" | The helper was updated after this session began | `/reload-plugins` |
 
 A window closes by itself 1 minute after you last did something in it, and 9 minutes after it opened in any case. That is a no. When several questions wait, they come one after the other, and the window says how many are left.
@@ -118,9 +121,9 @@ At most 8 for each secret, one line of at most 240 characters. A **block rule** 
 A secret works in the folder where it was added and the folders below it. Anywhere else you allow it first.
 
 ### Checks
-The helper checks every command before a value opens, whoever sent it. That takes about 3 seconds; the same command with the same scripts is not checked twice, unless a check failed or you added a checker of your own. The checks get the command, your rules and the scripts it runs that could be read, never a value. They can stop a command or warn, never approve one that needs you, and they can be wrong. With Jev, a block rule refuses only when both built-in checks agree, else the window asks, also when Jev does not answer; without a key for it, Claude decides alone. "A model says" in a window is a model's one-line summary of the command, and it can be wrong.
+The helper checks every command before a value opens, whoever sent it. That takes about 3 seconds; the same command with the same scripts is not checked twice, unless a check failed or you added a checker of your own. The checks get the command, your rules and the scripts it runs that could be read, with every open value hidden first. They can stop a command or warn, never approve one that needs you, and they can be wrong. With Jev, a block rule refuses only when both built-in checks agree, else the window asks, also when Jev does not answer; without a key for it, Claude decides alone. "A model says" in a window is a model's one-line summary of the command, and it can be wrong.
 
-What is checked leaves your Mac: it goes to Anthropic through your Claude Code, to TypeSafe when Jev has a key, and to a program of yours when you added one.
+What is checked leaves your Mac: it goes to Anthropic through your Claude Code, on your own plan, where it counts towards your limits (usually up to 3 short questions to Haiku for a command that is not known yet), to TypeSafe when Jev has a key, and to a program of yours when you added one.
 
 ### Commands
 
@@ -190,7 +193,7 @@ The first option changes nothing. Escape picks it.
 | Add or remove a lock? No command does this yet | "Keep the locks as they are" · "Add the lock" · "Keep the lock" · "Remove the lock" | A touch |
 
 ### What Claude can do
-Claude never sees a value. Each of its changes asks you first.
+Claude works with names and is never handed a value. What it could still learn is [below](#what-it-does-not-protect-against). Each of its changes asks you first.
 
 | Tool | What it does |
 |---|---|
@@ -204,4 +207,4 @@ Claude never sees a value. Each of its changes asks you first.
 Claude cannot make a level or a program list looser, change or delete a rule, run a refused command, change what checks, or read the log. It tells you the command to type.
 
 ### What it does not protect against
-A program you approved can misuse the value it gets. The output is searched for the value itself (from 4 bytes on) and its base64, hex and URL forms (from 8 bytes on), not for other credentials in an answer. The repository's threat model has the whole list.
+A program you approved can misuse the value it gets. A command can turn a value into something that is not recognised, for example by reversing it. The output is searched for the value itself (from 4 bytes on) and its base64, hex and URL forms (from 8 bytes on), not for other credentials in an answer. The repository's threat model has the whole list.

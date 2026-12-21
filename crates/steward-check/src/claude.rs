@@ -109,6 +109,19 @@ fn object_in(text: &str) -> Option<Value> {
     serde_json::from_str(text.get(from..=to)?).ok()
 }
 
+/// What the installed Claude Code is signed with.
+pub const SIGNER: &str = "=anchor apple generic and identifier \"com.anthropic.claude-code\" and certificate leaf[subject.OU] = \"Q6L2SF6YDW\"";
+
+/// Where Claude Code is looked for. Never on the caller's PATH.
+pub fn places(home: &str) -> [String; 4] {
+    [
+        format!("{home}/.local/bin/claude"),
+        "/opt/homebrew/bin/claude".to_owned(),
+        "/usr/local/bin/claude".to_owned(),
+        format!("{home}/.claude/local/claude"),
+    ]
+}
+
 /// As long as a limit with its reset time needs, and no more.
 const WHY_MAX: usize = 160;
 

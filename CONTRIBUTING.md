@@ -1,17 +1,19 @@
 # Contributing
 
-Private repository. Agents follow `AGENTS.md`.
+Issues and pull requests are welcome. For a security problem read [SECURITY.md](SECURITY.md) first. For a larger change open an issue before you write it. Agents follow `AGENTS.md`.
+
+Fork the repository, work on a branch, run `just ci`, and open a pull request with a conventional commit as its title. Some tests need a real Mac.
 
 ## Setup
 ```sh
-brew install just lefthook cargo-deny actionlint rust
+brew install just jq lefthook cargo-deny actionlint rust   # and Claude Code, for the checks of the plugin
 lefthook install   # the gate runs before every push
 just ci
 ```
 Xcode or its command line tools are needed for the Swift part.
 
 ## Commits and releases
-Work on `main`. `just ci` before every push. Conventional commits: `feat` (minor), `fix` and `perf` (patch), `docs`, `chore`, `test`, `refactor`, `ci`, `build`.
+The maintainer works on `main`. `just ci` before every push. Conventional commits: `feat` (minor), `fix` and `perf` (patch), `docs`, `chore`, `test`, `refactor`, `ci`, `build`.
 
 One version for the workspace, the plugin manifest and the formula's tag. Before 1.0.0 a `feat` or a breaking change raises the middle number, a `fix` the last one.
 
@@ -25,11 +27,4 @@ A release, on the maintainer's word:
 The formula names a tag without `revision:`, because the commit of a tag is not known before tagging.
 
 ## Install
-Needs GitHub SSH access.
-```sh
-brew tap evertonstz/secret-steward git@github.com:evertonstz/secret-steward.git
-brew trust --formula evertonstz/secret-steward/secret-steward
-brew install evertonstz/secret-steward/secret-steward
-secret-steward setup
-```
-After `brew upgrade`, run `secret-steward setup` again with the same passphrase. Until then the earlier version keeps working.
+As in the [README](README.md#get-started). After `brew upgrade`, run `secret-steward setup` again with the same passphrase. Until then the earlier version keeps working.

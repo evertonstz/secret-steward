@@ -83,6 +83,19 @@ pub fn resolve(program: &str, path: &str, cwd: &Path) -> Option<String> {
     found.and_then(|p| p.to_str().map(str::to_owned))
 }
 
+/// A program of the person with nothing of the caller's environment. `home`: the person's home folder.
+pub fn bare(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin");
+    if let Some(user) = home.file_name() {
+        command.env("USER", user);
+    }
+    command
+}
+
 /// One word for a shell, whatever is in it. No shell can be given a NUL.
 pub fn quote(text: &str) -> Result<String, RunError> {
     let word = shlex::try_quote(text).map_err(|_| RunError::Nul)?;
@@ -274,6 +287,17 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_bare_program_gets_nothing_of_the_caller() {
+        let out = bare(Path::new("/usr/bin/env"), Path::new("/Users/me"))
+            .output()
+            .unwrap();
+        let out = String::from_utf8(out.stdout).unwrap();
+        let mut lines: Vec<&str> = out.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["HOME=/Users/me", "PATH=/usr/bin:/bin", "USER=me"]);
     }
 
     /// Every character, first and in the middle: zsh gives some a meaning only at the start of a word.

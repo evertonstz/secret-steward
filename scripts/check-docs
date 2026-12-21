@@ -7,7 +7,7 @@
 # (ROOTS below) or it is a bare root-level name (upper-case *.md, Cargo.toml, justfile...).
 # A name with no folder and a source's ending (`contract.rs`) must be the name of some file here, and a link to a file
 # must lead to one.
-# Vault paths, runtime data paths and the gitignored eval/ are not checked.
+# Runtime data paths and the gitignored eval/ are not checked.
 # Add `<!-- check-docs:ignore -->` to a line to skip it.
 set -eu
 cd "$(dirname "$0")/.."

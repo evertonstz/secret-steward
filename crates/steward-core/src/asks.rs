@@ -575,7 +575,7 @@ pub fn trust_checker(name: &str, path: &str) -> Question {
             Fact::new("Program", path),
             Fact::new(
                 "Sees",
-                "every command that uses a secret, its scripts and the rules, never a value",
+                "every command that uses a secret, its scripts and the rules. Open values are hidden first",
             ),
             Fact::new(
                 "After",
@@ -599,7 +599,7 @@ pub fn add_checker(name: &str, path: &str) -> Question {
             Fact::new("Program", path),
             Fact::new(
                 "Sees",
-                "every command that uses a secret, its scripts and the rules, never a value",
+                "every command that uses a secret, its scripts and the rules. Open values are hidden first",
             ),
             Fact::new(
                 "After",

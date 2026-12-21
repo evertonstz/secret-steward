@@ -23,7 +23,7 @@ A signed program on your Mac, the helper, checks the command, asks you when it m
 - **You type values into the helper's own window**, never into the chat.
 - **You unlock protected secrets with Touch ID or your Mac password**, in a window that shows the command.
 - **Each secret has its own limits**: when it asks, which programs may use it, what they may do and in which folders.
-- **Every command is checked** for leaks and damage before a value is opened.
+- **Every command is checked** for leaks, and against the rules you wrote, before a value is opened.
 
 ## How it works
 
@@ -41,10 +41,17 @@ The checks can stop a command or warn you. They never approve one that needs you
 
 ## Get started
 
-You need macOS 14 or later, [Homebrew](https://brew.sh), Claude Code, the Xcode command line tools, and SSH access to this private repository.
+> [!NOTE]
+> This is young software by one person, and nobody else has audited it. Read the [limits](#security) before you trust it with a secret that matters.
+
+You need:
+
+- a Mac with Apple silicon or a T2 chip, and macOS 14 or later
+- [Homebrew](https://brew.sh) and the Xcode command line tools; the program is built on your Mac
+- Claude Code, a current version (tested with 2.1.353), signed in with your own account
 
 ```sh
-brew tap evertonstz/secret-steward git@github.com:evertonstz/secret-steward.git
+brew tap evertonstz/secret-steward https://github.com/evertonstz/secret-steward
 brew trust --formula evertonstz/secret-steward/secret-steward
 brew install evertonstz/secret-steward/secret-steward
 secret-steward setup
@@ -54,6 +61,8 @@ Run `setup` in a terminal outside Claude. It asks for two things:
 
 - **A passphrase you make up**, of at least 16 characters. It signs the program, so that macOS gives your secrets to this program only.
 - **Your Mac password**, to install where other programs cannot change anything.
+
+With the password it writes two things outside your home folder: the program in `/Library/Application Support/secret-steward`, and one settings file for Claude Code, `managed-settings.d/50-secret-steward.json` in `/Library/Application Support/ClaudeCode`. That file turns the plugin on for every user of the Mac and loads it before all other plugins, so your own `prependPlugins` and `appendPlugins` no longer count. Only one user of a Mac can store secrets. `secret-steward uninstall` removes both.
 
 > [!IMPORTANT]
 > The passphrase is stored nowhere, and you need it again for each update. If you lose it, you must type every secret again.
@@ -135,10 +144,10 @@ Know these limits before you rely on it:
 
 - **A program you approve can misuse the value it gets.** Read the command before you say yes.
 - **The checks are AI models and can be wrong.** Use "always ask" for a secret that matters.
-- **The checks send data off your Mac.** The command, your rules and the scripts it runs go to Anthropic through your own Claude Code, and to other checkers only if you add them. Stored values are hidden first, except that of a locked secret typed straight into a command.
-- **Only the value itself and its common encodings are hidden in the output.** Other credentials in an answer are not.
+- **The checks send data off your Mac, and use your Claude plan.** The command, your rules and the scripts it runs go to Anthropic through your own Claude Code, where they count towards your limits, and to other checkers only if you add them. Stored values are hidden first, except that of a locked secret typed straight into a command.
+- **Only the value itself and its common encodings are hidden in the output.** Other credentials in an answer are not, nor is a value that a command changes, for example by reversing it.
 
-The [threat model](docs/threat-model.md) has the whole list.
+The [threat model](docs/threat-model.md) has the whole list. Found a hole? [SECURITY.md](SECURITY.md) says how to report it.
 
 ## Development
 

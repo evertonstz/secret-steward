@@ -4,10 +4,13 @@
 use std::{
     env,
     fs::{self, OpenOptions},
-    io::{self, IsTerminal as _, Write as _},
+    io::{self, IsTerminal as _, Read as _, Write as _},
     os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -31,6 +34,7 @@ const CLAUDE: &str = "/Library/Application Support/ClaudeCode";
 const DROP_IN: &str = "managed-settings.d/50-secret-steward.json";
 const IDENTIFIER: &str = "sh.secret-steward.helper";
 const PLUGIN_ID: &str = "secret-steward@secret-steward";
+const PLAN_TIME: Duration = Duration::from_secs(10);
 
 #[derive(Debug, clap::Args)]
 pub struct Options {
@@ -59,6 +63,11 @@ pub fn run(host: &dyn Host, options: &Options) -> Result<()> {
         !is_root()?,
         "run this without sudo: it asks for the Mac password itself"
     );
+    let me = user_id()?;
+    ensure!(
+        is_ours(Path::new(INSTALLED), &me),
+        "another user of this Mac set secret-steward up. One user of a Mac can use it: if you replace the program, the secrets of the other user no longer open. To take it over, run secret-steward uninstall first"
+    );
     let program = env::current_exe()?.canonicalize()?;
     let share = share_dir(&program, options.share.as_deref())?;
     println!(
@@ -70,8 +79,13 @@ pub fn run(host: &dyn Host, options: &Options) -> Result<()> {
         .prefix("secret-steward-")
         .tempdir()?;
     scrub_on_signal(stage.path())?;
-    let files = files(&program, &share, &identity, stage.path())?;
-    println!("Signed.");
+    let keep_guard =
+        has_other_policy(Path::new(CLAUDE)) || is_mdm_managed() || !is_personal(plan(host));
+    let files = files(&program, &share, &identity, stage.path(), &me, keep_guard)?;
+    println!("Signed.\n\n{}", about_claude(keep_guard));
+    if is_mdm_managed() {
+        println!("{MDM_NOTE}");
+    }
     let script = install_script(
         &files,
         &signature_check(&sha1_of(&identity.certificate_pem)?)?,
@@ -88,14 +102,30 @@ pub fn run(host: &dyn Host, options: &Options) -> Result<()> {
     Ok(())
 }
 
-fn is_root() -> Result<bool> {
+fn user_id() -> Result<String> {
     let id = Command::new("/usr/bin/id").arg("-u").output()?;
-    Ok(String::from_utf8_lossy(&id.stdout).trim() == "0")
+    let id = String::from_utf8(id.stdout)?.trim().to_owned();
+    ensure!(!id.is_empty(), "macOS did not say who you are");
+    Ok(id)
+}
+
+fn is_root() -> Result<bool> {
+    Ok(user_id()? == "0")
+}
+
+/// Whether nobody else set up what is installed. The program is signed with the key of one person, and another signature
+/// shuts that person's store. Versions before 0.7.2 did not write the owner down.
+fn is_ours(installed: &Path, me: &str) -> bool {
+    match fs::read_to_string(installed.join(OWNER)) {
+        Ok(owner) => owner.trim() == me,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 fn as_root(script: &str) -> Result<bool> {
     let done = Command::new("/usr/bin/sudo")
-        .args(["-p", "Mac password: ", "/bin/sh", "-c", script])
+        // `-k`: this password is for this command alone. Kept, it would serve any program of this terminal for minutes.
+        .args(["-k", "-p", "Mac password: ", "/bin/sh", "-c", script])
         .status()?;
     Ok(done.success())
 }
@@ -111,7 +141,7 @@ fn end_agent(host: &dyn Host) {
 
 pub fn uninstall(host: &dyn Host) -> Result<()> {
     println!(
-        "Removing the program and its plugin needs your Mac password (sudo). The stored secrets stay in your Keychain."
+        "Removing the program and its plugin needs your Mac password (sudo). Your secrets stay in your Keychain, and the\nlog in ~/Library/Application Support/secret-steward. The guide says how to delete them too."
     );
     let script = format!("rm -f '{CLAUDE}/{DROP_IN}' && rm -r '{INSTALLED}'");
     ensure!(as_root(&script)?, "nothing was removed");
@@ -426,7 +456,14 @@ impl Item {
 }
 
 /// Signs the program and lists everything that is installed.
-fn files(program: &Path, share: &Path, identity: &Identity, stage: &Path) -> Result<Vec<Item>> {
+fn files(
+    program: &Path,
+    share: &Path,
+    identity: &Identity,
+    stage: &Path,
+    owner: &str,
+    keep_guard: bool,
+) -> Result<Vec<Item>> {
     let original = fs::read(program)?;
     let to_sign = stage.join("secret-steward");
     let mut file = OpenOptions::new()
@@ -461,10 +498,14 @@ fn files(program: &Path, share: &Path, identity: &Identity, stage: &Path) -> Res
         share.join(".claude-plugin/marketplace.json"),
         "marketplace/.claude-plugin/marketplace.json".into(),
     )?);
-    let settings = managed_settings(has_other_policy(Path::new(CLAUDE)));
-    let file = stage.join("settings.json");
-    fs::write(&file, &settings)?;
-    items.push(Item::new(file, SETTINGS.into(), settings.as_bytes()));
+    for (to, text) in [
+        (SETTINGS, managed_settings(keep_guard)),
+        (OWNER, format!("{owner}\n")),
+    ] {
+        let file = stage.join(to);
+        fs::write(&file, &text)?;
+        items.push(Item::new(file, to.into(), text.as_bytes()));
+    }
     Ok(items)
 }
 
@@ -497,6 +538,8 @@ fn collect(from: &Path, to: &str, items: &mut Vec<Item>) -> Result<()> {
 }
 
 const SETTINGS: &str = "managed-settings.json";
+/// The user id of who set the program up.
+const OWNER: &str = "owner";
 
 /// What runs as root. It copies into a new folder that only root can read or write, checks every copy against the hashes
 /// computed here and the program's signature, then opens the folder to readers and swaps it in. The swap is the last step:
@@ -576,10 +619,89 @@ fn has_other_policy(claude: &Path) -> bool {
         || claude.join("managed-mcp.json").exists()
 }
 
+/// Whether a company manages this Mac's Claude Code with a configuration profile. macOS keeps those here.
+fn is_mdm_managed() -> bool {
+    const PROFILE: &str = "com.anthropic.claudecode.plist";
+    let base = Path::new("/Library/Managed Preferences");
+    base.join(PROFILE).exists()
+        || fs::read_dir(base)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|user| user.path().join(PROFILE).exists())
+}
+
+const MDM_NOTE: &str = "
+A company profile manages Claude Code on this Mac, and Claude Code may then ignore the setting
+above. If /secret is missing after a restart, type /status in Claude Code and ask your administrator.";
+
+/// The plan of the person's Claude Code, as it says itself. Any program of the person can put another one in its place, so
+/// it has to be signed by Anthropic, and nothing but the guard depends on the answer.
+fn plan(host: &dyn Host) -> Option<String> {
+    let home = host.home();
+    let program = steward_check::claude::places(&home.to_string_lossy())
+        .iter()
+        .find_map(|p| fs::canonicalize(p).ok())?;
+    let is_real = Command::new("/usr/bin/codesign")
+        .args(["--verify", "-R", steward_check::claude::SIGNER])
+        .arg(&program)
+        .stderr(Stdio::null())
+        .status()
+        .ok()?
+        .success();
+    if !is_real {
+        return None;
+    }
+    let mut command = steward_run::bare(&program, &home);
+    command.args(["auth", "status"]);
+    let status: serde_json::Value = serde_json::from_slice(&said(command, PLAN_TIME)?).ok()?;
+    Some(status["subscriptionType"].as_str()?.to_owned())
+}
+
+/// What a program prints until `time` is over. A child that keeps the pipe does not hold this.
+fn said(mut command: Command, time: Duration) -> Option<Vec<u8>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut from = child.stdout.take()?;
+    let (send, read) = mpsc::channel();
+    thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = from.read_to_end(&mut out);
+        let _ = send.send(out);
+    });
+    let out = read.recv_timeout(time).ok();
+    if out.is_none() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    out
+}
+
+/// Claude Code's own guard is on for a Team or Enterprise login and off for these. What is not known counts as on.
+fn is_personal(plan: Option<String>) -> bool {
+    plan.is_some_and(|p| ["free", "pro", "max", "ultra"].contains(&p.as_str()))
+}
+
+/// What the person has to know before the Mac password.
+fn about_claude(keep_guard: bool) -> String {
+    let guard = if keep_guard {
+        "Claude Code's built-in guard against other plugins is on too: they can do less."
+    } else {
+        "Claude Code's built-in guard against other plugins stays off, as it is for your personal plan.\nIf you or another user of this Mac moves to a Team or Enterprise plan, run setup again."
+    };
+    format!(
+        "This also turns the plugin on in Claude Code, for every user of this Mac, with the file\n  {CLAUDE}/{DROP_IN}\nIt loads before all other plugins. A list of your own of plugins to load first or last\n(prependPlugins, appendPlugins) no longer counts.\n{guard}"
+    )
+}
+
 /// Makes Claude Code load the plugin from the protected folder, before every plugin of the user.
 fn managed_settings(keep_guard: bool) -> String {
-    // Naming any plugin here replaces the default list, which holds only the guard. Without other managed settings the
-    // guard is off today; turning it on would switch off parts of the user's own plugins.
+    // Naming any plugin here replaces the default list, which holds only the guard. Where the guard was on it has to be
+    // named. Where it was off, naming it would switch off parts of the user's own plugins.
     let first = if keep_guard {
         json!([PLUGIN_ID, "sec-default@builtin"])
     } else {
@@ -757,6 +879,57 @@ mod tests {
         assert!(has_other_policy(dir.path()));
         assert!(managed_settings(true).contains("sec-default@builtin"));
         assert!(!managed_settings(false).contains("sec-default"));
+    }
+
+    #[test]
+    fn the_guard_goes_only_for_a_plan_that_is_known_to_be_personal() {
+        for plan in ["free", "pro", "max", "ultra"] {
+            assert!(is_personal(Some(plan.into())), "{plan}");
+        }
+        for plan in [
+            Some("team"),
+            Some("enterprise"),
+            Some("new"),
+            Some(""),
+            None,
+        ] {
+            assert!(!is_personal(plan.map(str::to_owned)), "{plan:?}");
+        }
+        assert!(about_claude(true).contains("is on too"));
+        assert!(about_claude(false).contains("stays off"));
+        for text in [about_claude(true), about_claude(false)] {
+            assert!(text.contains("every user of this Mac") && text.contains(DROP_IN));
+        }
+    }
+
+    #[test]
+    fn a_program_that_never_ends_does_not_hold_setup() {
+        let run = |script: &str| {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", script]);
+            said(c, Duration::from_millis(500))
+        };
+        assert_eq!(run("echo yes"), Some(b"yes\n".to_vec()));
+        let began = std::time::Instant::now();
+        assert_eq!(run("sleep 20 & echo yes"), None);
+        assert_eq!(run("sleep 20"), None);
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn another_user_does_not_replace_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(is_ours(dir.path(), "501"), "nothing is installed");
+        fs::write(dir.path().join(OWNER), "501\n").unwrap();
+        assert!(is_ours(dir.path(), "501"));
+        assert!(!is_ours(dir.path(), "502"));
+        assert!(!is_ours(dir.path(), "50"));
+        fs::remove_file(dir.path().join(OWNER)).unwrap();
+        fs::create_dir(dir.path().join(OWNER)).unwrap();
+        assert!(
+            !is_ours(dir.path(), "501"),
+            "what cannot be read is not ours"
+        );
     }
 
     fn test_identity() -> Identity {

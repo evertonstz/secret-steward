@@ -16,4 +16,4 @@ description: >
 6. **Guide.** Read the part of `plugin/guide/guide.md` about what you changed, as a person who has never seen the code. Bring its how-to, its "When something stops" table and its reference up to date. The test finds a missing command or option, not a sentence that is no longer true.
 7. **Commit.** Files staged by name, conventional commit, no iteration history. A release is made only on the maintainer's word, as `CONTRIBUTING.md` says.
 
-Workers you start do not commit, push, use `gh` or write to the vault, and never name a real secret.
+Workers you start do not commit, push, use `gh` or write to the maintainer's notes, and never name a real secret.

@@ -3,7 +3,7 @@
 # Known, accepted audit problem: "Git should specify `revision:` when a `tag:` is specified".
 # We do not pin `revision:` because release-please cannot know the tag commit SHA before
 # tagging (CONTRIBUTING.md). Any other problem fails the script.
-# Limits: no install/test is run (the url is SSH; needs the tag and a key), `--online` is skipped.
+# Limits: no install/test is run (the tag may not exist yet), `--online` is skipped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v brew >/dev/null || { echo "SKIP formula-audit: brew not installed"; exit 0; }
@@ -17,7 +17,7 @@ brew trust "$tap" >/dev/null
 brew style "$tap/secret-steward"
 out="$(brew audit --strict "$tap/secret-steward" 2>&1 || true)"
 echo "$out"
-if printf '%s\n' "$out" | grep -E '^\s+\* ' | grep -v 'should specify `revision:` when a `tag:`' | grep -q .; then
+if printf '%s\n' "$out" | grep -E '^\s+\* ' | grep -vE 'should specify (a full commit hash in )?`revision:`' | grep -q .; then
   echo "formula-audit: unexpected audit problems above" >&2
   exit 1
 fi

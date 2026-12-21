@@ -84,19 +84,11 @@ fn ask_jev(key: &str, case: &Case) -> Result<Answer, String> {
     jev::read(body, case)
 }
 
-/// What the installed Claude Code is signed with.
-const ANTHROPIC: &str = "=anchor apple generic and identifier \"com.anthropic.claude-code\" and certificate leaf[subject.OU] = \"Q6L2SF6YDW\"";
-
 fn find_claude(home: &str) -> Result<PathBuf, String> {
-    [
-        &format!("{home}/.local/bin/claude"),
-        "/opt/homebrew/bin/claude",
-        "/usr/local/bin/claude",
-        &format!("{home}/.claude/local/claude"),
-    ]
-    .iter()
-    .find_map(|p| fs::canonicalize(p).ok())
-    .ok_or_else(|| "Claude Code was not found".to_owned())
+    claude::places(home)
+        .iter()
+        .find_map(|p| fs::canonicalize(p).ok())
+        .ok_or_else(|| "Claude Code was not found".to_owned())
 }
 
 /// The person's own Claude Code as one bare question to a model: no tools, no servers, no settings, no skills, no hooks, no
@@ -138,7 +130,7 @@ fn ask_claude(model: &str, job: &Job) -> Result<Answer, String> {
     let process = claude.id().to_string();
     start(
         "/usr/bin/codesign",
-        &["--verify", "-R", ANTHROPIC, &process],
+        &["--verify", "-R", claude::SIGNER, &process],
         &[],
         CLAUDE_TIME,
     )?
