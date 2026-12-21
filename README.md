@@ -8,7 +8,7 @@
 ![Rust and Swift](https://img.shields.io/badge/Rust_%2B_Swift-b7410e?logo=rust&logoColor=white)
 ![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-d97757)
 
-[How it works](#how-it-works) • [Get started](#get-started) • [Limits](#limit-what-a-secret-can-do) • [Commands](#commands) • [Security](#security) • [Development](#development)
+[How it works](#how-it-works) • [Get started](#get-started) • [Limits](#limit-what-a-secret-can-do) • [Checkers](#checkers) • [Commands](#commands) • [Security](#security) • [Development](#development)
 
 </div>
 
@@ -86,6 +86,25 @@ Three more limits work beside it:
 - **Folders.** A secret works in the folder where you added it and the folders below. Anywhere else, you allow it first.
 
 Claude can propose stricter limits. Only you can loosen one, and that always takes a touch.
+
+## Checkers
+
+Two AI checkers are built in. They look for two things: whether a command may leak the value, and whether it breaks one of your rules.
+
+| Checker | Runs through | Setup | Typical time |
+|---|---|---|---|
+| **Claude Haiku** | Your own Claude Code, on your plan | None | 2 to 4 seconds |
+| **Jev**, by TypeSafe (optional) | TypeSafe's API | A key from TypeSafe | 0.2 to 0.3 seconds |
+
+Haiku works alone. With Jev beside it:
+
+- **Clear cases are faster.** Jev settles the leak question alone when it is sure, for about 1 command in 10. Haiku still judges every rule.
+- **A refusal needs both.** A block rule refuses a command only when both say it breaks the rule. If they disagree, or Jev does not answer, the window asks you.
+- **Unrelated hosts are refused.** When both see the value going to a host that is not its own service, the command does not run.
+
+To add Jev, type `/secret checker key jev` and enter the key in the helper's window. `/secret checkers` shows what is in use.
+
+You can also add up to 4 programs of your own with `/secret checker add <name> <path>`. The [guide](plugin/guide/guide.md#choose-what-checks-my-commands) explains how.
 
 ## Commands
 
