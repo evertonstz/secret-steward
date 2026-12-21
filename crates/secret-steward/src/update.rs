@@ -3,25 +3,18 @@
 
 use std::path::Path;
 
+use semver::Version;
+
 use crate::{host::Host, looking::read_file};
 
 /// A plugin manifest is far smaller.
 const MANIFEST_MAX: u64 = 64 * 1024;
 
-/// Three plain numbers. Only these leave this file, never text of the folder.
-type Version = [u32; 3];
-
+/// Three plain numbers and nothing else. Only these leave this file, never text of the folder.
 fn parse(text: &str) -> Option<Version> {
-    let mut parts = text.split('.');
-    let mut next = || {
-        parts
-            .next()
-            .filter(|p| p.bytes().all(|b| b.is_ascii_digit()))?
-            .parse()
-            .ok()
-    };
-    let version = [next()?, next()?, next()?];
-    parts.next().is_none().then_some(version)
+    Version::parse(text)
+        .ok()
+        .filter(|v| v.pre.is_empty() && v.build.is_empty())
 }
 
 /// The version in the manifest of the plugin that comes with the program.
@@ -39,5 +32,5 @@ pub fn ready(host: &dyn Host, installed: &str) -> Option<String> {
         .filter_map(|m| version_in(m))
         .max()
         .filter(|v| *v > installed)
-        .map(|[a, b, c]| format!("{a}.{b}.{c}"))
+        .map(|v| v.to_string())
 }

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use steward_core::{
-    Code,
+    Code, Secret,
     approval::ASK_SECONDS,
     check::{Looked, Refusal, Verdict},
     log::Outcome,
@@ -362,7 +362,7 @@ fn masking_opens_nothing() {
 
 /// A value typed into the command itself: only a value that is open can be found and masked.
 #[test]
-fn a_value_typed_into_a_command_never_reaches_the_log() {
+fn an_open_value_typed_into_a_command_never_reaches_the_log() {
     let entry = |level, reaction: Option<Reaction>| {
         let w = World::with(level);
         w.approver.then(reaction);
@@ -372,15 +372,15 @@ fn a_value_typed_into_a_command_never_reaches_the_log() {
             .run(&run(&[DB], &command), Some(SESSION), clear, |_| None);
         w.approver.then([Yes]);
         let log = w.service.read_log(None).unwrap();
-        assert!(!format!("{log:?}").contains(VALUE), "{level:?}: {log:?}");
         (ran.is_ok(), log[0].command.clone())
     };
     let masked = "echo [secret:DB_URL_a1b2c3]".to_owned();
     assert_eq!(entry(Level::Open, None), (true, masked.clone()));
     for level in [Level::Session, Level::Always] {
         assert_eq!(entry(level, Some(Yes)), (true, masked.clone()), "{level:?}");
+        // The person said no, so the value stayed locked: what was refused can be read (D109).
         let (ran, kept) = entry(level, Some(No));
-        assert!(!ran && kept.contains("not kept"), "{level:?}: {kept}");
+        assert!(!ran && kept.starts_with("echo "), "{level:?}: {kept}");
     }
 }
 
@@ -400,25 +400,47 @@ fn a_reason_in_the_log_holds_no_value() {
     assert!(!format!("{log:?}").contains(VALUE));
 }
 
-/// The words for a refusal can name what stands in the command, so with a locked secret they are ours alone.
+/// Opened on the way to a no, or locked while the question stood: it was open, so the log hides it.
 #[test]
-fn a_locked_value_in_place_of_the_program_is_not_in_the_log() {
-    let w = World::new();
-    let mut limited = meta(DB, Level::Always);
-    limited.programs = vec!["psql".into()];
-    w.service.add(limited, &value()).unwrap();
-    for command in [
-        format!("{VALUE} $DB_URL_a1b2c3"),
-        format!("PATH=/x {VALUE} $DB_URL_a1b2c3"),
-    ] {
-        let ask = run(&[DB], &command);
-        let ran = w.service.run(&ask, Some(SESSION), clear, |_| None);
-        assert!(ran.is_err());
+fn a_value_that_was_open_is_not_in_the_log_of_a_no() {
+    let command = format!("echo {VALUE}");
+    let log = |w: &World| {
+        w.approver.then([Yes]);
+        format!("{:?}", w.service.read_log(None).unwrap())
+    };
+    for level in [Level::Session, Level::Always] {
+        let w = World::with(level);
+        w.service
+            .add(meta(OTHER, level), &Secret::new(b"another-one".to_vec()))
+            .unwrap();
+        w.approver.then([Yes, No]);
+        let ask = run(&[DB, OTHER], &command);
+        assert!(w.service.run(&ask, Some(SESSION), clear, |_| None).is_err());
+        assert!(!log(&w).contains(VALUE), "{level:?}: {}", log(&w));
     }
+    let w = World::with(Level::Session);
+    w.approver.then([Yes, No]);
+    let ask = run(&[DB], &command);
+    w.service.run(&ask, Some(SESSION), clear, |_| None).unwrap();
+    let look = |_: &[Meta], _: &dyn Fn(&str) -> bool| {
+        w.service.lock_all();
+        looked(Verdict::Clear)
+    };
+    assert!(w.service.run(&ask, Some(SESSION), look, |_| None).is_err());
+    assert!(!log(&w).contains(VALUE), "{}", log(&w));
+}
+
+/// An unknown name beside a known one: the attempt is written down.
+#[test]
+fn a_command_that_may_not_use_its_secret_is_in_the_log() {
+    let w = World::with(Level::Open);
+    let mut ask = run(&[DB, "GONE_a1b2c3"], "echo made up");
+    ask.workspace.root = "/elsewhere".into();
+    ask.folder = "/elsewhere".into();
+    let ran = w.service.run(&ask, Some(SESSION), clear, |_| None);
+    assert_eq!(ran.unwrap_err().code, Code::NotUsable);
     w.approver.then([Yes]);
-    let log = w.service.read_log(None).unwrap();
-    assert_eq!(log.len(), 2);
-    assert!(!format!("{log:?}").contains(VALUE), "{log:?}");
+    assert_eq!(w.service.read_log(None).unwrap()[0].command, "echo made up");
 }
 
 #[test]

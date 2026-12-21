@@ -78,20 +78,22 @@ struct Allowed {
     until: u64,
 }
 
-/// A reason for the log.
+/// How a run went, for the log.
 #[derive(Debug)]
-struct Why {
-    /// It can quote the command, or what the person wrote.
-    full: String,
-    /// It cannot.
-    ours: String,
+struct Course {
+    /// How it may run: nobody asked, asked, or let through once.
+    ran: Outcome,
+    why: Vec<String>,
+    /// Every value that was open on the way.
+    seen: Vec<(String, Arc<Secret>)>,
 }
 
-impl Why {
-    fn ours(text: String) -> Self {
+impl Default for Course {
+    fn default() -> Self {
         Self {
-            full: text.clone(),
-            ours: text,
+            ran: Outcome::Ran,
+            why: Vec::new(),
+            seen: Vec::new(),
         }
     }
 }
@@ -352,35 +354,22 @@ impl Service {
         look: impl FnOnce(&[Meta], &dyn Fn(&str) -> bool) -> Looked,
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Run, Fail> {
-        let sealed = |s: &Self| -> Option<Vec<crate::model::SealedValue>> {
-            let data = s.data().ok()?;
-            let find = |n: &String| data.find(n).map(|e| e.sealed.clone());
-            Some(ask.names.iter().filter_map(find).collect())
+        // Every value that is open now or gets opened on the way: the log hides them, however the run ends.
+        let open = |n: &String| Some((n.clone(), self.open_now(n, session).ok()??));
+        let mut course = Course {
+            seen: ask.names.iter().filter_map(open).collect(),
+            ..Course::default()
         };
-        let before = sealed(self);
-        let mut why = Vec::new();
-        // How it may run: nobody asked, asked, or let through once.
-        let mut ran = Outcome::Ran;
-        let run = self.decide_run(ask, session, look, resolve, &mut why, &mut ran);
+        let run = self.decide_run(ask, session, look, resolve, &mut course);
+        let Course { ran, mut why, seen } = course;
         let outcome = match &run {
             Ok(_) => ran,
             Err(f) if f.code == Code::Refused => Outcome::Refused,
             Err(f) => {
                 // The message is written for Claude; the log is read by the person.
-                let is_no = f.code == Code::Declined;
-                let rest = f.message.strip_prefix(SAID_NO).filter(|_| is_no);
-                why.push(Why {
-                    full: rest.map_or_else(|| f.message.clone(), |r| format!("You said no{r}")),
-                    ours: match f.code {
-                        Code::Declined if rest.is_some() => "You said no.",
-                        Code::Timeout => "Nobody answered in time.",
-                        Code::Unavailable => "You could not be asked.",
-                        Code::ProgramRefused => "It is not a plain call of a program on the list.",
-                        Code::NotAllowed => "It sets a variable that loads code.",
-                        Code::NotUsable => "The secret does not work in that folder.",
-                        _ => "It could not run.",
-                    }
-                    .to_owned(),
+                why.push(match f.message.strip_prefix(SAID_NO) {
+                    Some(rest) if f.code == Code::Declined => format!("You said no{rest}"),
+                    _ => f.message.clone(),
                 });
                 Outcome::Stopped
             }
@@ -394,12 +383,9 @@ impl Service {
                 names: ask.names.clone(),
                 command: ask.command.clone(),
                 outcome,
-                why: Vec::new(),
+                why,
             };
-            let values = run.as_ref().ok().map(|r| r.values.as_slice());
-            // A value replaced meanwhile can stand in the command, and the new one would not find it.
-            let is_same = sealed(self) == before;
-            self.record(entry, why, session, values, is_same);
+            self.record(entry, &seen);
         }
         run.map_err(|f| self.said_no(f, ask, session))
     }
@@ -429,8 +415,7 @@ impl Service {
         session: Option<Session>,
         look: impl FnOnce(&[Meta], &dyn Fn(&str) -> bool) -> Looked,
         resolve: impl Fn(&str) -> Option<String>,
-        why: &mut Vec<Why>,
-        ran: &mut Outcome,
+        course: &mut Course,
     ) -> Result<Run, Fail> {
         check_ticket(&ask.ticket)?;
         if ask.names.is_empty() || ask.names.len() > 16 {
@@ -474,14 +459,14 @@ impl Service {
             is_taken
         });
         if let Some(b) = lock(&broke).take() {
-            why.push(Why::ours(b));
-            *ran = Outcome::AllowedOnce;
+            course.why.push(b);
+            course.ran = Outcome::AllowedOnce;
         }
         let findings = match looked.verdict {
             Verdict::Clear => Vec::new(),
             Verdict::Ask(findings) => findings,
             Verdict::Refuse(refusal) => {
-                why.push(Why::ours(refusal.short()));
+                course.why.push(refusal.short());
                 let refused = Refused {
                     command: ask.command.clone(),
                     secret: match &refusal {
@@ -496,10 +481,9 @@ impl Service {
                 return Err(self.refuse(refused, session, &metas));
             }
         };
-        why.extend(findings.iter().map(|f| Why {
-            full: format!("{}: {}", f.label, f.text),
-            ours: f.label.clone(),
-        }));
+        course
+            .why
+            .extend(findings.iter().map(|f| format!("{}: {}", f.label, f.text)));
         lock(&self.state)
             .refused
             .entry(session)
@@ -529,8 +513,9 @@ impl Service {
         for entry in &entries {
             let name = &entry.meta.name;
             if entry.meta.level == Level::Open {
-                let value = seal::open_unprotected(name, &entry.sealed)?;
-                values.push((name.clone(), Arc::new(value)));
+                let value = Arc::new(seal::open_unprotected(name, &entry.sealed)?);
+                course.seen.push((name.clone(), value.clone()));
+                values.push((name.clone(), value));
                 continue;
             }
             // The session that may keep it open.
@@ -538,20 +523,22 @@ impl Service {
             let opened =
                 || keeper.and_then(|s| lock(&self.state).open.take_out(s, name, self.now()));
             if let Some(value) = opened() {
+                course.seen.push((name.clone(), value.clone()));
                 values.push((name.clone(), value));
                 continue;
             }
             let _one = self.turn();
             // Another command may have opened it while this one waited for its turn.
             if let Some(value) = opened() {
+                course.seen.push((name.clone(), value.clone()));
                 values.push((name.clone(), value));
                 continue;
             }
             let question = asks::run(&facts(name, entry.meta.level, false));
             let (request, approval, _) = self.ask_touch(question)?;
             is_shown = true;
-            if *ran == Outcome::Ran {
-                *ran = Outcome::Approved;
+            if course.ran == Outcome::Ran {
+                course.ran = Outcome::Approved;
             }
             // What runs is what the approved text says.
             command = approved_command(&request, &ask.command)?;
@@ -560,6 +547,7 @@ impl Service {
             if let Some(s) = keeper {
                 to_keep.push((s, name.clone(), Arc::clone(&value)));
             }
+            course.seen.push((name.clone(), value.clone()));
             values.push((name.clone(), value));
         }
         if !is_shown {
@@ -567,8 +555,8 @@ impl Service {
             let m = &entries[0].meta;
             let question = asks::run(&facts(&m.name, m.level, true));
             let (Consent { .. }, _) = self.ask_click(question)?;
-            if *ran == Outcome::Ran {
-                *ran = Outcome::Approved;
+            if course.ran == Outcome::Ran {
+                course.ran = Outcome::Approved;
             }
         }
         self.still_holds(&entries, ask)?;

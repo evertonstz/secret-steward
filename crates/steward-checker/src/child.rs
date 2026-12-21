@@ -55,7 +55,15 @@ impl Started {
     }
 
     /// Sends `input`, closes it and waits for the end of the output. The program has to end well.
-    pub fn finish(mut self, input: Vec<u8>) -> Result<String, String> {
+    pub fn finish(self, input: Vec<u8>) -> Result<String, String> {
+        match self.end(input)? {
+            (out, true) => Ok(out),
+            _ => Err("it failed".to_owned()),
+        }
+    }
+
+    /// The same for a program that says on its output why it failed. True: it ended well.
+    pub fn end(mut self, input: Vec<u8>) -> Result<(String, bool), String> {
         let (Some(mut to), Some(from)) = (self.stdin.take(), self.stdout.take()) else {
             return Err("no pipe".to_owned());
         };
@@ -74,17 +82,17 @@ impl Started {
         if out.len() as u64 > OUT_MAX {
             return Err("its answer is too long".to_owned());
         }
-        loop {
+        let is_well = loop {
             match self.child.try_wait() {
-                Ok(Some(status)) if status.success() => break,
-                Ok(Some(_)) => return Err("it failed".to_owned()),
+                Ok(Some(status)) => break status.success(),
                 Ok(None) if Instant::now() < self.deadline => {
                     thread::sleep(Duration::from_millis(5));
                 }
                 _ => return Err("it took too long".to_owned()),
             }
-        }
-        String::from_utf8(out).map_err(|_| "its answer is not text".to_owned())
+        };
+        let out = String::from_utf8(out).map_err(|_| "its answer is not text".to_owned())?;
+        Ok((out, is_well))
     }
 }
 

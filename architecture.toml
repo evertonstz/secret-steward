@@ -45,14 +45,19 @@ forbidden = ["println!", "eprintln!", "KeychainStore", "UnixStream", "agent.sock
 uses = ["steward-core"]
 dev = []
 external = ["serde_json", "security-framework"]
+# No file, network, environment or other program: it cannot fall back to weaker storage (D56).
+std = ["path", "slice"]
 # The default keychain and the search list are the caller's to change.
 forbidden = ["passwords::", "SecKeychain::default", "println!", "eprintln!"]
 
 [parts.steward-run]
 uses = ["steward-core"]
 dev = []
-external = ["thiserror"]
-forbidden = ["println!", "eprintln!"]
+external = ["shlex", "thiserror"]
+# No file and no network.
+std = ["env", "ffi", "fmt", "io", "os", "path", "process", "sync", "thread", "time"]
+# It sets the home folder of a command and never reads the caller's.
+forbidden = ["println!", "eprintln!", "var_os(\"HOME\"", "var(\"HOME\""]
 
 [parts.steward-mac]
 uses = ["steward-core"]
@@ -65,11 +70,12 @@ unsafe = true
 uses = ["steward-core", "steward-check", "steward-store", "steward-run", "steward-mac"]
 dev = ["steward-checker", "steward-testkit"]
 external = [
-  "anyhow", "argon2", "base64", "clap", "getrandom", "libc", "p256", "rpassword", "sec1", "security-framework", "serde",
-  "serde_json", "sha2", "signal-hook", "tempfile", "x509-cert", "zeroize",
+  "anyhow", "argon2", "base16ct", "base64", "clap", "getrandom", "libc", "p256", "rpassword", "sec1", "security-framework",
+  "semver", "serde", "serde_json", "sha2", "signal-hook", "tempfile", "x509-cert", "zeroize",
 ]
 # The home folder is `Host::home`: `HOME` is the caller's to set, and what lies there decides which secrets exist.
-forbidden = ["home_dir", "\"HOME\""]
+# Nor is a path built in the temporary folder, which the caller chooses. `tempfile` makes a closed one.
+forbidden = ["home_dir", "\"HOME\"", "temp_dir()"]
 
 # Fakes and the shared tests every plug must pass. No shipped part may depend on it outside its tests.
 [parts.steward-testkit]
@@ -82,7 +88,9 @@ shipped = false
 [swift]
 forbidden = [
   "print(", "NSLog", "os_log", "Logger(", "ProcessInfo", "getenv", "UserDefaults", "FileManager", "URLSession",
-  "NSPasteboard", "NSHomeDirectory",
+  "NSPasteboard", "NSHomeDirectory", "debugPrint(", "dump(", "fputs(", "FileHandle",
+  # A touch is started only by the view that waits until the card is in sight, and text is drawn from left to right.
+  "evaluatePolicy", "labelWithString",
 ]
 # Only these files may use these.
-only = { "NSApp.activate" = ["Focus.swift"], "activate(from" = ["Focus.swift"], "LAContext()" = ["Card.swift"], "wrappingLabelWithString" = ["Window.swift"] }
+only = { "NSApp.activate" = ["Focus.swift"], "activate(from" = ["Focus.swift"], "LAContext" = ["Card.swift", "Enclave.swift"], "wrappingLabelWithString" = ["Window.swift"], "Text(verbatim" = ["Window.swift"] }

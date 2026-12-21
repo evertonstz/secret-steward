@@ -33,6 +33,10 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["al
 # Overwrites secret bytes when they are dropped.
 zeroize = { version = "1", features = ["serde"] }
 base64 = "0.22"
+base16ct = { version = "1", features = ["alloc"] }
+# Compares versions, and quotes a word for a shell.
+semver = "1"
+shlex = "2"
 getrandom = "0.3"
 # The store is one generic password item in the login keychain; this crate is the safe wrapper around it.
 security-framework = "3"

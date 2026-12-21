@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
+use base16ct::lower;
 use steward_run::quote;
 
 use crate::{
@@ -73,8 +74,8 @@ pub fn run(host: &dyn Host, options: &Options) -> Result<()> {
     println!("Signed.");
     let script = install_script(
         &files,
-        &signature_check(&sha1_of(&identity.certificate_pem)?),
-    );
+        &signature_check(&sha1_of(&identity.certificate_pem)?)?,
+    )?;
 
     println!("\nInstalling needs your Mac password (sudo).");
     ensure!(as_root(&script)?, "nothing was installed");
@@ -150,7 +151,9 @@ fn ask_identity(host: &dyn Host, is_new: bool) -> Result<Identity> {
             .transpose()?
     };
     if let Some(known) = known {
-        let salt = unhex(&known.salt).context("signing.json is damaged")?;
+        let salt = lower::decode_vec(&known.salt)
+            .ok()
+            .context("signing.json is damaged")?;
         for _ in 0..3 {
             let pass = typing::read("Passphrase: ", 1)?;
             println!("Working...");
@@ -192,7 +195,7 @@ fn ask_identity(host: &dyn Host, is_new: bool) -> Result<Identity> {
     write_private(
         &file,
         &serde_json::to_vec(&Signing {
-            salt: hex(&salt),
+            salt: lower::encode_string(&salt),
             certificate: identity.fingerprint(),
         })?,
     )?;
@@ -215,21 +218,6 @@ fn confirm_new_store(
     let answer = ask("Type yes to replace the old store, anything else to stop: ")?;
     ensure!(answer.trim() == "yes", "nothing was changed");
     Ok(())
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    text.as_bytes()
-        .chunks(2)
-        .map(|c| {
-            std::str::from_utf8(c)
-                .ok()
-                .and_then(|c| u8::from_str_radix(c, 16).ok())
-        })
-        .collect()
 }
 
 fn write_private(file: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -349,7 +337,7 @@ fn sign_with_keychain(program: &Path, identity: &Identity, dir: &Path) -> Result
         .context("the temporary folder has an unusual name")?;
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let password = zeroize::Zeroizing::new(hex(&random));
+    let password = zeroize::Zeroizing::new(lower::encode_string(&random));
     // A prompt from the Keychain is an error here, never a window.
     let _quiet = SecKeychain::disable_user_interaction()?;
     let created = CreateOptions::new().password(&password).create(&keychain)?;
@@ -427,7 +415,7 @@ impl Item {
             from,
             to,
             is_program: false,
-            sha256: hex(&Sha256::digest(bytes)),
+            sha256: lower::encode_string(&Sha256::digest(bytes)),
         }
     }
 
@@ -514,13 +502,13 @@ const SETTINGS: &str = "managed-settings.json";
 /// computed here and the program's signature, then opens the folder to readers and swaps it in. The swap is the last step:
 /// when anything fails, the earlier version stays and the copies go. One of them could be a file that only root may read,
 /// behind a link put there after the hashes were computed.
-fn install_script(items: &[Item], check: &str) -> String {
-    let new = quote(&format!("{INSTALLED}.new"));
-    let installed = quote(INSTALLED);
-    let old = quote(&format!("{INSTALLED}.old"));
+fn install_script(items: &[Item], check: &str) -> Result<String> {
+    let new = quote(&format!("{INSTALLED}.new"))?;
+    let installed = quote(INSTALLED)?;
+    let old = quote(&format!("{INSTALLED}.old"))?;
     let mut s = format!(
         "set -eu; umask 077; export PATH=/usr/bin:/bin:/usr/sbin:/sbin; rm -rf {new}; trap 'cd /; rm -rf '{quoted} EXIT; trap 'exit 130' INT; mkdir {new}; cd {new}\n",
-        quoted = quote(&new)
+        quoted = quote(&new)?
     );
     let mut sums = String::new();
     for i in items {
@@ -528,11 +516,11 @@ fn install_script(items: &[Item], check: &str) -> String {
             .parent()
             .and_then(Path::to_str)
             .unwrap_or_default();
-        let to = quote(&i.to);
+        let to = quote(&i.to)?;
         s.push_str(&format!(
             "mkdir -p {}; cp {} {to}; chmod {} {to}\n",
-            quote(&format!("./{dir}")),
-            quote(&i.from.to_string_lossy()),
+            quote(&format!("./{dir}"))?,
+            quote(&i.from.to_string_lossy())?,
             if i.is_program { "700" } else { "600" },
         ));
         sums.push_str(&format!("{}  {}\n", i.sha256, i.to));
@@ -540,24 +528,24 @@ fn install_script(items: &[Item], check: &str) -> String {
     s.push_str(&format!(
         "shasum -a 256 -c - >/dev/null <<'SUMS'\n{sums}SUMS\n{check}\n"
     ));
-    let claude = quote(CLAUDE);
-    let drop_in = quote(&format!("{CLAUDE}/{DROP_IN}"));
+    let claude = quote(CLAUDE)?;
+    let drop_in = quote(&format!("{CLAUDE}/{DROP_IN}"))?;
     s.push_str(&format!("chown -R root:wheel .; chmod -R go=u-w .\n(umask 022; mkdir -p {claude}/managed-settings.d; cp {SETTINGS} {drop_in}; chown root:wheel {drop_in}; chmod 644 {drop_in})\n"));
     s.push_str(&format!(
         "cd /; rm -rf {old}; if [ -e {installed} ]; then mv {installed} {old}; fi\nmv {new} {installed} || {{ mv {old} {installed}; exit 1; }}\nrm -rf {old}\n"
     ));
-    s
+    Ok(s)
 }
 
 /// What root checks on its own copy: signed with the user's certificate, whole, and with no entitlement. An entitlement
 /// can let other programs into its memory, and the comparison with the original leaves the signature out.
-fn signature_check(certificate_sha1: &str) -> String {
+fn signature_check(certificate_sha1: &str) -> Result<String> {
     let requirement =
         format!("=identifier \"{IDENTIFIER}\" and certificate leaf = H\"{certificate_sha1}\"");
-    format!(
+    Ok(format!(
         "codesign --verify --strict -R {} {PROGRAM}; test -z \"$(codesign -d --entitlements - --xml {PROGRAM} 2>/dev/null)\"",
-        quote(&requirement)
-    )
+        quote(&requirement)?
+    ))
 }
 
 const PROGRAM: &str = "bin/secret-steward";
@@ -671,6 +659,7 @@ mod tests {
     /// The script with its two folders inside `root`, run without root.
     fn run_script(items: &[Item], root: &Path) -> bool {
         let script = install_script(items, "true")
+            .unwrap()
             .replace("/Library/Application Support", root.to_str().unwrap())
             .replace("chown -R root:wheel .;", "")
             .replace("chown root:wheel", "true");
@@ -838,6 +827,7 @@ mod tests {
         // What root checks: this signature, and neither another one nor an entitlement.
         let check = |name: &str| {
             let script = signature_check(&sha1_of(&id.certificate_pem).unwrap())
+                .unwrap()
                 .replace(PROGRAM, &format!("{name}/program"));
             Command::new("/bin/sh")
                 .args(["-ec", &script])

@@ -109,6 +109,28 @@ fn object_in(text: &str) -> Option<Value> {
     serde_json::from_str(text.get(from..=to)?).ok()
 }
 
+/// As long as a limit with its reset time needs, and no more.
+const WHY_MAX: usize = 160;
+
+/// What Claude Code printed, line by line: the text of its answer, or why there is none, in its own words (D111).
+pub fn answer_in(out: &str) -> Result<String, String> {
+    const NONE: &str = "Claude Code gave no answer";
+    let result = out
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .rfind(|e| e["type"] == "result")
+        .ok_or(NONE)?;
+    let text = result["result"].as_str().map(str::trim).unwrap_or_default();
+    match (&result["is_error"], text) {
+        (_, "") => Err(NONE.to_owned()),
+        (Value::Bool(false), text) => Ok(text.to_owned()),
+        (_, why) => Err(format!(
+            "Claude Code could not answer: {}",
+            one_line(why, WHY_MAX)
+        )),
+    }
+}
+
 pub fn read(topic: Topic, text: &str, case: &Case) -> Result<Answer, String> {
     match topic {
         Topic::Leak => read_leak(text),
@@ -217,6 +239,29 @@ mod tests {
 
     use super::*;
     use crate::jev;
+
+    #[test]
+    fn why_claude_code_could_not_answer_is_in_its_own_words() {
+        let line = |is_error: bool, text: &str| {
+            let end = serde_json::json!({ "type": "result", "subtype": "success", "is_error": is_error, "result": text });
+            format!("{{\"type\":\"system\"}}\n{end}\n")
+        };
+        assert_eq!(answer_in(&line(false, " fine ")), Ok("fine".into()));
+        assert_eq!(
+            answer_in(&line(true, "You've hit your weekly limit · resets 3pm")),
+            Err("Claude Code could not answer: You've hit your weekly limit · resets 3pm".into())
+        );
+        let long = answer_in(&line(true, &format!("a\nb\u{202e}{}", "x".repeat(900))));
+        let long = long.unwrap_err();
+        assert!(
+            long.contains("a b") && !long.contains(['\n', '\u{202e}']),
+            "{long}"
+        );
+        assert!(long.chars().count() < 200, "{long}");
+        for none in ["", "nothing", &line(true, ""), &line(false, " ")] {
+            assert_eq!(answer_in(none), Err("Claude Code gave no answer".into()));
+        }
+    }
 
     fn meta(rules: &[&str]) -> Meta {
         Meta {

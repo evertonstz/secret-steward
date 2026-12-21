@@ -31,6 +31,7 @@
 - **A deleted or replaced store.** Another program of the user can delete the Keychain item. That loses the secrets and reveals none.
 - **Transformed output.** A value that a command reverses, splits or encrypts is not recognised.
 - **Other credentials in an answer.** The helper masks the values it holds. A password inside a response that a command fetched is not one of them: Claude is told to keep such a response in a pipe or a variable, and a block rule on the secret can refuse to save it.
+- **The log and a locked secret.** The log hides every value that is open. A value of a secret that stayed locked, typed straight into the command, cannot be found, so it stands in the log (D109). The log is encrypted, and reading it takes a touch.
 - **Short values.** A value under 4 bytes is not masked, and the base64, hex and URL forms only from 8 bytes on: shorter ones match by chance.
 - **A value in an argument list.** `psql "$DB_URL"` puts it there, where other programs of the same user can read it with `ps`. The helper does only what the approved command says.
 - **A script that changes after it was checked.** The checks read the files a command runs; nothing holds them still until it runs. `/secret allow-refused` and a remembered check are tied to the scripts that could be read.

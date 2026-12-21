@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use base16ct::lower;
 use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
 use steward_check::{
@@ -32,7 +33,7 @@ use steward_core::{
     service::{RunAsk, Service},
 };
 
-use crate::{host::Host, setup::hex};
+use crate::host::Host;
 
 /// All the reads of the scripts of one command, together.
 const FILES_TIME: Duration = Duration::from_secs(2);
@@ -75,7 +76,7 @@ fn read_script(path: &str) -> Option<Text> {
     }
     let bytes = read_file(&real, FILE_BYTES_MAX)?;
     Some(Text {
-        sha256: hex(&Sha256::digest(&bytes)),
+        sha256: lower::encode_string(&Sha256::digest(&bytes)),
         text: String::from_utf8(bytes).ok()?,
     })
 }
@@ -107,7 +108,7 @@ fn read_scripts(plan: &[Planned]) -> BTreeMap<String, Text> {
 /// The fingerprint of an outside checker's file (D88).
 pub fn fingerprint(path: &str) -> Option<String> {
     let real = fs::canonicalize(path).ok()?;
-    read_file(&real, CHECKER_BYTES_MAX).map(|bytes| hex(&Sha256::digest(&bytes)))
+    read_file(&real, CHECKER_BYTES_MAX).map(|bytes| lower::encode_string(&Sha256::digest(&bytes)))
 }
 
 /// What an answer holds for: the command, what its scripts say and how its secrets are guarded. A hash, because the
@@ -151,7 +152,7 @@ fn key_of(
     } else {
         ""
     });
-    hex(&hash.finalize())
+    lower::encode_string(&hash.finalize())
 }
 
 /// One job, tried once more when it fails (D11).

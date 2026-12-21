@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 steward-core.workspace = true
+shlex.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

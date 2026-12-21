@@ -1,6 +1,6 @@
 use std::{fs, path::PathBuf, time::Duration};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use steward_check::{
     case::{Answer, Case, Topic},
@@ -145,18 +145,14 @@ fn ask_claude(model: &str, job: &Job) -> Result<Answer, String> {
     .finish(Vec::new())
     .map_err(|_| "the installed Claude Code is not signed by Anthropic".to_owned())?;
     let message = json!({ "type": "user", "message": { "role": "user", "content": claude::prompt(job.topic, &job.case) } });
-    let out = claude
-        .finish(format!("{message}\n").into_bytes())
+    let (out, is_well) = claude
+        .end(format!("{message}\n").into_bytes())
         .map_err(|e| format!("Claude Code gave no answer: {e}"))?;
-    let result = out
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .rfind(|e| e["type"] == "result")
-        .ok_or("Claude Code gave no answer")?;
-    match (&result["is_error"], result["result"].as_str()) {
-        (Value::Bool(false), Some(text)) => claude::read(job.topic, text, &job.case),
-        _ => Err("Claude Code answered with an error".to_owned()),
+    let text = claude::answer_in(&out)?;
+    if !is_well {
+        return Err("Claude Code gave no answer: it failed".to_owned());
     }
+    claude::read(job.topic, &text, &job.case)
 }
 
 fn fingerprint(path: &str) -> Result<String, String> {

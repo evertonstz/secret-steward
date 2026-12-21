@@ -46,6 +46,8 @@ pub enum RunError {
     Start(io::Error),
     #[error("a secret's name is not valid")]
     Name,
+    #[error("a path holds a NUL")]
+    Nul,
 }
 
 /// The shells that may run a command. Fixed system paths: a name or a folder taken from the environment could lead to
@@ -81,9 +83,10 @@ pub fn resolve(program: &str, path: &str, cwd: &Path) -> Option<String> {
     found.and_then(|p| p.to_str().map(str::to_owned))
 }
 
-/// One word for a shell, whatever is in it.
-pub fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+/// One word for a shell, whatever is in it. No shell can be given a NUL.
+pub fn quote(text: &str) -> Result<String, RunError> {
+    let word = shlex::try_quote(text).map_err(|_| RunError::Nul)?;
+    Ok(word.into_owned())
 }
 
 fn is_identifier(name: &str) -> bool {
@@ -115,7 +118,7 @@ pub fn in_shell(
     if let Some(file) = end_folder.and_then(Path::to_str) {
         script.push_str(&format!(
             "trap {} EXIT; ",
-            quote(&format!("pwd -P >| {}", quote(file)))
+            quote(&format!("pwd -P >| {}", quote(file)?))?
         ));
     }
     script.push_str(command);
@@ -271,6 +274,25 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    /// Every character, first and in the middle: zsh gives some a meaning only at the start of a word.
+    #[test]
+    fn each_shell_reads_a_quoted_word_back() {
+        let words: Vec<String> = (1..=127_u8)
+            .map(char::from)
+            .flat_map(|c| [format!("{c}a"), format!("a{c}b'\"{c}"), format!("é{c}")])
+            .chain([String::new(), VALUE.into(), "=ls".into(), "~root".into()])
+            .collect();
+        let quoted: Vec<String> = words.iter().map(|w| quote(w).unwrap()).collect();
+        let script = format!("printf '%s\\0' {}", quoted.join(" "));
+        for shell in SHELLS {
+            let out = Command::new(shell).args(["-c", &script]).output().unwrap();
+            let read = String::from_utf8(out.stdout).unwrap();
+            let read: Vec<&str> = read.split_terminator('\0').collect();
+            assert_eq!(read, words, "{shell}");
+        }
+        assert!(quote("a\0b").is_err());
     }
 
     fn values() -> Vec<(String, Arc<Secret>)> {

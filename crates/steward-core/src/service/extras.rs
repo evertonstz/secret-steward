@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{Service, Why, lock};
+use super::{Service, lock};
 use crate::{
     Code, Fail, Secret, asks,
     log::{self, LogEntry},
@@ -173,30 +173,15 @@ impl Service {
 
     // ---- the log ----
 
-    /// Writes a command down, with no value in it (D97). A log that cannot be written stops nobody's work: it protects
-    /// nothing. `values`: those the command ran with. Without them a secret may be locked, and a value of it that was
-    /// typed into the command cannot be found: then only our own words are kept. `is_same`: no value was replaced meanwhile.
-    pub(super) fn record(
-        &self,
-        mut entry: LogEntry,
-        why: Vec<Why>,
-        session: Option<Session>,
-        values: Option<&[(String, Arc<Secret>)]>,
-        is_same: bool,
-    ) {
-        let hide = |text: &str| match values {
-            Some(values) => Some(mask(values, text)),
-            None => match self.mask_open(&entry.names, text, session) {
-                Ok((text, true)) if is_same => Some(text),
-                _ => None,
-            },
-        };
-        let command = hide(&entry.command);
-        entry.why = why
-            .into_iter()
-            .map(|w| hide(&w.full).unwrap_or(w.ours))
-            .collect();
-        entry.command = command.map_or_else(|| log::NOT_KEPT.to_owned(), |c| log::cut(&c));
+    /// Writes a command down, without the values that were open (D97). A log that cannot be written stops nobody's work:
+    /// it protects nothing. A value of a secret that stayed locked, typed into the command, cannot be found: the text is
+    /// kept all the same (D109).
+    pub(super) fn record(&self, mut entry: LogEntry, opened: &[(String, Arc<Secret>)]) {
+        entry.command = log::cut(&mask(opened, &entry.command));
+        // What was found and what the person wrote can quote the command.
+        for why in &mut entry.why {
+            *why = mask(opened, why);
+        }
         entry.at = self.now();
         let _one = lock(&self.logging);
         let _ = self.log_key().and_then(|key| {
