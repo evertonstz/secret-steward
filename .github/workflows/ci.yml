@@ -11,7 +11,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # On main each run checks the commits of its own push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the commits of a push or a pull request are read below
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
         with:
           components: rustfmt, clippy
@@ -32,6 +35,17 @@ jobs:
       - run: cargo test --workspace --locked
       - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
       - run: scripts/check-docs
+      - run: scripts/guide-needed --check
+      # `just check-commits` reads what is not on GitHub yet; here it is what just arrived.
+      - run: |
+          if git cat-file -e "$FROM^{commit}" 2>/dev/null; then
+            scripts/guide-needed --commits "$FROM..$TO"
+          else
+            echo "::warning::the messages of the commits were not checked: where this push began is not known"
+          fi
+        env:
+          FROM: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TO: ${{ github.event.pull_request.head.sha || github.sha }}
       - run: scripts/check-guard
       - uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
 
@@ -45,7 +59,16 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      # Three tests are left out: a runner has no Secure Enclave and cannot sign from a keychain made in a test. `just
+      # test` on a real Mac runs them.
+      - run: >-
+          cargo test --workspace --locked --
+          --skip a_program_signed_twice_has_the_same_identity
+          --skip no_argument_list_holds_a_password_or_a_key_file
+          --skip the_enclave_lock_stays_shut_without_a_touch
+      # `just release-build`: a release links other things than a test build does, and Homebrew builds in a sandbox.
+      - run: touch crates/steward-mac/build.rs
+      - run: sandbox-exec -p '(version 1)(allow default)' cargo build --release --locked -p secret-steward -p steward-checker
       - run: scripts/formula-audit
 
   plugin:
@@ -60,4 +83,5 @@ jobs:
       - run: claude plugin validate --strict plugin
       - run: claude plugin validate --strict .
       - run: scripts/plugin-reach
+      - run: scripts/unused-exports
       - run: claude plugin test plugin

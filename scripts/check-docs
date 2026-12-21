@@ -5,7 +5,9 @@
 # A backticked token is treated as a repo path only when it has no spaces, no glob or
 # placeholder characters, no URL, and either its first segment is a known repo root
 # (ROOTS below) or it is a bare root-level name (upper-case *.md, Cargo.toml, justfile...).
-# Vault paths, runtime data paths and gitignored dirs (migration/, eval/) are not checked.
+# A name with no folder and a source's ending (`contract.rs`) must be the name of some file here, and a link to a file
+# must lead to one.
+# Vault paths, runtime data paths and the gitignored eval/ are not checked.
 # Add `<!-- check-docs:ignore -->` to a line to skip it.
 set -eu
 cd "$(dirname "$0")/.."
@@ -35,17 +37,30 @@ for file in $files; do
         if (p ~ /settings\.local\.json/) continue
         first = p; sub(/\/.*/, "", first)
         if (index(p, "/") > 0) { if (!(first in roots)) continue }
+        else if (p ~ /^[A-Za-z0-9_-]+(\.test)?\.(rs|ts|tsx|swift)$/) { print NR ":name:" p; continue }
         else if (p !~ rootfile) continue
         sub(/:[0-9]+(-[0-9]+)?$/, "", p)
         print NR ":" p
+      }
+      line = $0
+      while (match(line, /\]\([^) ]+\)/)) {
+        p = substr(line, RSTART + 2, RLENGTH - 3)
+        line = substr(line, RSTART + RLENGTH)
+        sub(/#.*/, "", p)
+        if (p != "" && p !~ /^[a-z]+:/) print NR ":link:" p
       }
     }' "$file")
   [ -n "$paths" ] || continue
   while IFS= read -r entry; do
     lineno=${entry%%:*}
     path=${entry#*:}
-    if [ ! -e "$path" ]; then
-      [ "$missing" -gt 0 ] || echo "check-docs: backticked path(s) do not exist:" >&2
+    case $path in
+      name:*) path=${path#name:}; found=$(find crates plugin bench -name "$path" -not -path '*/node_modules/*' | head -n1) ;;
+      link:*) path=$(dirname "$file")/${path#link:}; found=$path ;;
+      *) found=$path ;;
+    esac
+    if [ -z "$found" ] || [ ! -e "$found" ]; then
+      [ "$missing" -gt 0 ] || echo "check-docs: path(s) or link(s) that do not exist:" >&2
       echo "  $file:$lineno: $path" >&2
       missing=$((missing + 1))
     fi

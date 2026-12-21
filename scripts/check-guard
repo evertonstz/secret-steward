@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 guard="$PWD/.claude/hooks/guard-git.sh"
+# A guard that nobody calls stops nothing.
+jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash").hooks[].command | select(contains("/.claude/hooks/guard-git.sh"))]
+  | length > 0' .claude/settings.json >/dev/null && [ -x "$guard" ] ||
+  { echo "check-guard: .claude/settings.json does not call guard-git.sh before a Bash command" >&2; exit 1; }
 dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
 git -C "$dir" init -q -b main
@@ -17,6 +21,16 @@ while IFS= read -r c; do try 2 "$c"; done <<'STOP'
 git commit --no-verify -m x
 git commit -n -m x
 git commit -an -m x
+git commit -nm x
+git commit -anm x
+git commit --no-verif -m x
+git push --no-verif
+export LEFTHOOK=0; git push
+export LEFTHOOK=0 && git commit -m x
+LEFTHOOK_EXCLUDE=guide git commit -m x
+LEFTHOOK_CONFIG=/dev/null git push
+lefthook uninstall
+rm -f .git/hooks/pre-push
 git -c core.hooksPath=/dev/null commit -m x
 git config core.hooksPath /dev/null
 LEFTHOOK=0 git commit -m x
@@ -33,11 +47,21 @@ true && git push --force-with-lease origin main
 git push origin --delete main
 git push -d origin main
 git push origin :main
+git push origin --del main
 git push --mirror
+git push --branches
+git push --mirror>/dev/null
+git push --all&
 STOP
 while IFS= read -r c; do try 0 "$c"; done <<'PASS'
 git commit -m "say -n and more"
 git commit -am x
+git commit -m "lefthook uninstall removes .git/hooks"
+git commit -mn
+git commit --no-verbose -m x
+LEFTHOOK_VERBOSE=1 git push
+lefthook install
+ls .git/hooks
 git push
 git push origin main
 git push -u origin topic

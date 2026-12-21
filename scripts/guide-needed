@@ -2,6 +2,8 @@
 # A feat or a fix that changes what people use must change the guide, or say in its message why it need not:
 #   Guide: <reason>
 # Usage: guide-needed <commit message file> < <list of changed files>. The commit-msg hook runs it; `--check` tests it.
+#        guide-needed --commits <from>..<to>: the commits as they are now. The hook does not see what an amended or
+#        reworded commit already held, and it can be switched off.
 set -eu
 
 needed() { # needed <message file>; the changed files on stdin
@@ -11,6 +13,28 @@ needed() { # needed <message file>; the changed files on stdin
   printf '%s\n' "$changed" | grep -qx 'plugin/guide/guide.md' && return 1
   ! grep -qE '^Guide: .*[^[:space:]]' "$1"
 }
+
+refuse() { # refuse <message file> [<commit>]
+  echo "guide-needed: ${2:+$2, }this $(head -n1 "$1" | cut -d: -f1) changes the program or the plugin, and not plugin/guide/guide.md." >&2
+  echo "Bring the guide up to date, or add a line to the message: Guide: <why nothing changes for people>" >&2
+}
+
+if [ "${1:-}" = --commits ]; then
+  commits="$(git rev-list --no-merges "$2")"
+  message="$(mktemp)"
+  trap 'rm "$message"' EXIT
+  failed=0
+  for c in $commits; do
+    git log -1 --format=%B "$c" > "$message"
+    if git diff-tree --root --no-commit-id --name-only -r "$c" | needed "$message"; then
+      refuse "$message" "$(git log -1 --format=%h "$c")"
+      failed=1
+    fi
+  done
+  [ "$failed" = 0 ] || exit 1
+  echo "guide-needed: ok ($(printf '%s' "$commits" | grep -c . || true) commits in $2)"
+  exit 0
+fi
 
 if [ "${1:-}" = --check ]; then
   dir="$(mktemp -d)"
@@ -36,7 +60,6 @@ if [ "${1:-}" = --check ]; then
 fi
 
 if needed "$1"; then
-  echo "guide-needed: this $(head -n1 "$1" | cut -d: -f1) changes the program or the plugin, and not plugin/guide/guide.md." >&2
-  echo "Bring the guide up to date, or add a line to the message: Guide: <why nothing changes for people>" >&2
+  refuse "$1"
   exit 1
 fi

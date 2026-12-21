@@ -32,16 +32,22 @@ layers:
 deny:
     cargo deny check
 
-# The plugin as Claude Code reads it, what it can reach, and its hook tests. Not strict, a type error is a warning.
+# The plugin as Claude Code reads it, what it can reach, what nothing in it uses, and its hook tests. Not strict, a type
+# error is a warning.
 plugin:
     claude plugin validate --strict plugin
     claude plugin validate --strict .
     scripts/plugin-reach
+    scripts/unused-exports
     claude plugin test plugin
 
 check-docs:
     scripts/check-docs
     scripts/guide-needed --check
+
+# Each commit that is not on GitHub yet: what the commit hook saw may have been amended since.
+check-commits:
+    @if git rev-parse -q --verify origin/main >/dev/null; then scripts/guide-needed --commits origin/main..HEAD; else echo "check-commits: NOT CHECKED, this clone has no origin/main"; fi
 
 actionlint:
     actionlint
@@ -52,14 +58,14 @@ check-guard:
 
 # The git hooks run this gate before a push. A clone has none until `lefthook install`.
 check-hooks:
-    @test -f "$(git rev-parse --git-path hooks)/pre-push" || { echo "git hooks are missing. Run: lefthook install" >&2; exit 1; }
+    @for h in pre-commit commit-msg pre-push; do grep -qs "run \"$h\"" "$(git rev-parse --git-path hooks)/$h" || { echo "the git hook $h is missing or is not lefthook's. Run: lefthook install" >&2; exit 1; }; done
 
 # brew style and audit through a throwaway local tap.
 formula-audit:
     scripts/formula-audit
 
 # The gate. Nothing in it is skipped when a tool is missing: install what it names.
-ci: check-hooks lint test release-build deny plugin check-docs check-guard actionlint
+ci: check-hooks lint test release-build deny plugin check-docs check-commits check-guard actionlint
 
 # Opens the real window with a fake secret and a fake command. Needs a finger or the Mac password.
 try-window:

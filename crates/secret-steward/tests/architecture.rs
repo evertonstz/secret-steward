@@ -93,6 +93,16 @@ fn every_part_uses_only_what_it_may() {
                 "{name} ships {used}, which is only for tests"
             );
         }
+        // A build script is code that no check below reads. Only the Swift half needs one.
+        let has_script = p["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["kind"][0] == "custom-build");
+        assert!(
+            !has_script || name == "steward-mac",
+            "{name} may not have a build script"
+        );
     }
 }
 
@@ -181,6 +191,105 @@ fn the_checks_themselves_see_what_they_look_for() {
         "a\n#[cfg(test)]\nuse x;\nc\n#[cfg(test)]\n"
     );
     assert!(shipped("#[cfg(test)]\nmod tests {\n}\n\nfn hidden() {}\n").is_err());
+    let exists = as_a_path(".exists()").unwrap();
+    assert!(names_it("p.is_some_and(Path::exists)", &exists));
+    assert!(!names_it("Item::exists_in(x)", &exists));
+    assert_eq!(as_a_path("println!"), None);
+    let code = "struct Q { }\nimpl Q { }\nfn a() -> Q { m::Q { x } }\nlet r = RuleQ { };";
+    assert_eq!(built(code, "Q"), 1);
+}
+
+/// The other way to write a forbidden method: `Path::exists` for `.exists()`.
+fn as_a_path(word: &str) -> Option<String> {
+    let name = word.strip_prefix('.')?.strip_suffix("()")?;
+    Some(format!("::{name}"))
+}
+
+/// Whether a text names `word` and not only a longer name that begins with it.
+fn names_it(code: &str, word: &str) -> bool {
+    code.match_indices(word).any(|(at, _)| {
+        !code[at + word.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    })
+}
+
+/// What would hide code from this test: another name for the standard library, and code kept outside `src/`.
+const HIDES: [&str; 5] = [
+    "use std as ",
+    "use core as ",
+    "extern crate ",
+    "#[path",
+    "include!(",
+];
+
+/// The files of the program that write to a terminal. The agent has none, and what it prints could hold a value.
+const PRINTS: [&str; 3] = ["cli.rs", "main.rs", "setup.rs"];
+
+#[test]
+fn only_what_runs_in_a_terminal_prints() {
+    for (file, text) in sources(&root().join("crates/secret-steward/src"), "rs") {
+        if PRINTS.iter().any(|f| file.ends_with(&format!("/{f}"))) {
+            continue;
+        }
+        let code = shipped(&text).unwrap();
+        for word in ["print!(", "println!(", "stderr()", "stdout()"] {
+            assert!(
+                !code.contains(word),
+                "{file} holds {word}: only {PRINTS:?} write to a terminal"
+            );
+        }
+    }
+}
+
+/// How often a text builds a `name { .. }`, apart from its declaration, its `impl` blocks and return types.
+fn built(code: &str, name: &str) -> usize {
+    let text = format!("{name} {{");
+    code.match_indices(&text)
+        .filter(|(at, _)| {
+            let before = &code[..*at];
+            !before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                && !["struct ", "impl ", "-> ", "&", " for "]
+                    .iter()
+                    .any(|b| before.ends_with(b))
+        })
+        .count()
+}
+
+/// Every question is written in `asks.rs`, where the shared tests and the guide's test find it.
+#[test]
+fn every_question_is_in_asks() {
+    for name in rules().keys() {
+        for (file, text) in sources(&root().join("crates").join(name).join("src"), "rs") {
+            if file.ends_with("steward-core/src/asks.rs") {
+                continue;
+            }
+            assert_eq!(
+                built(&shipped(&text).unwrap(), "Question"),
+                0,
+                "{file} builds a question: write it in asks.rs (docs/questions.md)"
+            );
+        }
+    }
+    let text = fs::read_to_string(root().join("crates/steward-core/src/asks.rs")).unwrap();
+    let code = shipped(&text).unwrap();
+    let (_, examples) = code.split_once("pub fn examples()").unwrap();
+    let mut seen = 0;
+    for part in code.split("\npub fn ").skip(1) {
+        let (name, rest) = part.split_once('(').unwrap();
+        let head = rest.split_once('{').unwrap().0;
+        // `Question`, `Option<Question>` or the same with a path.
+        let gives_one = head
+            .split_once("->")
+            .is_some_and(|(_, out)| names_it(out, "Question"));
+        if name == "examples" || !gives_one {
+            continue;
+        }
+        seen += 1;
+        assert!(
+            examples.contains(&format!("{name}(")),
+            "the question `{name}` is not in examples(), so no test looks at it"
+        );
+    }
+    assert!(seen >= 10, "{seen}");
 }
 
 #[test]
@@ -195,6 +304,16 @@ fn every_part_names_only_what_it_may() {
                 assert!(
                     !code.contains(&word),
                     "{file} holds {word}, which architecture.toml forbids in {name}"
+                );
+                assert!(
+                    !as_a_path(&word).is_some_and(|path| names_it(&code, &path)),
+                    "{file} names the function of {word}, which architecture.toml forbids in {name}"
+                );
+            }
+            for word in HIDES {
+                assert!(
+                    !code.contains(word),
+                    "{file} holds {word}, which hides code from this test"
                 );
             }
             for module in std_modules(&code) {
@@ -247,6 +366,35 @@ fn an_approval_has_no_public_field() {
     let (_, rest) = text.split_once("pub struct Approval {").unwrap();
     let (fields, _) = rest.split_once('}').unwrap();
     assert!(!fields.contains("pub"), "{fields}");
+}
+
+/// Private fields do not stop a public function of the core, or a derive, from handing one out.
+#[test]
+fn an_approval_is_made_in_one_place() {
+    let text = fs::read_to_string(root().join("crates/steward-core/src/approval.rs")).unwrap();
+    let code = shipped(&text).unwrap();
+    // `Consent`: in `check`, and after a lock has proven a yes.
+    for (name, places) in [("Approval", 1), ("Consent", 2)] {
+        assert_eq!(
+            built(&code, name),
+            places,
+            "{name} is made in another place than Desk::check"
+        );
+        let (before, _) = code.split_once(&format!("pub struct {name} {{")).unwrap();
+        let attributes = before.rsplit("\n\n").next().unwrap();
+        assert!(
+            attributes.contains("#[derive(Debug)]") && attributes.matches("derive").count() == 1,
+            "{name} may derive Debug and nothing else: {attributes}"
+        );
+        assert!(
+            !code.contains(&format!(" for {name}")),
+            "{name} has a trait of its own"
+        );
+        for part in code.split(&format!("\nimpl {name} {{")).skip(1) {
+            let body = part.split_once("\n}").unwrap().0;
+            assert!(!body.contains("Self"), "a function of {name} makes one");
+        }
+    }
 }
 
 #[test]

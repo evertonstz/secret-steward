@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Fails when a module of the plugin exports a name that nothing uses, in no file of the plugin or its tests. One that
+# only its own file uses passes: often it is the type of something exported. By name only: two things with one name hide
+# each other. `knip` and `ts-prune` read the types, but would bring a package.json and
+# node_modules to a plugin that has neither.
+set -euo pipefail
+cd "$(dirname "$0")/../plugin"
+files="$(find hooks tests -name '*.ts' -o -name '*.tsx')"
+unused=0
+seen=0
+for file in $files; do
+  # Claude Code calls what the module in hooks.json exports. The tests export for one another.
+  case "$file" in tests/*) continue ;; esac
+  grep -qF "$(basename "$file")" hooks/hooks.json && continue
+  for name in $(sed -nE 's/^export (async )?(const|let|function|type|interface|class|enum) ([A-Za-z_][A-Za-z0-9_]*).*/\3/p' "$file"); do
+    seen=$((seen + 1))
+    # shellcheck disable=SC2086
+    uses="$(grep -hw -- "$name" $files | grep -cvE '^[[:space:]]*(//|/?\*)')"
+    if [ "$uses" -lt 2 ]; then
+      echo "unused-exports: plugin/$file exports $name, and nothing uses it" >&2
+      unused=$((unused + 1))
+    fi
+  done
+done
+[ "$seen" -gt 50 ] || { echo "unused-exports: only $seen exports were found, so this check reads the files wrongly" >&2; exit 1; }
+[ "$unused" = 0 ] || exit 1
+echo "unused-exports: ok ($seen)"
