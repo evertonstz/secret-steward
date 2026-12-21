@@ -94,7 +94,7 @@ flow('the engine\'s own rules are asked about the command Claude wrote, and the 
 flow('only the plugin runs the helper, and nobody reads its store by hand without a question', {}, async ($, w) => {
   await bash($, USE)
   const wrapped = w.bash[0]!
-  const denied = [`'${HELPER}' call`, 'secret-steward run x', 'secret-steward log', wrapped.replace(/[0-9a-f]{32}/g, 'a'.repeat(32)), wrapped.replace('gh api', 'gh  api')]
+  const denied = [`'${HELPER}' call`, 'secret-steward run x', 'secret-steward log', 'secret-steward checker key jev', wrapped.replace(/[0-9a-f]{32}/g, 'a'.repeat(32)), wrapped.replace('gh api', 'gh  api')]
   for (const c of denied) expect([c, (await check($, c)).decision]).toEqual([c, 'deny'])
   for (const t of ['Bash', 'Monitor']) {
     expect((await check($, 'security find-generic-password -s x -w', t)).decision).toBe('ask')

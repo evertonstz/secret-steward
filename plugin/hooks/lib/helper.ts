@@ -162,7 +162,7 @@ export function unwrapCommand(command: string): Run | undefined {
 // ---- what a command may not do with the helper ----
 
 // The verbs that act through the helper. `--version` and `status` are the person's to read, so they are not here.
-const HELPER_VERBS = /secret-steward['"]?[ \t]+['"]?(?:call|run|cwd|agent|setup|log)\b/
+const HELPER_VERBS = /secret-steward['"]?[ \t]+['"]?(?:call|run|cwd|agent|setup|log|checker)\b/
 const HELPER_PATH = /Application(?:\\ |[ +]|%20|['"]\s*['"]?)Support\/secret-steward\b/i
 
 /** True when a command names the helper's verbs or its path: only the plugin may run the helper. */
