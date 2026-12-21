@@ -3,7 +3,7 @@ class SecretSteward < Formula
   homepage "https://github.com/evertonstz/secret-steward"
   # No `revision:`: the commit of a tag is not known before tagging.
   url "https://github.com/evertonstz/secret-steward.git",
-      tag: "v0.7.2" # x-release-please-version
+      tag: "v0.8.0" # x-release-please-version
   license "MIT"
   head "https://github.com/evertonstz/secret-steward.git", branch: "main"
 

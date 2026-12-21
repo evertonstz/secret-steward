@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/evertonstz/secret-steward/compare/v0.7.2...v0.8.0) (2026-12-21)
+
+
+### Features
+
+* Jev checks first and Claude is the fallback ([d3de682](https://github.com/evertonstz/secret-steward/commit/d3de6820297b52989c9e16d6c3362a6182f40d9c))
+
 ## [0.7.2](https://github.com/evertonstz/secret-steward/compare/v0.7.1...v0.7.2) (2026-12-21)
 
 
