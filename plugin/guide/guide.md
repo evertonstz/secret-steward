@@ -19,7 +19,7 @@ Four things limit each secret, and each works on its own:
 | Rules | What may a command do with it? |
 | Folders | Where may Claude use it? |
 
-Every question comes in the helper's own window, which grows out of the notch. Some need a click, some your touch; a no is always one click. Only you can make a limit looser, and that always takes a touch.
+Every question about a secret comes in the helper's own window, which grows out of the notch. Some need a click, some your touch; a no is always one click. Only you can make a limit looser, and that always takes a touch. Claude Code may still ask its own question about a command first.
 
 ## How do I
 
@@ -27,7 +27,7 @@ Every question comes in the helper's own window, which grows out of the notch. S
 Type `/secret add GITHUB_TOKEN repo scope, for gh`. One window asks when it should want your touch and takes the value. Or let Claude ask: the same window then shows what Claude proposes, with a tick beside each rule you may keep. Never type a value into the chat.
 
 ### See and change my secrets
-Type `/secret`, or `secret-steward` in a terminal. A window shows every secret with its limits; it is in the Dock while it is open. To change something, click its **Edit…** button, change the text and click **Save**; each change is then asked about like one from the chat. `/secret list` prints the secrets of this folder in the chat.
+Type `/secret`, or `secret-steward` in a terminal. A window shows every secret with its limits; it is in the Dock while it is open. The description and the programs have an **Edit…** button, the level and the kind of a rule are menus, and **Type a new one…** takes a new value. You can also add a secret, allow a folder and set up checkers there. Each change is then asked about like one from the chat. `/secret list` prints the secrets of this folder in the chat.
 
 ### Let any program use a secret
 `/secret programs <NAME> any`, then choose "Let any program use it". The level does not change.
@@ -51,18 +51,18 @@ Type `/secret grant <NAME>` there, or `/secret grant <NAME> repo` for all worktr
 A rule says "never push to main", and you want this one push anyway. `/secret allow-refused` shows the last refused command and lets exactly that one run, one time, within 10 minutes. Claude then runs it again by itself. The rule stays; if it is refused often, change the rule instead.
 
 ### Use a secret in a script
-The script does not see the secret by itself: pass it on the same line, `TOKEN="$<NAME>" ./report.sh`. Give the script an ending that says its type (`.sh`, `.py`) and run it by its plain path. The checks then read it. A script with no ending is never opened, because a key file has none either, and the window says "Not read".
+The script does not see the secret by itself: pass it on the same line, `TOKEN="$<NAME>" ./report.sh`. Give the script an ending that says its type (`.sh`, `.py`) and run it by its plain path. The checks then read it, up to 4 scripts for a command, but only while the secret is open: with "always ask", and before the first touch of "once per session", the window says "Not read" and the script is yours to judge. A script with no ending is never opened, because a key file has none either, and the window says "Not read".
 
 ### Choose what checks my commands
-Claude checks through your own Claude Code, with nothing to set up. `/secret checker key jev`, or `secret-steward checker key jev` in a terminal, adds Jev, a service of TypeSafe, as a second opinion: it settles the clearest commands at once, about 1 in 10, and a block rule then refuses only when both agree. It needs a key from them. `/secret checkers` shows what is in use.
+Claude checks through your own Claude Code, with nothing to set up. `/secret checker key jev`, or `secret-steward checker key jev` in a terminal, adds Jev, a service of TypeSafe, as a second opinion: it settles the clearest commands at once, about 1 in 10, and a block rule then refuses only when both agree. It needs a key from them. `/secret checkers` shows what is in use. You can have 4 checkers of your own beside them, each with a name of 2 to 24 characters.
 
 A program of your own can check too: `/secret checker add <name> <path>`. It reads one command as JSON and answers with JSON. At first it can only make the window ask you. With `/secret checker trust <name>` it can also clear a command that the built-in checks are not sure about, until its file changes. It never clears one that they call risky.
 
 ### See what ran
-Type `secret-steward log` in a terminal outside Claude Code, and touch. It prints the last 20 commands that used a secret, what was found and what you answered, and which ones you allowed after a refusal. A long command shows its first 6 lines; `secret-steward log --full` shows all of them, and `secret-steward log 200` all commands that are kept. At most 200 are kept, with no values. No window and no chat shows it.
+Type `secret-steward log` in a terminal outside Claude Code, and touch. It prints the last 20 commands that used a secret, what was found and what you answered, and which ones you allowed after a refusal. A long command shows its first 6 lines; `secret-steward log --full` shows all that is kept of it, at most 2,000 characters, and `secret-steward log 200` all commands that are kept. At most 200 are kept, with no values. When a secret stayed locked, as after a no, the log cannot tell whether its value stands in the command, and says "command not kept" instead of the text. No window and no chat shows it.
 
 ### Update
-Run `brew upgrade evertonstz/secret-steward/secret-steward`, then `secret-steward setup` in a terminal outside Claude, with the same passphrase. While `setup` runs, macOS may show one box that asks for your Mac password to open `secret-steward` in the Keychain: choose Always Allow in that one. Choose Deny if a second box appears, or one at any other time: another program can use the same name. Then type `/reload-plugins` in each open session. Until `setup` has run, the earlier version keeps working. `secret-steward status` shows which version is installed.
+Run `brew upgrade evertonstz/secret-steward/secret-steward`, then `secret-steward setup` in a terminal outside Claude, with the same passphrase. If you lost it, `secret-steward setup --new-passphrase` starts with a new one, of at least 16 characters; every secret must then be typed again. While `setup` runs, macOS may show one box that asks for your Mac password to open `secret-steward` in the Keychain: choose Always Allow in that one. Choose Deny if a second box appears, or one at any other time: another program can use the same name. Then type `/reload-plugins` in each open session. Until `setup` has run, the earlier version keeps working. `secret-steward status` shows which version is installed.
 
 ### Remove it
 `secret-steward uninstall`, then `brew uninstall secret-steward`. The stored secrets stay in the Keychain item `secret-steward`.
@@ -73,8 +73,10 @@ Run `brew upgrade evertonstz/secret-steward/secret-steward`, then `secret-stewar
 |---|---|---|
 | "Run this command?" with "May leak" or "May break" | A check found a risk | Read the command. "Run it once" or "Don't run it". "Tell Claude what to do instead…" opens a field: Enter sends it and the command does not run, Escape goes back |
 | "Not sure", "May not follow", "Could not check" | No check could tell, or one did not answer. The window says why | Read the command yourself |
-| "Not read" | A script that no check could read | Read the script yourself, or give it an ending |
-| "refused" | The command breaks a block rule, or sends the value to a host that is not its own service | Let Claude change the command, or `/secret allow-refused` |
+| "Not read" | A script that no check could read | Read the script yourself. If its name has no ending, give it one. While a secret is locked no script is read |
+| "refused" | The command breaks a block rule, or, when Jev is in use too, sends the value to a host that is not its own service | Let Claude change the command, or `/secret allow-refused` |
+| "Nothing changed: nobody answered in time." | The window closed by itself | Run it again |
+| A question in Claude Code's own dialog | Claude Code asks about the command itself, for example in auto mode, or because it reads the Keychain by hand | Answer it like any other; the helper's own checks still follow |
 | "Nothing changed: you kept it as it was." | The first option was chosen, or the window was closed | Run it again and choose the other option |
 | A command that uses a program not on the list is refused | The program list | `/secret programs <NAME>` shows the way to change it |
 | "the secret helper is missing, too old, not set up or not signed" | The program on the Mac does not answer | `secret-steward setup` in a terminal |
@@ -116,7 +118,7 @@ At most 8 for each secret, one line of at most 240 characters. A **block rule** 
 A secret works in the folder where it was added and the folders below it. Anywhere else you allow it first.
 
 ### Checks
-The helper checks every command before a value opens, whoever sent it. That takes about 3 seconds; the same command with the same scripts is not checked twice, unless a check failed or you added a checker of your own. The checks get the command, your rules and the scripts it runs, never a value. They can stop a command or warn, never approve one that needs you, and they can be wrong. With Jev, a block rule refuses only when both built-in checks agree, else the window asks, also when Jev does not answer; without a key for it, Claude decides alone. "A model says" in a window is a model's one-line summary of the command, and it can be wrong.
+The helper checks every command before a value opens, whoever sent it. That takes about 3 seconds; the same command with the same scripts is not checked twice, unless a check failed or you added a checker of your own. The checks get the command, your rules and the scripts it runs that could be read, never a value. They can stop a command or warn, never approve one that needs you, and they can be wrong. With Jev, a block rule refuses only when both built-in checks agree, else the window asks, also when Jev does not answer; without a key for it, Claude decides alone. "A model says" in a window is a model's one-line summary of the command, and it can be wrong.
 
 What is checked leaves your Mac: it goes to Anthropic through your Claude Code, to TypeSafe when Jev has a key, and to a program of yours when you added one.
 
@@ -126,8 +128,9 @@ What is checked leaves your Mac: it goes to Anthropic through your Claude Code, 
 |---|---|
 | `/secret` | Opens the window with your secrets |
 | `/secret add <BASE_NAME> <what it is for>` | Stores a new secret. The helper adds a suffix to the name |
+| `/secret help` | This list, in short |
 | `/secret list` | The secrets, and what limits each one |
-| `/secret describe <NAME> <what it is for>` | Changes the description, at most 160 characters |
+| `/secret describe <NAME> <what it is for>` | Changes the description, at most 160 characters. With only a name: what it is now |
 | `/secret value <NAME>` | Takes a new value under the same name |
 | `/secret rm <NAME>` | Deletes the secret, its value and its rules |
 | `/secret level <NAME> no-prompt\|once\|always` | When it asks for your touch. With only a name: what is set now |
@@ -140,6 +143,7 @@ What is checked leaves your Mac: it goes to Anthropic through your Claude Code, 
 | `/secret grant <NAME> [repo]` | Allows it in this folder, or in all worktrees of this repository |
 | `/secret revoke <NAME>` | Stops allowing it in this folder |
 | `/secret allow-refused` | Lets the last refused command run one time; the rule stays |
+| `/secret log` | Says how to see the log: only a terminal shows it |
 | `/secret checkers` | What checks your commands |
 | `/secret checker key <name>` | Takes the key of a checker that needs one; today only `jev` |
 | `/secret checker add <name> <path>` | Adds a program of yours as a checker |
@@ -156,7 +160,7 @@ In a terminal:
 | `secret-steward log [count] [--full]` | The last commands that used a secret. It asks for your touch, and refuses inside Claude Code |
 | `secret-steward checker key <name>` | Opens the box for a checker's key; today only `jev` |
 | `secret-steward status` | The installed version, and whether an update waits |
-| `secret-steward setup` | Signs and installs the program. Run it after every install or upgrade |
+| `secret-steward setup [--new-passphrase]` | Signs and installs the program. Run it after every install or upgrade |
 | `secret-steward uninstall` | Removes the program and the plugin. The secrets stay |
 
 ### Questions and their options
@@ -164,10 +168,10 @@ The first option changes nothing. Escape picks it.
 
 | Question | Options | A yes needs |
 |---|---|---|
-| Run this command? | "Don't run it" · "Run it once" · "Run it and keep the secret open" | A touch while the secret is locked, a click when only a risk was found |
+| Run this command? | "Don't run it" · "Run it once" · "Run it and keep the secret open" (only in a Claude session) | A touch while the secret is locked, a click when only a risk was found |
 | Add the secret? | "Don't add it" · "Store it" | A click |
-| Let the refused command run once? | "Keep it refused" · "Let it run once" | A touch |
-| Change when it asks for your touch? | "Keep the level" · "Change the level" | A click for a stricter level, a touch for a looser one |
+| Let the refused command run once with it? | "Keep it refused" · "Let it run once" | A touch |
+| Use it with no prompt? Ask once per session for it? Always ask for it? | "Keep the level" · "Change the level" | A click for a stricter level, a touch for a looser one |
 | Let any program use it? Allow it only with these? | "Keep the programs as they are" · "Let any program use it" · "Allow only the new list" | A click for a shorter list, else a touch |
 | Change the description? | "Keep the description" · "Use the new description" | A click |
 | Type a new value? | "Keep the value" · "Store the new value" | A touch, for "no prompt" a click |

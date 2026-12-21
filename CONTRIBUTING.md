@@ -16,7 +16,7 @@ Work on `main`. `just ci` before every push. Conventional commits: `feat` (minor
 One version for the workspace, the plugin manifest and the formula's tag. Before 1.0.0 a `feat` or a breaking change raises the middle number, a `fix` the last one.
 
 A release, on the maintainer's word:
-1. Run the `audit` skill and `just try-window`.
+1. Run the `audit` skill. `just try-window` shows the real window, for whoever wants to look: no release waits for it (D60).
 2. Push to `main`. release-please opens or updates a release PR from the conventional commits: the version in `Cargo.toml`, `Cargo.lock`, `plugin/.claude-plugin/plugin.json` and the formula's tag, and the entry in `CHANGELOG.md`. The repository lets Actions open pull requests for this (Settings, Actions, General).
 3. Read the PR. CI does not run on it while it is opened with `GITHUB_TOKEN`: run `just ci` on its branch.
 4. The maintainer merges it. That tags `vX.Y.Z`.

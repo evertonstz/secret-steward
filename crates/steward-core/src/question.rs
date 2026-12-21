@@ -157,7 +157,7 @@ pub struct Question {
     pub secret: String,
     /// The level of that secret, in words.
     pub level: String,
-    /// Who asks, when that is not Claude.
+    /// Who asks, when it has to be said: a program outside Claude, or which session a yes is good for.
     pub asked_by: String,
     pub facts: Vec<Fact>,
     pub findings: Vec<Finding>,
@@ -166,6 +166,8 @@ pub struct Question {
     pub parts: Vec<Part>,
     /// What the answer is good for.
     pub note: String,
+    /// A yes keeps the secret open for the session.
+    pub lasts: bool,
     pub no: String,
     pub yes: String,
 }
@@ -273,6 +275,7 @@ mod tests {
                 },
             ],
             note: String::new(),
+            lasts: false,
             no: String::new(),
             yes: String::new(),
         }

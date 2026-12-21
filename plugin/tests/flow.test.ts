@@ -60,7 +60,12 @@ for (const mode of DOWN_MODES) {
     await bash($, 'ls')
     expect(w.bash).toEqual(['ls'])
     expect(await tool($, 'list_secrets')).toContain('secret-steward setup')
-    expect(await slash($, 'list')).toContain('secret-steward setup')
+    for (const c of ['', 'list', 'checkers', `rm ${GH}`, 'add my_key for tests']) {
+      const text = await slash($, c)
+      expect([c, text]).toEqual([c, expect.stringContaining('Run `secret-steward setup` in a terminal')])
+      expect([c, text.includes('the person')]).toEqual([c, false])
+    }
+    expect(await slash($, 'list', 'plugin')).toContain('ask the person to run')
     expect(await compose($)).toContain('secret-steward setup')
   })
 }
@@ -76,6 +81,37 @@ flow('an old plugin and an old helper each name the side to update', {}, async (
   expect(w.bash).toEqual([])
 })
 
+flow('the row of a used secret comes once in ten seconds, and not when the command was denied', {}, async ($, w) => {
+  const used = () => w.logs.filter(l => l.startsWith('used ')).length
+  w.bashDeny = 'no'
+  await bash($, USE)
+  expect(used()).toBe(0)
+  w.bashDeny = undefined
+  for (const [now, rows] of [[0, 1], [9_999, 1], [10_000, 2]] as const) {
+    w.now = now
+    await bash($, USE)
+    expect([now, used()]).toEqual([now, rows])
+  }
+})
+
+flow('after a move to another folder, commands and secrets are those of that folder', {}, async ($, w) => {
+  await bash($, USE)
+  w.root = '/elsewhere'
+  await bash($, `aws s3 ls # $${AWS}`)
+  expect(w.bash.map(c => unwrapCommand(c)!.root)).toEqual([ROOT, '/elsewhere'])
+  expect(w.helper.asked).toEqual([])
+})
+
+flow('a helper that cannot list says why itself', {}, async ($, w) => {
+  w.helper.listFails = 'The store cannot be read.'
+  expect((await bash($, USE)).deny).toContain('The store cannot be read.')
+  expect(await tool($, 'list_secrets')).toContain('The store cannot be read.')
+  expect(await slash($, 'list')).toBe('secret-steward: The store cannot be read.')
+  // One that became newer meanwhile may not know the request: then the side to update is named.
+  w.helper.protocol = 3
+  expect(await slash($, 'list')).toContain('Type /reload-plugins')
+})
+
 // ---- the guards ----
 
 flow('the engine\'s own rules are asked about the command Claude wrote, and the stricter answer counts', {}, async ($, w) => {
@@ -86,6 +122,12 @@ flow('the engine\'s own rules are asked about the command Claude wrote, and the 
   w.engineOf = c => (c === USE ? 'deny' : 'allow')
   expect((await check($, wrapped)).decision).toBe('deny')
   w.engineOf = c => (c === USE ? 'ask' : 'allow')
+  expect((await check($, wrapped)).decision).toBe('ask')
+  // A question that fails is no yes.
+  w.engineOf = c => {
+    if (c === USE) throw new Error('no answer')
+    return 'allow'
+  }
   expect((await check($, wrapped)).decision).toBe('ask')
   w.engineOf = () => 'deny'
   expect((await check($, wrapped)).decision).toBe('deny')
@@ -113,6 +155,9 @@ flow('in the Claude Code that checks a command the plugin says and asks nothing'
   expect(await compose($)).toBe('')
   await say($)
   expect([w.tools, w.commands, w.helper.calls, w.logs]).toEqual([[], [], [], []])
+  // Nor does it choose another helper.
+  await bash($, USE)
+  expect(w.runs.length > 0).toBe(true)
   // The variable does not turn a guard off.
   expect((await check($, 'secret-steward setup')).decision).toBe('deny')
 })
@@ -133,6 +178,23 @@ flow('the prompt names the secrets of this folder, and a change made elsewhere i
   expect(notes(w)).toContain('level: always ask')
 })
 
+flow('what Claude was not told, or was told differently, is noted before the command runs', {}, async ($, w) => {
+  await bash($, USE)
+  expect(notes(w)).toContain(`${GH} as it is now: GitHub token for gh`)
+  w.helper.secrets = w.helper.secrets.map(s => ({ ...s, level: 'always' }))
+  await bash($, USE)
+  await bash($, USE)
+  expect(w.appended.length).toBe(2)
+  expect(JSON.stringify(w.appended.at(-1))).toContain(`${GH} changed:`)
+})
+
+flow('an update is not told where no person is', {}, async ($, w) => {
+  await start($, false)
+  w.helper.update = '9.0.0'
+  await say($)
+  expect(w.logs).toEqual([])
+})
+
 flow('a downloaded update is told to the person once', {}, async ($, w) => {
   w.helper.update = '9.0.0'
   await say($)
@@ -150,12 +212,21 @@ flow('a new secret is one request; what the person chose comes back', {}, async 
   expect(w.runs.at(-1)!.timeoutMs).toBe(10 * 60_000)
 })
 
-flow('what cannot be stored is refused before any window', {}, async ($, w) => {
+flow('what cannot be stored is refused before any window, and the helper says why', {}, async ($, w) => {
   const good = { base_name: 'A_KEY', description: 'a key' }
-  for (const bad of [{ description: '' }, { description: `x ${'a1'.repeat(20)}` }, { level: 'high' }, { programs: ['a b'] }, { rules: [{ kind: 'stop', rule: 'x' }] }, { base_name: 3 }]) {
+  for (const bad of [{ description: 3 }, { level: 'high' }, { programs: 'psql' }, { programs: [1] }, { rules: [{ kind: 'stop', rule: 'x' }] }, { rules: [{ kind: 'ask', rule: 3 }] }, { base_name: 3 }]) {
     expect((await tool($, 'request_secret', { ...good, ...bad })).startsWith('Stored')).toBe(false)
   }
   expect(ops(w)).toEqual([])
+  const looks = 'The text looks like it holds a secret value.'
+  const value = `x ${'a1'.repeat(20)}`
+  for (const [bad, why] of [[{ description: '' }, 'The text is empty.'], [{ description: value }, looks], [{ rules: [{ kind: 'ask', rule: value }] }, looks], [{ programs: ['a b'] }, 'A program is a bare name']] as const) {
+    expect(await tool($, 'request_secret', { ...good, ...bad })).toContain(why)
+  }
+  expect(await slash($, `describe ${GH} ${value}`)).toBe(`${looks} Nothing was changed.`)
+  expect(await slash($, `rule add ${GH} ask ${value}`)).toBe(`${looks} Nothing was changed.`)
+  expect(w.helper.asked).toEqual([])
+  expect(w.appended).toEqual([])
 })
 
 flow('a no, with or without words, and no answer change nothing and tell Claude not to insist', {}, async ($, w) => {
@@ -269,23 +340,61 @@ flow('what there is nothing to do about is said without a window', {}, async ($,
   expect(await slash($, `level ${GH} no-prompt`)).toContain('already at')
   expect(await slash($, `level ${GH}`)).toContain('To change it:')
   expect(await slash($, `rule rm ${GH} 4`)).toContain('has no rule 4')
+  expect(await slash($, `describe ${GH} GitHub  token for gh`)).toBe(`${GH} already has that description.`)
+  expect(await tool($, 'update_secret', { name: GH, description: ' GitHub token for gh ', level: 'open' })).toContain('Nothing to change')
+  expect(await slash($, `grant ${GH}`)).toContain('already works in this folder')
+  expect(await slash($, `grant ${GH}`)).toContain(`/secret grant ${GH} repo`)
   expect(await slash($, `revoke ${GH}`)).toContain('always works here')
   expect(await slash($, `revoke ${AWS}`)).toContain('nothing to stop')
   expect(await slash($, 'rm NOT_THERE_a1b2c3')).toContain('No secret named')
   expect(await slash($, 'list')).toContain(`${GH}: GitHub token for gh`)
   expect(await slash($, 'help')).toContain('/secret checkers')
   expect(w.helper.asked).toEqual([])
+  expect(w.appended).toEqual([])
+  // All worktrees is more than this folder. Once allowed, there is nothing left to allow.
+  expect(await slash($, `grant ${GH} repo`)).toContain('is now allowed in all worktrees')
+  expect(await slash($, `grant ${GH} repo`)).toContain('already allowed in all worktrees')
+  expect(w.helper.asked.length).toBe(1)
+})
+
+flow('a command without its argument shows what is set and the whole commands that change it', { secrets: [secret(GH, 'for gh', { rules: [{ id: 2, kind: 'ask', text: 'no deletes' }] })] }, async ($, w) => {
+  const described = await slash($, `describe ${GH}`)
+  expect(described).toContain('for gh')
+  expect(described).toContain(`/secret describe ${GH} <what it is for>`)
+  for (const c of ['rule add', 'rule kind', 'rule rm', 'rules']) {
+    const text = await slash($, `${c} ${GH}`)
+    for (const part of ['rule 2 (ask): no deletes', `/secret rule add ${GH} block|ask <text>`, `/secret rule kind ${GH} 2 block`, `/secret rule rm ${GH} 2`]) expect([c, text]).toEqual([c, expect.stringContaining(part)])
+  }
+  await slash($, 'checker add mine /opt/check')
+  for (const c of ['checker', 'checker key', 'checker add', 'checker add mine', 'checker trust', 'checker rm', 'checkers']) {
+    const text = await slash($, c)
+    for (const part of ['Jev: off', '/secret checker key jev', '/secret checker add <name> <path>', '/secret checker trust mine', '/secret checker rm mine']) expect([c, text]).toEqual([c, expect.stringContaining(part)])
+  }
+  expect(w.helper.asked.length).toBe(1)
+})
+
+type Drawn = { findAll: (q: object) => Promise<{ props: Record<string, unknown> }[]> }
+
+flow('the list is drawn in colour, and the update stands under the last answer only', {}, async ($, w) => {
+  const draw = (text: string) => ($ as { ui: { mount: (t: unknown) => Promise<Drawn> } }).ui.mount({ plugin: 'secret-steward', surface: 'terminal', component: 'CommandOutput', props: { command: 'secret', args: '', text, isErrored: false } })
+  const tips = async (text: string) => (await (await draw(text)).findAll({ type: 'Text', text: '9.0.0 is ready' })).length > 0
+  const list = await slash($, 'list')
+  expect((await (await draw(list)).findAll({ type: 'Text', text: GH })).some(t => t.props['color'] === 'suggestion')).toBe(true)
+  expect(await tips(list)).toBe(false)
+  w.helper.update = '9.0.0'
+  await slash($, 'list')
+  expect([await tips(list), await tips('an older answer')]).toEqual([true, false])
 })
 
 flow('the checkers are shown and changed', {}, async ($, w) => {
   expect(await slash($, 'checkers')).toContain('Jev: off')
   // The checker is named: no command means one of them without saying so (D105).
   expect(await slash($, 'checker key')).toContain('/secret checker key jev')
+  expect(await slash($, 'checker trust mine now')).toContain('usage:')
   expect(await slash($, 'checker key other')).toContain('/secret checker key jev')
   expect(await slash($, 'checker key jev')).toContain('Jev: settles the clear cases')
   expect(await slash($, 'checker add mine /opt/my check')).toContain('mine: /opt/my check, not trusted')
   expect(await slash($, 'checker trust mine')).toContain('trusted: it can stop and clear')
   expect(await slash($, 'checker rm mine')).not.toContain('mine')
-  expect(await slash($, 'checker')).toContain('usage:')
-  expect(ops(w)).toEqual(['checkers', 'jev_key', 'checker_add', 'checker_trust', 'checker_remove'])
+  expect(ops(w)).toEqual(['checkers', 'checkers', 'jev_key', 'checker_add', 'checker_trust', 'checker_remove'])
 })

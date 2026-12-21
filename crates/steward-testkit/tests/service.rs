@@ -15,7 +15,7 @@ use steward_core::{
 use steward_testkit::{
     contract::SESSION,
     fakes::{
-        FakeLock, FakeRandom, MemoryLog, ROOT,
+        FakeLock, FakeRandom, MemoryLog, ROOT, Reaction,
         Reaction::{Broken, Choosing, Click, No, NoSaying, Silence, Yes, YesWith},
         VALUE, World, clear, looked, meta, risky, run, value,
     },
@@ -23,6 +23,15 @@ use steward_testkit::{
 
 const DB: &str = "DB_URL_a1b2c3";
 const OTHER: &str = "TOKEN_z9y8x7";
+/// The person types another value.
+fn new_value(service: &Service, by: Who) -> Result<(), steward_core::Fail> {
+    let edit = Edit {
+        new_value: true,
+        ..Edit::default()
+    };
+    service.edit(DB, by, edit).map(drop)
+}
+
 const OTHER_SESSION: Session = Session { pid: 8, started: 1 };
 
 fn go(w: &World, session: Option<Session>) -> Result<Vec<u8>, Code> {
@@ -110,7 +119,7 @@ fn a_session_secret_locks_again() {
         }),
         ("a new value", 1, |w| {
             w.approver.then([Yes]);
-            drop(w.service.set_value(DB, Who::Person).unwrap());
+            new_value(&w.service, Who::Person).unwrap();
         }),
         ("a new level", 1, |w| {
             w.approver.then([Yes]);
@@ -280,7 +289,11 @@ fn a_lock_of_a_no_prompt_secret_changes_only_with_a_touch() {
     );
     w.approver.then([Yes]);
     assert_eq!(
-        w.service.set_lock(DB, "passkey", true).unwrap().locks,
+        w.service
+            .set_lock(DB, "passkey", true)
+            .unwrap()
+            .secret
+            .locks,
         ["mac", "passkey"]
     );
 }
@@ -296,7 +309,11 @@ fn a_second_lock_is_a_second_way_in_until_removed() {
     );
     w.approver.then([Yes]);
     assert_eq!(
-        w.service.set_lock(DB, "passkey", true).unwrap().locks,
+        w.service
+            .set_lock(DB, "passkey", true)
+            .unwrap()
+            .secret
+            .locks,
         ["mac", "passkey"]
     );
     for with in [Yes, YesWith("passkey")] {
@@ -306,7 +323,11 @@ fn a_second_lock_is_a_second_way_in_until_removed() {
     let before = w.store.data.lock().unwrap().secrets[0].sealed.value.clone();
     w.approver.then([Yes, YesWith("passkey")]);
     assert_eq!(
-        w.service.set_lock(DB, "passkey", false).unwrap().locks,
+        w.service
+            .set_lock(DB, "passkey", false)
+            .unwrap()
+            .secret
+            .locks,
         ["mac"]
     );
     assert_ne!(
@@ -337,6 +358,117 @@ fn masking_opens_nothing() {
     );
     assert!(!mask(Some(OTHER_SESSION)).1);
     assert!(!mask(None).1);
+}
+
+/// A value typed into the command itself: only a value that is open can be found and masked.
+#[test]
+fn a_value_typed_into_a_command_never_reaches_the_log() {
+    let entry = |level, reaction: Option<Reaction>| {
+        let w = World::with(level);
+        w.approver.then(reaction);
+        let command = format!("echo {VALUE}");
+        let ran = w
+            .service
+            .run(&run(&[DB], &command), Some(SESSION), clear, |_| None);
+        w.approver.then([Yes]);
+        let log = w.service.read_log(None).unwrap();
+        assert!(!format!("{log:?}").contains(VALUE), "{level:?}: {log:?}");
+        (ran.is_ok(), log[0].command.clone())
+    };
+    let masked = "echo [secret:DB_URL_a1b2c3]".to_owned();
+    assert_eq!(entry(Level::Open, None), (true, masked.clone()));
+    for level in [Level::Session, Level::Always] {
+        assert_eq!(entry(level, Some(Yes)), (true, masked.clone()), "{level:?}");
+        let (ran, kept) = entry(level, Some(No));
+        assert!(!ran && kept.contains("not kept"), "{level:?}: {kept}");
+    }
+}
+
+/// What was found and what the person wrote can quote the command.
+#[test]
+fn a_reason_in_the_log_holds_no_value() {
+    let w = World::with(Level::Open);
+    w.approver.then([NoSaying(VALUE)]);
+    let look = |_: &[Meta], _: &dyn Fn(&str) -> bool| looked(risky());
+    let ran = w
+        .service
+        .run(&run(&[DB], "x"), Some(SESSION), look, |_| None);
+    assert!(ran.is_err());
+    w.approver.then([Yes]);
+    let log = w.service.read_log(None).unwrap();
+    assert!(log[0].why[1].contains("[secret:DB_URL_a1b2c3]"), "{log:?}");
+    assert!(!format!("{log:?}").contains(VALUE));
+}
+
+/// The words for a refusal can name what stands in the command, so with a locked secret they are ours alone.
+#[test]
+fn a_locked_value_in_place_of_the_program_is_not_in_the_log() {
+    let w = World::new();
+    let mut limited = meta(DB, Level::Always);
+    limited.programs = vec!["psql".into()];
+    w.service.add(limited, &value()).unwrap();
+    for command in [
+        format!("{VALUE} $DB_URL_a1b2c3"),
+        format!("PATH=/x {VALUE} $DB_URL_a1b2c3"),
+    ] {
+        let ask = run(&[DB], &command);
+        let ran = w.service.run(&ask, Some(SESSION), clear, |_| None);
+        assert!(ran.is_err());
+    }
+    w.approver.then([Yes]);
+    let log = w.service.read_log(None).unwrap();
+    assert_eq!(log.len(), 2);
+    assert!(!format!("{log:?}").contains(VALUE), "{log:?}");
+}
+
+#[test]
+fn a_value_that_was_replaced_meanwhile_is_not_in_the_log() {
+    let w = World::with(Level::Open);
+    let command = format!("echo {VALUE}");
+    let look = |_: &[Meta], _: &dyn Fn(&str) -> bool| {
+        w.approver.then([Click]);
+        new_value(&w.service, Who::Person).unwrap();
+        looked(Verdict::Clear)
+    };
+    let ran = w
+        .service
+        .run(&run(&[DB], &command), Some(SESSION), look, |_| None);
+    assert!(ran.is_err());
+    w.approver.then([Yes]);
+    let log = w.service.read_log(None).unwrap();
+    assert!(!format!("{log:?}").contains(VALUE), "{log:?}");
+}
+
+/// D33: beside the no, what Claude has to know to do better. Only for a run, and only for Claude.
+#[test]
+fn a_no_to_a_run_tells_claude_the_description_and_the_rules() {
+    let w = World::with(Level::Always);
+    w.approver.then([Click]);
+    w.service
+        .rule_add(DB, Who::Person, RuleKind::Ask, "exports need me")
+        .unwrap();
+    let said = |session, reaction| {
+        w.approver.then([reaction]);
+        go_with(&w, session, || Verdict::Clear).unwrap_err().message
+    };
+    let brief =
+        "DB_URL_a1b2c3: a fake one. Its level: always ask. Its rules: 1 (ask) \"exports need me\".";
+    assert_eq!(
+        said(Some(SESSION), No),
+        format!("The person said no. {brief}")
+    );
+    assert_eq!(
+        said(Some(SESSION), NoSaying("use staging")),
+        format!("The person said no, and: \"use staging\". {brief}")
+    );
+    assert_eq!(said(None, No), "The person said no.");
+    assert!(!said(Some(SESSION), Silence).contains("exports"));
+    w.approver.then([No]);
+    let fail = w.service.remove(DB, Who::Agent).unwrap_err();
+    assert_eq!(fail.message, "The person said no.");
+    w.approver.then([Yes]);
+    let log = w.service.read_log(None).unwrap();
+    assert!(!format!("{log:?}").contains("exports"), "{log:?}");
 }
 
 #[test]
@@ -372,11 +504,15 @@ fn checkers_come_and_go_with_a_touch() {
     let w = World::with(Level::Open);
     let s = &w.service;
     let add = || s.add_checker("mine", "/opt/mine/check");
+    let file =
+        |print: &'static str| move |p: &str| (p == "/opt/mine/check").then(|| print.to_owned());
+    let is_trusted = |print| s.checkers_view(file(print)).unwrap().programs[0].is_trusted;
     w.approver.then([Click]);
     assert!(add().is_err());
     assert_eq!(s.checkers().unwrap(), Checkers::default());
     w.approver.then([Yes]);
-    assert!(!add().unwrap().programs[0].is_trusted);
+    add().unwrap();
+    assert!(!is_trusted("ab"));
     let asked = w.approver.asked();
     assert!(add().is_err(), "there is one already");
     for (name, path) in [
@@ -395,15 +531,25 @@ fn checkers_come_and_go_with_a_touch() {
         asked,
         "what cannot be done is not asked"
     );
-    let trust = || {
-        s.trust_checker("mine", |p| {
-            (p == "/opt/mine/check").then(|| "ab".to_owned())
-        })
-    };
+    let trust = || s.trust_checker("mine", file("ab"));
     w.approver.then([Click]);
     assert!(trust().is_err());
     w.approver.then([Yes]);
-    assert!(trust().unwrap().programs[0].is_trusted);
+    assert!(trust().unwrap());
+    assert!(is_trusted("ab"));
+    assert!(
+        !is_trusted("cd"),
+        "another file is not the one that is trusted"
+    );
+    assert!(!s.checkers_view(|_| None).unwrap().programs[0].is_trusted);
+    let asked = w.approver.asked();
+    assert!(!trust().unwrap(), "it is trusted already");
+    assert_eq!(w.approver.asked(), asked);
+    w.approver.then([No]);
+    assert!(
+        s.trust_checker("mine", file("cd")).is_err(),
+        "a new file asks"
+    );
     assert_eq!(
         s.checkers().unwrap().programs[0].trusted.as_deref(),
         Some("ab")
@@ -412,7 +558,8 @@ fn checkers_come_and_go_with_a_touch() {
     let version = || w.store.data.lock().unwrap().version;
     assert_eq!(version(), 2);
     w.approver.then([Yes]);
-    assert_eq!(s.remove_checker("mine").unwrap().programs, []);
+    s.remove_checker("mine").unwrap();
+    assert_eq!(s.checkers().unwrap().programs, []);
     assert_eq!(version(), 1);
     assert!(s.remove_checker("mine").is_err());
 }
@@ -422,12 +569,14 @@ fn the_key_of_jev_is_in_no_answer() {
     let w = World::with(Level::Open);
     assert!(w.service.remove_checker("jev").is_err());
     w.approver.then([Yes]);
-    let view = w.service.set_jev_key().unwrap();
+    w.service.set_jev_key().unwrap();
+    let view = w.service.checkers_view(|_| None).unwrap();
     assert!(view.jev);
     assert_eq!(w.service.checkers().unwrap().jev_key.unwrap().0, VALUE);
     assert!(!format!("{view:?} {:?}", w.service.checkers()).contains(VALUE));
     w.approver.then([Yes]);
-    assert!(!w.service.remove_checker("JEV").unwrap().jev);
+    w.service.remove_checker("JEV").unwrap();
+    assert!(!w.service.checkers_view(|_| None).unwrap().jev);
 }
 
 #[test]
@@ -696,7 +845,12 @@ fn the_persons_words_reach_claude_with_the_no() {
     let w = World::with(Level::Open);
     w.approver.then([NoSaying("use staging")]);
     let fail = go_with(&w, Some(SESSION), risky).unwrap_err();
-    assert_eq!(fail.message, "The person said no, and: \"use staging\"");
+    assert!(
+        fail.message
+            .starts_with("The person said no, and: \"use staging\""),
+        "{}",
+        fail.message
+    );
     // The log is the person's: it speaks to them.
     w.approver.then([Yes]);
     let log = w.service.read_log(None).unwrap();
@@ -773,9 +927,9 @@ fn a_new_value_is_typed_with_the_yes_and_needs_a_touch_where_the_old_one_did() {
         let w = World::with(level);
         *w.approver.types.lock().unwrap() =
             steward_core::Secret::new(b"another-made-up-value".to_vec());
-        assert!(w.service.set_value(DB, Who::Agent).is_err());
+        assert!(new_value(&w.service, Who::Agent).is_err());
         w.approver.then([Yes, Yes]);
-        w.service.set_value(DB, Who::Agent).unwrap();
+        new_value(&w.service, Who::Agent).unwrap();
         let q = w.approver.last().question().clone();
         assert_eq!(q.needs(), needs, "{level:?}");
         assert!(matches!(q.parts[..], [Part::Value { .. }]));
@@ -827,6 +981,56 @@ fn a_secret_works_elsewhere_only_after_a_touch() {
 }
 
 #[test]
+fn what_is_so_already_is_not_asked() {
+    let w = World::with(Level::Open);
+    let ws = |root: &str| Workspace {
+        root: root.into(),
+        main_root: Some("/main".into()),
+    };
+    let allow = |root: &str, only| {
+        let asked = w.approver.asked();
+        let (e, kind) = w
+            .service
+            .allow(DB, Who::Agent, &ws(root), only)
+            .map_err(|f| f.code)?;
+        assert_eq!(e.changed, w.approver.asked() > asked);
+        Ok::<_, Code>((e.changed, kind))
+    };
+    let (path, repo) = (GrantKind::Path, GrantKind::Repo);
+    assert_eq!(allow(ROOT, None), Ok((false, path)), "it was added here");
+    assert_eq!(allow(ROOT, Some(path)), Ok((false, path)));
+    assert_eq!(
+        allow(ROOT, Some(repo)),
+        Err(Code::Declined),
+        "the other worktrees are more than this folder"
+    );
+    w.approver.then([Yes, Yes]);
+    assert_eq!(allow("/wt", Some(repo)), Ok((true, repo)));
+    assert_eq!(allow("/wt", Some(repo)), Ok((false, repo)));
+    assert_eq!(allow("/wt", None), Ok((false, repo)));
+    assert_eq!(allow("/wt", Some(path)), Ok((true, path)));
+    assert_eq!(allow("/wt", Some(path)), Ok((false, path)));
+
+    let asked = w.approver.asked();
+    let same = Edit {
+        description: Some(" a fake one ".into()),
+        ..Edit::default()
+    };
+    let e = w.service.edit(DB, Who::Agent, same.clone()).unwrap();
+    assert!(!e.changed);
+    assert_eq!(w.approver.asked(), asked);
+    // Nor do the person's words become Claude's when something else changes with them.
+    w.approver.then([Click]);
+    let stricter = Edit {
+        level: Some(Level::Always),
+        ..same
+    };
+    let e = w.service.edit(DB, Who::Agent, stricter).unwrap();
+    assert!(e.changed);
+    assert_eq!(e.secret.meta.described_by, Who::Person);
+}
+
+#[test]
 fn a_folder_that_climbs_is_refused_before_anybody_is_asked() {
     let w = World::with(Level::Open);
     let ws = Workspace {
@@ -866,13 +1070,17 @@ fn vanished_folders_lose_their_grants() {
 fn claude_can_only_make_it_stricter_and_the_person_is_asked() {
     let w = World::with(Level::Session);
     let level = |l, by| {
+        let before = w.approver.asked();
         let edit = Edit {
             level: Some(l),
             ..Edit::default()
         };
         w.service
             .edit(DB, by, edit)
-            .map(|v| v.meta.level)
+            .map(|e| {
+                assert_eq!(e.changed, w.approver.asked() > before);
+                e.secret.meta.level
+            })
             .map_err(|f| f.code)
     };
     assert_eq!(level(Level::Open, Who::Agent), Err(Code::NotAllowed));
@@ -930,7 +1138,11 @@ fn rules_loosen_only_with_a_touch() {
             Err(Code::NotAllowed)
         );
         assert_eq!(
-            code(w.service.rule_kind(DB, Who::Person, id, RuleKind::Ask)),
+            code(
+                w.service
+                    .rule_kind(DB, Who::Person, id, RuleKind::Ask)
+                    .map(|e| e.secret)
+            ),
             Err(Code::Declined)
         );
         assert_eq!(w.approver.last().question().needs(), Needs::Touch);
@@ -961,7 +1173,7 @@ fn a_question_goes_to_a_place_that_can_answer_it() {
         places: vec![page.clone(), w.approver.clone()],
         locks: vec![Arc::new(FakeLock::new("mac"))],
     });
-    let _ = service.set_value(DB, Who::Agent);
+    let _ = new_value(&service, Who::Agent);
     assert_eq!((page.asked(), w.approver.asked()), (1, 0));
     let _ = service.remove(DB, Who::Person);
     assert_eq!((page.asked(), w.approver.asked()), (1, 1));
@@ -985,8 +1197,8 @@ fn a_limit_set_while_a_command_waits_stops_it() {
             w.service.edit(DB, Who::Person, edit).unwrap();
         }),
         ("a new value", |w| {
-            w.approver.then([YesWith("another-fake-value-987")]);
-            w.service.set_value(DB, Who::Person).unwrap();
+            w.approver.then([Yes]);
+            new_value(&w.service, Who::Person).unwrap();
         }),
         ("a removal", |w| {
             w.service.remove(DB, Who::Person).unwrap();

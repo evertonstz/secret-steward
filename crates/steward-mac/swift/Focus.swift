@@ -26,8 +26,8 @@ enum Focus {
   }
 
   /// Call when a window goes. A person who moved to another app meanwhile stays there.
-  /// It waits a moment: a touch can be followed at once by the window for a value, and activation is asynchronous, so
-  /// giving back in between could send what is typed there to the other app.
+  /// It waits a moment: the next question in line can open at once, and activation is asynchronous, so giving back in
+  /// between could send what is typed there to the other app.
   static func giveBack() {
     pending?.cancel()
     let work = DispatchWorkItem {

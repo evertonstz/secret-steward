@@ -14,8 +14,7 @@ struct Row {
 
 #[test]
 fn the_scripts_of_a_command_are_the_ones_found_before() {
-    let file = std::env::var("PLANS")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plans.jsonl").to_owned());
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plans.jsonl");
     let mut differs = 0;
     for line in std::fs::read_to_string(file).unwrap().lines() {
         let row: Row = serde_json::from_str(line).unwrap();

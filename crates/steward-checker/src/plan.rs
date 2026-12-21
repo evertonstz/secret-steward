@@ -1,7 +1,7 @@
 //! Which local files a command runs or reads as code, so that the checkers can read them with the command.
 //!
 //! Conservative: a path counts only when it is fully known from the command's own text. Anything built at run time (an
-//! unknown variable, a glob, a backtick, a brace list) is skipped.
+//! unknown variable, a glob, a backtick, a brace list) is not followed; where it names a script, that is said.
 //!
 //! Here and not in the helper: the parser reads text that others wrote, and one line of it can keep the parser busy for
 //! ever (some thirty `(` that never close). The helper ends this program when it is late, and says that nobody read the

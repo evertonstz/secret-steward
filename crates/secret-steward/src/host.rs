@@ -4,12 +4,14 @@ use steward_check::{
     files::Planned,
     job::{Job, Read, Reply},
 };
-use steward_core::{model::Session, service::Ports};
+use steward_core::{
+    model::{CheckersView, Grant, Session, View},
+    service::Ports,
+};
 
 /// The other side of a socket, once it is known to be this same signed program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Peer {
-    pub pid: u32,
     /// The Claude Code session that started it, if one did.
     pub session: Option<Session>,
 }
@@ -36,9 +38,17 @@ pub trait Host: Send + Sync + Debug + 'static {
     fn installed(&self) -> Command;
     /// Where Homebrew may have put the manifest of the plugin, with the version it downloaded.
     fn downloaded(&self) -> Vec<PathBuf>;
-    /// Shows the window with the secrets, or what changed in it. `opens`: bring it up. `act` gets each request the person
-    /// makes there, as JSON. It must not wait.
-    fn show_secrets(&self, state: &str, opens: bool, act: fn(String)) -> bool;
+    /// Shows the window with the secrets, or what changed in it. `why`: why the last change was not made. `opens`: bring it
+    /// up. `act` gets each request the person makes there, as JSON. It must not wait.
+    fn show_secrets(
+        &self,
+        secrets: &[View],
+        grants: &[Grant],
+        checkers: &CheckersView,
+        why: Option<&str>,
+        opens: bool,
+        act: fn(String),
+    ) -> bool;
     fn is_showing_secrets(&self) -> bool;
     /// Runs the windows on the main thread and never returns. Calls `locked` when the screen locks.
     fn main_loop(&self, locked: extern "C" fn());

@@ -3,7 +3,7 @@ import LocalAuthentication
 import LocalAuthenticationEmbeddedUI
 
 /// A question as Rust wrote it, with what this window says beside its sensor.
-struct Sheet: Decodable {
+struct Sheet: Codable {
   let title: String
   let secret: String
   let level: String
@@ -41,12 +41,18 @@ struct Sheet: Decodable {
 }
 
 /// What a piece of the command is, as Rust read it. `[start, length, kind]`.
-struct Paint: Decodable {
+struct Paint: Codable {
   let range: NSRange, kind: String
   init(from decoder: Decoder) throws {
     var a = try decoder.unkeyedContainer()
     range = NSRange(location: try a.decode(Int.self), length: try a.decode(Int.self))
     kind = try a.decode(String.self)
+  }
+  func encode(to encoder: Encoder) throws {
+    var a = encoder.unkeyedContainer()
+    try a.encode(range.location)
+    try a.encode(range.length)
+    try a.encode(kind)
   }
 
   /// All of them bright on the box's dark ground, a comment too: what looks unimportant could be what matters.

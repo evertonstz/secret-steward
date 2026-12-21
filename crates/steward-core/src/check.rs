@@ -1,11 +1,7 @@
 //! What the checks of a command came to, and what a refusal tells Claude. How a command is checked is not decided here:
 //! that is `steward-check`, and the checkers it asks.
 
-use crate::{
-    model::{Meta, RuleKind},
-    question::Finding,
-    request::visible,
-};
+use crate::{model::Meta, question::Finding, request::visible};
 
 /// What was broken.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,8 +97,8 @@ impl Refusal {
 }
 
 /// All that Claude has to know about a secret it was stopped on.
-pub fn brief(m: &Meta) -> String {
-    let description = m.description.trim();
+pub(crate) fn brief(m: &Meta) -> String {
+    let description = visible(m.description.trim());
     let end = if description.ends_with(['.', '!', '?']) {
         ""
     } else {
@@ -111,18 +107,12 @@ pub fn brief(m: &Meta) -> String {
     let programs = if m.programs.is_empty() {
         String::new()
     } else {
-        format!(" Its programs: {}.", m.programs.join(", "))
+        format!(" Its programs: {}.", visible(&m.programs.join(", ")))
     };
     let rules: Vec<String> = m
         .rules
         .iter()
-        .map(|r| {
-            let kind = match r.kind {
-                RuleKind::Block => "block",
-                RuleKind::Ask => "ask",
-            };
-            format!("{} ({kind}) \"{}\"", r.id, r.text)
-        })
+        .map(|r| format!("{} ({}) \"{}\"", r.id, r.kind.word(), visible(&r.text)))
         .collect();
     let rules = if rules.is_empty() {
         String::new()
@@ -139,7 +129,7 @@ pub fn brief(m: &Meta) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Level, Rule, Who};
+    use crate::model::{Level, Rule, RuleKind, Who};
 
     fn meta() -> Meta {
         Meta {
@@ -160,6 +150,16 @@ mod tests {
             }],
             programs: vec!["gh".into()],
         }
+    }
+
+    /// A text from before hidden characters were refused.
+    #[test]
+    fn what_claude_is_told_hides_nothing() {
+        let mut old = meta();
+        old.description = "for\u{fe0f} gh".into();
+        old.rules[0].text = "no\u{200b} pushes".into();
+        old.programs = vec!["g\u{200b}h".into()];
+        assert!(!brief(&old).chars().any(crate::request::is_hidden));
     }
 
     #[test]

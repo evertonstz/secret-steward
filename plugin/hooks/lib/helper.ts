@@ -55,16 +55,14 @@ export function parseAnswer(text: string): Answer {
   return { ok: false, error: code, message }
 }
 
-const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback)
-const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
-const whoOf = (v: unknown): Who => (v === 'agent' ? 'agent' : 'person')
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
 function ruleOf(raw: unknown, i: number): Rule | undefined {
   const r = asRecord(raw)
   if (typeof r['text'] !== 'string') return undefined
   const id = typeof r['id'] === 'number' && Number.isInteger(r['id']) && r['id'] > 0 ? r['id'] : i + 1
   // An unknown kind counts as `block`, the stricter one.
-  return { id, kind: r['kind'] === 'ask' ? 'ask' : 'block', text: r['text'], by: whoOf(r['by']), at: num(r['at']) }
+  return { id, kind: r['kind'] === 'ask' ? 'ask' : 'block', text: r['text'] }
 }
 
 /** One secret of a helper answer, read tolerantly. An unknown level counts as `always`, the strictest. Undefined without a name. */
@@ -72,19 +70,14 @@ export function secretOf(raw: unknown): Secret | undefined {
   const s = asRecord(raw)
   const name = str(s['name'])
   if (name === '') return undefined
-  const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
   return {
     name,
-    base: str(s['base'], name.slice(0, -7)),
     description: str(s['description']),
     home: str(s['home']),
-    createdAt: num(s['createdAt']),
-    by: whoOf(s['by']),
-    describedBy: whoOf(s['describedBy'] ?? s['by']),
+    by: s['by'] === 'agent' ? 'agent' : 'person',
     level: isLevel(s['level']) ? s['level'] : 'always',
     rules: (Array.isArray(s['rules']) ? s['rules'] : []).flatMap((r, i) => ruleOf(r, i) ?? []),
-    programs: strings(s['programs']),
-    locks: strings(s['locks']),
+    programs: (Array.isArray(s['programs']) ? s['programs'] : []).filter((p): p is string => typeof p === 'string'),
   }
 }
 
@@ -96,7 +89,7 @@ export function listingOf(answer: Record<string, unknown>): Listing {
   const grants = (Array.isArray(answer['grants']) ? answer['grants'] : []).flatMap((raw): Grant[] => {
     const g = asRecord(raw)
     if (typeof g['name'] !== 'string' || typeof g['key'] !== 'string') return []
-    return [{ name: g['name'], key: g['key'], kind: g['kind'] === 'repo' ? 'repo' : 'path', at: num(g['at']) }]
+    return [{ name: g['name'], key: g['key'], kind: g['kind'] === 'repo' ? 'repo' : 'path' }]
   })
   return { secrets, grants }
 }
@@ -129,20 +122,21 @@ export const shellQuote = (text: string): string => `'${text.split("'").join("'\
 const SAFE_WORD = /^[A-Za-z0-9_/.,:=@%+-]+$/
 const word = (text: string): string => (SAFE_WORD.test(text) ? text : shellQuote(text))
 
-export type Run = { ticket: string; names: readonly string[]; root: string; main: string | null; command: string }
+export type Run = { ticket: string; names: readonly string[]; root: string; command: string }
 
 const after = (ticket: string): string => `; ss=$?; cd -- "$(${shellQuote(HELPER)} cwd ${ticket})"; (exit $ss)`
 
-/** The Bash command that runs the model's command through the helper (docs/protocol.md, "Running a command"): the command stays whole and readable inside its quotes. */
-export function wrapCommand(r: Run): string {
-  const main = r.main === null ? '' : ` --main ${word(r.main)}`
-  return `${shellQuote(HELPER)} run --ticket ${r.ticket} --names ${r.names.join(',')} --root ${word(r.root)}${main} -- ${shellQuote(r.command)}${after(r.ticket)}`
-}
+/**
+ * The Bash command that runs the model's command through the helper (docs/protocol.md, "Running a command"): the command stays whole
+ * and readable inside its quotes. No `--main`: the helper finds the main worktree itself.
+ */
+export const wrapCommand = (r: Run): string =>
+  `${shellQuote(HELPER)} run --ticket ${r.ticket} --names ${r.names.join(',')} --root ${word(r.root)} -- ${shellQuote(r.command)}${after(r.ticket)}`
 
 const unquote = (text: string): string => (text.startsWith("'") ? text.slice(1, -1).split("'\\''").join("'") : text)
 const WORD = "(?:[A-Za-z0-9_/.,:=@%+-]+|'(?:[^']|'\\\\'')*')"
 const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
-const HEAD = new RegExp(`^${escaped(shellQuote(HELPER))} run --ticket ([0-9a-f]{32}) --names ([A-Za-z0-9_,]*) --root (${WORD})(?: --main (${WORD}))? -- '`)
+const HEAD = new RegExp(`^${escaped(shellQuote(HELPER))} run --ticket ([0-9a-f]{32}) --names ([A-Za-z0-9_,]*) --root (${WORD}) -- '`)
 
 /** The parts of a command that is exactly the wrapper `wrapCommand` makes, or undefined. Nothing may stand before, inside or after it that the wrapper would not make. */
 export function unwrapCommand(command: string): Run | undefined {
@@ -156,7 +150,7 @@ export function unwrapCommand(command: string): Run | undefined {
   // A quote that is not part of `'\''` would end the quoting early: this is not our wrapper.
   if (pieces.some(p => p.includes("'"))) return undefined
   const names = (m[2] as string) === '' ? [] : (m[2] as string).split(',')
-  return { ticket, names, root: unquote(m[3] as string), main: m[4] === undefined ? null : unquote(m[4]), command: pieces.join("'") }
+  return { ticket, names, root: unquote(m[3] as string), command: pieces.join("'") }
 }
 
 // ---- what a command may not do with the helper ----
@@ -168,8 +162,8 @@ const HELPER_PATH = /Application(?:\\ |[ +]|%20|['"]\s*['"]?)Support\/secret-ste
 /** True when a command names the helper's verbs or its path: only the plugin may run the helper. */
 export const mentionsHelper = (command: string): boolean => HELPER_VERBS.test(command) || HELPER_PATH.test(command)
 
-/** Matches a command that reads the secret store by hand (D1). A `security` read of an item, a dump or an export counts, and so does the helper's service name beside `security`. */
-export const KEYCHAIN_READ = /claude-secret-input|\bsecurity\b[^;&|\n]*\b(find-generic-password|find-internet-password|dump-keychain|export)\b|\bsecurity\b[^\n]*\bsecret-steward\b/
+/** Matches a command that reads the secret store by hand (D1): `security` with a read of an item, a dump or an export, or with the name of the helper's item. */
+export const KEYCHAIN_READ = /\bsecurity\b[^;&|\n]*\b(find-generic-password|find-internet-password|dump-keychain|export)\b|\bsecurity\b[^\n]*\bsecret-steward\b/
 
 /** True when `name` is used as `$NAME` or `${NAME}`. */
 export const usedAsVariable = (command: string, name: string): boolean => new RegExp(`\\$\\{?${name}(?![A-Za-z0-9_])`).test(command)

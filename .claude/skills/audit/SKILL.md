@@ -16,7 +16,7 @@ Read-only until the maintainer has seen the findings.
    - The run: plain calls, the shell, masking (`steward-run`, `plain`, `mask`).
    - The window: what is drawn, covered, armed and focused (`steward-mac`).
    - Setup and the supply chain: signing, root, `Formula/`, CI, git hooks.
-   - The plugin: parsing, wrapping, dialogs, prompts for the models, other tools than Bash.
+   - The plugin: parsing, wrapping, texts, other tools than Bash.
    - The checks: plant a violation of each rule in a copy and see whether its check fails, for the right reason. A check that passes is a finding.
    - Drift: each sentence of the docs, rules and skills against the code. `plugin/guide/guide.md` first: people and Claude act on it.
    - What can go: dead code, copies, files with several jobs. Two agents: Rust and Swift, plugin.

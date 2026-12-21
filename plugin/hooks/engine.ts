@@ -1,4 +1,4 @@
-// What every module here uses: quiet error rows, and whether this session can ask for or use a secret at all.
+// What every module here uses: quiet error rows, whether a person is at this session, and whether it only checks a command.
 import type { EngineInterface } from 'claude-code'
 
 export type $ = EngineInterface
@@ -17,7 +17,7 @@ export function logQuietly($: $, line: string): void {
   }
 }
 
-/** Whether a person is at this session. */
+/** Whether a person is at this session: without one, nobody is told of an update or an old plugin. */
 export const session: { isInteractive: boolean } = { isInteractive: true }
 
 /**

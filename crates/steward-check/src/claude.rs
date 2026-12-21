@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use steward_core::request::is_hidden;
+use steward_core::sheet;
 
 use crate::case::{Answer, Case, File, Says, Topic};
 
@@ -198,14 +198,11 @@ fn read_does(text: &str) -> Result<Answer, String> {
     }
 }
 
-/// A checker's own words, made fit for one line of a window: no hidden character, no line break, and an end.
+/// A checker's own words, made fit for one line of a window: a line break is a space, a hidden character is shown, and
+/// there is an end.
 pub fn one_line(text: &str, max: usize) -> String {
-    let flat: String = text
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| *c == ' ' || !is_hidden(*c))
-        .collect();
-    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words: Vec<&str> = text.split_ascii_whitespace().collect();
+    let flat = sheet::one_line(&words.join(" "));
     if flat.chars().count() <= max {
         return flat;
     }
@@ -406,7 +403,7 @@ mod tests {
             &case(vec![]),
         )
         .unwrap();
-        assert_eq!(a.does.unwrap(), "Lists the repos.");
+        assert_eq!(a.does.unwrap(), "Lists\\u{202e} the repos.");
         assert_eq!(
             one_line(&"a".repeat(400), DOES_MAX).chars().count(),
             DOES_MAX

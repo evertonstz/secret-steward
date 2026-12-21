@@ -1,7 +1,7 @@
 // The calls to the helper: who it is, what it holds (docs/protocol.md), and the workspace.
 import { type Answer, HELPER, type Listing, listingOf, parseAnswer, type Request, tooOld, updateOf, usedAsVariable } from './lib/helper.js'
-import type { Workspace } from './lib/registry.js'
-import { HELPER_SETUP, OLD_TIP, PLUGIN_OLD, updateTip } from './lib/text.js'
+import type { Who, Workspace } from './lib/registry.js'
+import { OLD_TIP, type Problem, problemText, updateTip } from './lib/text.js'
 import { type $, session } from './engine.js'
 
 /** A call to the helper that waits for nobody: status, list. */
@@ -51,23 +51,23 @@ export async function call($: $, request: Request, timeoutMs: number = CALL_MS):
 /** True when the helper is missing, silent or not the signed program: the person must run `secret-steward setup`. */
 const isDown = (a: Answer): boolean => !a.ok && (a.dead === true || a.error === 'unsigned')
 
-/** What the model and the person are told about a refused call: the helper's own sentence, or the setup sentence when it is down. */
-export const failureText = (a: Answer): string => (a.ok ? '' : isDown(a) ? HELPER_SETUP : a.message)
+/** What `who` is told about a refused call: the helper's own sentence, or the setup sentence when it is down. */
+export const failureText = (a: Answer, who: Who): string => (a.ok ? '' : isDown(a) ? problemText('setup', who) : a.message)
 
-type Live = ({ ok: true } & Listing) | { ok: false; text: string }
+type Live = ({ ok: true } & Listing) | { ok: false; problem: Problem }
 
 /** Asks the helper who it is. Answers why it cannot be used, or undefined when it can. */
-export async function helperProblem($: $, timeoutMs: number = CALL_MS): Promise<string | undefined> {
+export async function helperProblem($: $, timeoutMs: number = CALL_MS): Promise<Problem | undefined> {
   const status = await call($, { op: 'status' }, timeoutMs)
-  if (!status.ok || status['signed'] !== true) return HELPER_SETUP
+  if (!status.ok || status['signed'] !== true) return 'setup'
   const old = tooOld(status)
-  if (old !== undefined) return oldText(old)
+  if (old !== undefined) return sideToMend(old)
   update = updateOf(status)
   helperVerified = true
   return undefined
 }
 
-const oldText = (side: 'plugin' | 'helper'): string => (side === 'plugin' ? PLUGIN_OLD : HELPER_SETUP)
+const sideToMend = (old: 'plugin' | 'helper'): Problem => (old === 'plugin' ? 'reload' : 'setup')
 
 /** One line in the chat, for the person alone, once per session and version. */
 export function tellUpdate($: $): void {
@@ -77,8 +77,8 @@ export function tellUpdate($: $): void {
 }
 
 /** One line in the chat, once per session, when this session's plugin is older than the helper (D73): only the person can reload it. */
-export function tellOld($: $, problem: string): void {
-  if (!session.isInteractive || problem !== PLUGIN_OLD || oldShown) return
+export function tellOld($: $, problem: Problem): void {
+  if (!session.isInteractive || problem !== 'reload' || oldShown) return
   oldShown = true
   $.ui.log(OLD_TIP)
 }
@@ -86,17 +86,19 @@ export function tellOld($: $, problem: string): void {
 /** The secrets and grants as the helper has them now, after checking that it is signed (once; again after a failure). The protocol is compared each time: `setup` can replace the helper while a session runs (D73). */
 export async function listing($: $): Promise<Live> {
   const problem = helperVerified ? undefined : await helperProblem($)
-  if (problem !== undefined) return { ok: false, text: problem }
+  if (problem !== undefined) return { ok: false, problem }
   const a = await call($, { op: 'list' })
   if (!a.ok) {
-    // Whatever the reason, the next call asks who the helper is: a newer one may refuse a request of this plugin.
     helperVerified = false
-    return { ok: false, text: HELPER_SETUP }
+    // It lists without the person, so no answer in time is no helper.
+    if (isDown(a) || a.error === 'timeout') return { ok: false, problem: 'setup' }
+    // A newer helper may refuse a request of this plugin: ask who it is, before its own sentence is passed on.
+    return { ok: false, problem: (await helperProblem($)) ?? { said: a.message } }
   }
   const old = tooOld(a)
   if (old !== undefined) {
     helperVerified = false
-    return { ok: false, text: oldText(old) }
+    return { ok: false, problem: sideToMend(old) }
   }
   update = updateOf(a)
   const l = listingOf(a)

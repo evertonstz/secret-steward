@@ -11,9 +11,9 @@ use serde_json::Value;
 use steward_core::{Code, Fail};
 
 use crate::{
-    agent::{VERSION, socket_path},
+    agent::socket_path,
     host::Host,
-    wire::{Body, Line, Message},
+    wire::{Body, Line},
 };
 
 const START: Duration = Duration::from_secs(5);
@@ -30,7 +30,8 @@ pub fn stopped(_: std::io::Error) -> Fail {
     Fail::internal("The helper's background program stopped without an answer.")
 }
 
-/// Never sends anything to a program that is not this one.
+/// Never sends anything to a program that is not this one. So no message carries a version: after an
+/// update an earlier agent runs from a file that is gone, and this side refuses it before it sends a byte.
 fn connect(host: &dyn Host) -> Option<Result<UnixStream, Fail>> {
     let stream = UnixStream::connect(socket_path(&host.data_dir())).ok()?;
     Some(if host.peer(&stream).is_some() {
@@ -69,29 +70,22 @@ fn line(host: &dyn Host) -> Result<Line, Fail> {
     Err(unavailable("it did not start"))
 }
 
-/// Sends one message and reads the first answer. An agent of another version is replaced.
-pub fn ask(host: &dyn Host, body: Body) -> Result<(Value, Line), Fail> {
+/// Sends one message and reads the first answer.
+pub fn ask(host: &dyn Host, body: &Body) -> Result<(Value, Line), Fail> {
     if !host.is_signed() {
         return Err(Fail::new(
             Code::Unsigned,
             "The helper is not signed. Run: secret-steward setup",
         ));
     }
-    let message = Message {
-        version: VERSION.to_owned(),
-        body,
-    };
     for _ in 0..3 {
         let mut line = line(host)?;
-        if line.send(&message).is_err() {
-            thread::sleep(Duration::from_millis(50));
-            continue;
+        if line.send(body).is_ok() {
+            let answer = line.receive().map_err(stopped)?;
+            return Ok((answer, line));
         }
-        match line.receive::<Value>() {
-            Ok(v) if v["restart"] == true => thread::sleep(Duration::from_millis(100)),
-            Ok(v) => return Ok((v, line)),
-            Err(e) => return Err(stopped(e)),
-        }
+        // An agent that was just ending. The next try starts another.
+        thread::sleep(Duration::from_millis(50));
     }
-    Err(unavailable("it keeps restarting"))
+    Err(unavailable("it keeps stopping"))
 }

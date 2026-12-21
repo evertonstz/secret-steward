@@ -12,7 +12,7 @@ use steward_check::{
     job::{Job, Read, Reply, Request},
 };
 use steward_core::{
-    model::Session,
+    model::{CheckersView, Grant, Session, View},
     plug::{Clock, Random, StoreError},
     service::Ports,
 };
@@ -22,7 +22,7 @@ use steward_store::KeychainStore;
 use crate::{
     host::{Host, Peer},
     looking::{SealedLog, ask_program},
-    setup::checker,
+    setup,
 };
 
 #[derive(Debug)]
@@ -72,7 +72,6 @@ impl Host for MacHost {
     fn peer(&self, socket: &UnixStream) -> Option<Peer> {
         let pid = steward_mac::trusted_peer(socket)?;
         Some(Peer {
-            pid,
             session: steward_mac::session_of(pid),
         })
     }
@@ -87,11 +86,15 @@ impl Host for MacHost {
 
     fn check(&self, job: &Job) -> Result<Reply, String> {
         let request = Request::Ask(Box::new(job.clone()));
-        ask_program(&checker(), &self.data_dir(), &request)
+        ask_program(&setup::checker(), &self.data_dir(), &request)
     }
 
     fn plan(&self, of: &Read) -> Result<Vec<Planned>, String> {
-        ask_program(&checker(), &self.data_dir(), &Request::Plan(of.clone()))
+        ask_program(
+            &setup::checker(),
+            &self.data_dir(),
+            &Request::Plan(of.clone()),
+        )
     }
 
     fn store_exists(&self) -> bool {
@@ -112,7 +115,7 @@ impl Host for MacHost {
     }
 
     fn installed(&self) -> Command {
-        Command::new(format!("{}/bin/secret-steward", crate::setup::INSTALLED))
+        Command::new(setup::program())
     }
 
     fn downloaded(&self) -> Vec<PathBuf> {
@@ -125,8 +128,16 @@ impl Host for MacHost {
             .into()
     }
 
-    fn show_secrets(&self, state: &str, opens: bool, act: fn(String)) -> bool {
-        steward_mac::show_secrets(state, opens, act)
+    fn show_secrets(
+        &self,
+        secrets: &[View],
+        grants: &[Grant],
+        checkers: &CheckersView,
+        why: Option<&str>,
+        opens: bool,
+        act: fn(String),
+    ) -> bool {
+        steward_mac::show_secrets(secrets, grants, checkers, why, opens, act)
     }
 
     fn is_showing_secrets(&self) -> bool {

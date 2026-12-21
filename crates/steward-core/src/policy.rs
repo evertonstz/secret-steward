@@ -2,7 +2,7 @@
 
 use crate::{
     Fail,
-    model::{Grant, GrantKind, Meta, RuleKind, Workspace},
+    model::{Grant, GrantKind, Meta, Rule, RuleKind, Workspace},
     request::is_hidden,
 };
 
@@ -83,60 +83,40 @@ pub fn reaches(grant: &Grant, ws: &Workspace) -> bool {
 
 /// A secret is usable where it was added, and where a grant of its own reaches (D5, D6).
 pub fn is_usable(secret: &Meta, grants: &[Grant], ws: &Workspace) -> bool {
-    covers(&secret.home, &ws.root)
-        || grants
-            .iter()
-            .any(|g| g.name == secret.name && reaches(g, ws))
+    reach_now(secret, grants, ws, None).is_some()
 }
 
-/// The ways `new` protects less than `old`, each as a phrase for the window. Empty: the change is only stricter or neutral.
-pub fn loosened(old: &Meta, new: &Meta) -> Vec<String> {
-    let mut out = Vec::new();
-    if new.level < old.level {
-        out.push(format!(
-            "Protection goes from \"{}\" to \"{}\".",
-            old.level.words(),
-            new.level.words()
-        ));
-    }
-    for rule in &old.rules {
-        match new.rules.iter().find(|r| r.id == rule.id) {
-            None => out.push(format!("Rule {} is deleted: \"{}\"", rule.id, rule.text)),
-            Some(r) if r.text != rule.text => out.push(format!(
-                "Rule {} changes from \"{}\" to \"{}\"",
-                rule.id, rule.text, r.text
-            )),
-            Some(r) if rule.kind == RuleKind::Block && r.kind == RuleKind::Ask => {
-                out.push(format!(
-                    "Rule {} asks instead of refusing: \"{}\"",
-                    rule.id, rule.text
-                ));
-            }
-            Some(_) => {}
-        }
-    }
-    if !old.programs.is_empty() {
-        if new.programs.is_empty() {
-            out.push(format!(
-                "Any program may use it, not only {}.",
-                old.programs.join(", ")
-            ));
-        } else {
-            let added: Vec<&str> = new
-                .programs
+/// The reach that lets a secret work in a workspace already: the one named by `only`, or any. `None`: it has to be asked.
+pub fn reach_now(
+    secret: &Meta,
+    grants: &[Grant],
+    ws: &Workspace,
+    only: Option<GrantKind>,
+) -> Option<GrantKind> {
+    let has = |kind| {
+        (kind == GrantKind::Path && covers(&secret.home, &ws.root))
+            || grants
                 .iter()
-                .filter(|p| !old.programs.contains(p))
-                .map(String::as_str)
-                .collect();
-            if !added.is_empty() {
-                out.push(format!(
-                    "These programs may use it too: {}.",
-                    added.join(", ")
-                ));
-            }
-        }
-    }
-    out
+                .any(|g| g.name == secret.name && g.kind == kind && reaches(g, ws))
+    };
+    [GrantKind::Path, GrantKind::Repo]
+        .into_iter()
+        .find(|k| only.is_none_or(|o| o == *k) && has(*k))
+}
+
+/// Whether `new` protects less than `old` in any way.
+pub fn is_looser(old: &Meta, new: &Meta) -> bool {
+    let is_kept = |rule: &Rule| {
+        new.rules.iter().any(|r| {
+            // No operation changes the words of a rule. One that did could take the limit out of it.
+            r.id == rule.id
+                && r.text == rule.text
+                && (rule.kind == RuleKind::Ask || r.kind == RuleKind::Block)
+        })
+    };
+    let widens = !old.programs.is_empty()
+        && (new.programs.is_empty() || new.programs.iter().any(|p| !old.programs.contains(p)));
+    new.level < old.level || !old.rules.iter().all(is_kept) || widens
 }
 
 fn one_line(what: &str, text: &str, max: usize) -> Result<(), Fail> {
@@ -197,15 +177,62 @@ fn check_name(name: &str, base: &str) -> Result<(), Fail> {
     }
 }
 
-/// A new text may not hide anything. One that was stored before this was checked stays as it is, or the secret could not
-/// be changed any more: it is shown with its hidden characters visible.
-fn hides_nothing(what: &str, text: &str, stored: bool) -> Result<(), Fail> {
-    if !stored && text.chars().any(is_hidden) {
+/// Common shapes of a credential, and any unbroken run that no sentence holds. A few fixed
+/// shapes, so the core takes no regex engine for them (D102).
+fn looks_like_a_value(text: &str) -> bool {
+    let has = |start: &str, least: usize, is_part: fn(char) -> bool| {
+        text.match_indices(start).any(|(at, _)| {
+            text[at + start.len()..]
+                .chars()
+                .take_while(|c| is_part(*c))
+                .count()
+                >= least
+        })
+    };
+    let is_letter = |c: char| c.is_ascii_alphanumeric();
+    ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
+        .iter()
+        .any(|s| has(s, 16, is_letter))
+        || has("sk-", 16, |c| {
+            c.is_ascii_alphanumeric() || c == '_' || c == '-'
+        })
+        || has("AKIA", 12, |c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        || text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "+/_-".contains(c)))
+            .any(|run| run.len() >= 32)
+}
+
+/// A new text hides nothing, and a sentence holds no value. One that was stored before this was checked stays as it is, or
+/// the secret could not be changed any more: it is shown with its hidden characters visible.
+fn check_words(what: &str, text: &str, is_stored: bool) -> Result<(), Fail> {
+    if is_stored {
+        return Ok(());
+    }
+    if text.chars().any(is_hidden) {
         return Err(Fail::invalid(format!(
             "The {what} holds hidden characters, or blanks other than a space."
         )));
     }
+    if looks_like_a_value(text) {
+        return Err(Fail::invalid(format!(
+            "The {what} looks like it holds a secret value, or has a word of 32 or more characters. Leave any value out."
+        )));
+    }
     Ok(())
+}
+
+/// A bare name, or an absolute path without `..` and without blanks.
+fn is_program(text: &str) -> bool {
+    if text.starts_with('/') {
+        return !text.ends_with('/')
+            && !climbs(text)
+            && !text.contains(' ')
+            && !text.chars().any(is_hidden);
+    }
+    text.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
 }
 
 /// `old`: the secret as it is stored, when this is a change.
@@ -213,7 +240,7 @@ pub fn check(meta: &Meta, old: Option<&Meta>) -> Result<(), Fail> {
     check_name(&meta.name, &meta.base)?;
     one_line("description", &meta.description, DESCRIPTION_MAX)?;
     let is_old = old.is_some_and(|o| o.description == meta.description);
-    hides_nothing("description", &meta.description, is_old)?;
+    check_words("description", &meta.description, is_old)?;
     if old.is_none() {
         check_folder(&meta.home)?;
     }
@@ -225,7 +252,7 @@ pub fn check(meta: &Meta, old: Option<&Meta>) -> Result<(), Fail> {
     for r in &meta.rules {
         one_line("rule", &r.text, RULE_MAX)?;
         let is_old = old.is_some_and(|o| o.rules.iter().any(|x| x.text == r.text));
-        hides_nothing("rule", &r.text, is_old)?;
+        check_words("rule", &r.text, is_old)?;
     }
     if meta.programs.len() > PROGRAMS_MAX {
         return Err(Fail::invalid(format!(
@@ -235,10 +262,9 @@ pub fn check(meta: &Meta, old: Option<&Meta>) -> Result<(), Fail> {
     for p in &meta.programs {
         one_line("program", p, PROGRAM_MAX)?;
         let is_old = old.is_some_and(|o| o.programs.contains(p));
-        hides_nothing("program", p, is_old)?;
-        if p.trim() != p || (p.contains('/') && !p.starts_with('/')) {
+        if !is_old && !is_program(p) {
             return Err(Fail::invalid(
-                "A program is a bare name such as psql, or an absolute path.",
+                "A program is a bare name such as psql, or an absolute path without spaces.",
             ));
         }
     }
@@ -261,7 +287,7 @@ pub fn check_value(value: &[u8]) -> Result<(), Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Level, Rule, Who};
+    use crate::model::{Level, Who};
 
     fn meta() -> Meta {
         let rule = |id, kind| Rule {
@@ -327,14 +353,14 @@ mod tests {
     type Edit = fn(&mut Meta);
 
     #[test]
-    fn looser_changes_are_named() {
-        let cases: [(Edit, usize); 12] = [
-            (|m| m.level = Level::Open, 1),
-            (|m| m.level = Level::Always, 0),
-            (|m| m.rules.clear(), 2),
-            (|m| m.rules[0].kind = RuleKind::Ask, 1),
-            (|m| m.rules[1].kind = RuleKind::Block, 0),
-            (|m| m.rules[0].text = "x".into(), 1),
+    fn what_protects_less_is_looser() {
+        let cases: [(Edit, bool); 12] = [
+            (|m| m.level = Level::Open, true),
+            (|m| m.level = Level::Always, false),
+            (|m| m.rules.clear(), true),
+            (|m| m.rules[0].kind = RuleKind::Ask, true),
+            (|m| m.rules[1].kind = RuleKind::Block, false),
+            (|m| m.rules[0].text = "x".into(), true),
             (
                 |m| {
                     m.rules.push(Rule {
@@ -345,23 +371,23 @@ mod tests {
                         at: 0,
                     });
                 },
-                0,
+                false,
             ),
-            (|m| m.programs.clear(), 1),
-            (|m| m.programs.push("sh".into()), 1),
-            (|m| m.programs = vec!["curl".into()], 1),
-            (|m| m.description = "x".into(), 0),
-            (|_| {}, 0),
+            (|m| m.programs.clear(), true),
+            (|m| m.programs.push("sh".into()), true),
+            (|m| m.programs = vec!["curl".into()], true),
+            (|m| m.description = "x".into(), false),
+            (|_| {}, false),
         ];
-        for (i, (edit, n)) in cases.into_iter().enumerate() {
+        for (i, (edit, looser)) in cases.into_iter().enumerate() {
             let mut new = meta();
             edit(&mut new);
-            assert_eq!(loosened(&meta(), &new).len(), n, "case {i}");
+            assert_eq!(is_looser(&meta(), &new), looser, "case {i}");
         }
         let mut free = meta();
         free.programs.clear();
         assert!(
-            loosened(&free, &meta()).is_empty(),
+            !is_looser(&free, &meta()),
             "a first program list is stricter"
         );
     }
@@ -394,8 +420,94 @@ mod tests {
             edit(&mut m);
             assert!(check(&m, None).is_err(), "case {i}");
         }
-        assert!(check_value(b"").is_err());
-        assert!(check_value(b"a\0b").is_err());
         assert!(check_value("pässword".as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_refused_value_is_not_in_the_error() {
+        const FAKE: &str = "made-up-value";
+        let long = FAKE.repeat(VALUE_MAX / FAKE.len() + 1);
+        for bad in [
+            b"".to_vec(),
+            format!("{FAKE}\0").into_bytes(),
+            [FAKE.as_bytes(), &[0xff]].concat(),
+            long.into_bytes(),
+        ] {
+            let fail = check_value(&bad).unwrap_err();
+            assert!(!fail.message.contains("made-up"), "{}", fail.message);
+        }
+    }
+
+    #[test]
+    fn a_text_that_looks_like_a_value_is_refused_unless_it_is_stored() {
+        let hex = "0123456789abcdef".repeat(2);
+        for bad in [
+            "ghp_0123456789abcdef".to_owned(),
+            "x (gho_0123456789ABCDEF)".to_owned(),
+            "sk-made_up-0123456789".to_owned(),
+            "AKIA0123456789AB".to_owned(),
+            format!("key {hex}."),
+        ] {
+            for of_rule in [false, true] {
+                let mut m = meta();
+                if of_rule {
+                    m.rules[0].text.clone_from(&bad);
+                } else {
+                    m.description.clone_from(&bad);
+                }
+                let fail = check(&m, None).expect_err(&bad);
+                assert!(!fail.message.contains(&bad), "{}", fail.message);
+                assert!(check(&m, Some(&m)).is_ok(), "a stored one stays: {bad}");
+            }
+        }
+        for ok in [
+            "ghp_0123456789abcde",
+            "ghx_0123456789abcdef",
+            "sk-0123456789abcde",
+            "AKIA0123456789A",
+            &hex[1..],
+            "GitHub token with repo scope for the plugins-monorepo",
+        ] {
+            let mut m = meta();
+            m.description = ok.into();
+            assert!(check(&m, None).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_program_is_a_bare_name_or_an_absolute_path() {
+        for bad in [
+            "",
+            "./psql",
+            "-psql",
+            "a b",
+            "a;b",
+            "$x",
+            "caf\u{e9}",
+            "/",
+            "/opt/bin/",
+            "/opt/my app/x",
+            "/opt/../x",
+            "/opt/\u{200b}x",
+        ] {
+            let mut m = meta();
+            m.programs = vec![bad.into()];
+            assert!(check(&m, None).is_err(), "{bad:?}");
+            assert!(
+                bad.is_empty() || check(&m, Some(&m)).is_ok(),
+                "stored: {bad:?}"
+            );
+        }
+        for ok in [
+            "psql",
+            "g++",
+            "python3.12",
+            "/opt/bin/x",
+            "/opt/caf\u{e9}/x",
+        ] {
+            let mut m = meta();
+            m.programs = vec![ok.into()];
+            assert!(check(&m, None).is_ok(), "{ok:?}");
+        }
     }
 }

@@ -155,12 +155,6 @@ pub enum Body {
     Run(RunMessage),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Message {
-    pub version: String,
-    pub body: Body,
-}
-
 /// What may run, with the values. Only ever sent to this same signed program.
 #[derive(Serialize, Deserialize)]
 pub struct Allowed {
@@ -169,6 +163,8 @@ pub struct Allowed {
     pub program: Option<String>,
     /// Name and base64 value. The text is wiped when it is dropped, like the value it encodes.
     pub values: Vec<(String, zeroize::Zeroizing<String>)>,
+    /// For Claude, beside the command's own output.
+    pub note: Option<String>,
 }
 
 impl std::fmt::Debug for Allowed {
@@ -190,6 +186,14 @@ pub fn no(fail: &Fail) -> Value {
         o.insert("ok".into(), false.into());
     }
     v
+}
+
+/// A no as the person reads it, in a terminal or a window. The core words them for Claude, who reads most of them.
+pub fn to_person(mut fail: Fail) -> Fail {
+    if let Some(rest) = fail.message.strip_prefix("The person ") {
+        fail.message = format!("You {rest}");
+    }
+    fail
 }
 
 fn send(to: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
@@ -223,6 +227,7 @@ mod tests {
             command: "x".into(),
             program: None,
             values: vec![("K_a1b2c3".into(), Zeroizing::new("dmFsdWU=".into()))],
+            note: None,
         };
         wiped(&allowed.values[0].1);
         let line = serde_json::to_string(&allowed).unwrap();

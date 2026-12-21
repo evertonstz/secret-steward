@@ -1,12 +1,11 @@
 // `/secret`: the person's command. The helper asks about every change in its own window.
 import type { Delta } from './lib/changes.js'
 import { HELP, parseCommand, showSetting } from './lib/command.js'
-import { checkDescription } from './lib/describe.js'
 import { checkersOf, type Request } from './lib/helper.js'
 import { listText } from './lib/list.js'
 import { grantReaches, isUsable, type Who } from './lib/registry.js'
-import { LEVEL_WORDS, ruleLines } from './lib/rules.js'
-import { checkersText, LOG_TEXT, unknownSecret } from './lib/text.js'
+import { LEVEL_WORDS } from './lib/rules.js'
+import { checkersText, LOG_TEXT, problemText, unknownSecret } from './lib/text.js'
 import { type $, logQuietly, message } from './engine.js'
 import { addSecret, allowHere, change, changeRule, type RuleChange } from './secrets.js'
 import { call, currentWorkspace, failureText, listing } from './steward.js'
@@ -50,7 +49,7 @@ async function runSecretCommand($: $, args: string, fromPerson: boolean): Promis
     case 'window': {
       if (!fromPerson) return HELP
       const a = await call($, { op: 'window' })
-      return a.ok ? 'Your secrets are open in a window.' : failureText(a)
+      return a.ok ? 'Your secrets are open in a window.' : failureText(a, who)
     }
     case 'allow': {
       if (!fromPerson) return ONLY_PERSON
@@ -82,7 +81,7 @@ async function runSecretCommand($: $, args: string, fromPerson: boolean): Promis
     }
   }
   const l = await listing($)
-  if (!l.ok) return l.text
+  if (!l.ok) return problemText(l.problem, who)
   const ws = await currentWorkspace($)
   const unknown = (name: string) => unknownSecret(name, who)
   const done = (r: { ok: true } | { ok: false; text: string }, delta: Delta, text: string): Promise<string> | string => (r.ok ? tell($, l.secrets, delta, text, fromPerson) : r.text)
@@ -104,10 +103,6 @@ async function runSecretCommand($: $, args: string, fromPerson: boolean): Promis
   switch (cmd.kind) {
     case 'show':
       return showSetting(s, cmd.what)
-    case 'rules': {
-      const lines = ruleLines(s, '')
-      return lines.length === 0 ? `${s.name} has no rules. To add one: /secret rule add ${s.name} block|ask <text>` : [`Rules of ${s.name}:`, ...lines].join('\n')
-    }
     case 'rule-add': {
       const r = await changeRule($, s, { op: 'add', kind: cmd.rule, text: cmd.text }, who)
       return r.ok ? done(r, r.delta, `Added a ${cmd.rule} rule to ${s.name}.`) : r.text
@@ -129,9 +124,8 @@ async function runSecretCommand($: $, args: string, fromPerson: boolean): Promis
       return done(r, { kind: 'updated', name: s.name, description: false, value: false, programs: cmd.programs }, cmd.programs.length === 0 ? `${s.name} may be used with any program.` : `${s.name} may be used only with ${cmd.programs.join(', ')}.`)
     }
     case 'edit': {
-      const checked = checkDescription(cmd.description)
-      if ('error' in checked) return checked.error
-      const r = await change($, { op: 'edit', name: s.name, by: who, description: checked.text }, who)
+      if (cmd.description === s.description) return `${s.name} already has that description.`
+      const r = await change($, { op: 'edit', name: s.name, by: who, description: cmd.description }, who)
       return done(r, { kind: 'updated', name: s.name, description: true, value: false }, `Updated the description of ${s.name}.`)
     }
     case 'set': {
@@ -139,6 +133,12 @@ async function runSecretCommand($: $, args: string, fromPerson: boolean): Promis
       return done(r, { kind: 'updated', name: s.name, description: false, value: true }, `Stored a new value for ${s.name}.`)
     }
     case 'grant': {
+      const everywhere = l.grants.some(g => g.name === s.name && g.kind === 'repo' && g.key === ws.mainRoot)
+      if (cmd.repo && everywhere) return `${s.name} is already allowed in all worktrees of ${ws.mainRoot}.`
+      // All worktrees is more than this folder, so that one is asked for also when the secret works here.
+      if (isUsable(s, l.grants, ws) && (!cmd.repo || ws.mainRoot === null)) {
+        return `${s.name} already works in this folder, so there is nothing to allow.${ws.mainRoot === null || everywhere ? '' : ` To allow it in all worktrees of ${ws.mainRoot}: /secret grant ${s.name} repo`}`
+      }
       const r = await allowHere($, s.name, who, cmd.repo ? 'repo' : undefined)
       if (!r.ok) return r.text
       return done(r, { kind: 'granted', name: s.name }, `${s.name} is now allowed in ${r.kind === 'repo' ? `all worktrees of ${ws.mainRoot}` : ws.root}.`)

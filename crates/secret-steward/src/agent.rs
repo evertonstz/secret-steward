@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use steward_core::{
     Code, Fail,
     model::{Grant, View},
-    service::{Edit, NewSecret, RunAsk, Service},
+    service::{Edit, Edited, NewSecret, RunAsk, Service},
 };
 use zeroize::Zeroizing;
 
@@ -29,7 +29,7 @@ use crate::{
     host::{Host, Peer},
     looking::{Looking, fingerprint},
     update,
-    wire::{self, Allowed, Body, Call, Line, Message, PROTOCOL, RunMessage},
+    wire::{self, Allowed, Body, Call, Line, PROTOCOL, RunMessage},
     workspace,
 };
 
@@ -79,15 +79,12 @@ fn pressed(request: String) {
             Ok(Call::Log | Call::RunOnce | Call::Window) | Err(_) => {
                 Err(Fail::invalid("The window asked for something unknown."))
             }
-            Ok(call) => agent.call(
-                call,
-                Peer {
-                    pid: std::process::id(),
-                    session: None,
-                },
-            ),
+            Ok(call) => agent.call(call, Peer { session: None }),
         };
-        let why = done.err().filter(|f| f.code != Code::Declined);
+        let why = done
+            .err()
+            .filter(|f| f.code != Code::Declined)
+            .map(wire::to_person);
         let _ = agent.show(false, why.as_ref().map(|f| f.message.as_str()));
     });
 }
@@ -221,14 +218,10 @@ impl Agent {
         let Ok(mut line) = Line::new(stream) else {
             return;
         };
-        let Ok(message) = line.receive::<Message>() else {
+        let Ok(body) = line.receive::<Body>() else {
             return;
         };
-        if message.version != VERSION {
-            let _ = line.send(&json!({ "restart": true }));
-            quit(&socket_path(&self.host.data_dir()));
-        }
-        match message.body {
+        match body {
             Body::Run(run) => {
                 let _ = match self.run(run, peer) {
                     Ok(allowed) => line
@@ -276,14 +269,16 @@ impl Agent {
             command: run.command,
             program: run.plain.map(|p| p.program),
             values,
+            note: self.looking.take_advice(peer.session).map(str::to_owned),
         })
     }
 
     /// Shows the window with the secrets as they are now. `why`: why the last change was not made.
     fn show(&self, opens: bool, why: Option<&str>) -> Result<(), Fail> {
         let (secrets, grants) = self.listed()?;
-        let state = json!({ "secrets": secrets, "grants": grants, "checkers": self.service.checkers_view()?, "message": why });
-        if self.host.show_secrets(&state.to_string(), opens, pressed) {
+        let checkers = self.service.checkers_view(fingerprint)?;
+        let host = self.host.as_ref();
+        if host.show_secrets(&secrets, &grants, &checkers, why, opens, pressed) {
             Ok(())
         } else {
             Err(Fail::new(Code::Unavailable, "No window can be shown now."))
@@ -299,6 +294,8 @@ impl Agent {
     fn call(&self, call: Call, peer: Peer) -> Result<Value, Fail> {
         let s = &self.service;
         let secret = |view| json!({ "secret": view });
+        let edited = |e: Edited| json!({ "secret": e.secret, "changed": e.changed });
+        let checkers = || Ok::<_, Fail>(json!({ "checkers": s.checkers_view(fingerprint)? }));
         Ok(match call {
             Call::Status => local_status(self.host.as_ref()),
             Call::List => {
@@ -333,7 +330,7 @@ impl Agent {
                 level,
                 programs,
                 new_value,
-            } => secret(s.edit(
+            } => edited(s.edit(
                 &name,
                 by,
                 Edit {
@@ -352,7 +349,7 @@ impl Agent {
                 let (view, id) = s.rule_add(&name, by, kind, &text)?;
                 json!({ "secret": view, "id": id })
             }
-            Call::RuleKind { name, by, id, kind } => secret(s.rule_kind(&name, by, id, kind)?),
+            Call::RuleKind { name, by, id, kind } => edited(s.rule_kind(&name, by, id, kind)?),
             Call::RuleRemove { name, by, id } => secret(s.rule_remove(&name, by, id)?),
             Call::Allow {
                 name,
@@ -362,8 +359,8 @@ impl Agent {
             } => {
                 let folder = workspace.root.clone();
                 let workspace = workspace::checked(workspace, &folder)?;
-                let (view, kind) = s.allow(&name, by, &workspace, only)?;
-                json!({ "secret": view, "kind": kind })
+                let (e, kind) = s.allow(&name, by, &workspace, only)?;
+                json!({ "secret": e.secret, "changed": e.changed, "kind": kind })
             }
             Call::StopAllowing {
                 name,
@@ -383,20 +380,26 @@ impl Agent {
                 s.run_once(peer.session)?;
                 json!({})
             }
-            Call::Checkers => json!({ "checkers": s.checkers_view()? }),
-            Call::JevKey => json!({ "checkers": s.set_jev_key()? }),
+            Call::Checkers => checkers()?,
+            Call::JevKey => {
+                s.set_jev_key()?;
+                checkers()?
+            }
             Call::CheckerAdd { name, path } => {
-                json!({ "checkers": s.add_checker(&name, &path)? })
+                s.add_checker(&name, &path)?;
+                checkers()?
             }
             Call::CheckerTrust { name } => {
-                json!({ "checkers": s.trust_checker(&name, fingerprint)? })
+                let changed = s.trust_checker(&name, fingerprint)?;
+                json!({ "checkers": s.checkers_view(fingerprint)?, "changed": changed })
             }
             Call::CheckerRemove { name } => {
-                json!({ "checkers": s.remove_checker(&name)? })
+                s.remove_checker(&name)?;
+                checkers()?
             }
             Call::Log => json!({ "log": s.read_log(peer.session)? }),
-            Call::LockAdd { name, lock } => secret(s.set_lock(&name, &lock, true)?),
-            Call::LockRemove { name, lock } => secret(s.set_lock(&name, &lock, false)?),
+            Call::LockAdd { name, lock } => edited(s.set_lock(&name, &lock, true)?),
+            Call::LockRemove { name, lock } => edited(s.set_lock(&name, &lock, false)?),
         })
     }
 }

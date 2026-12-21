@@ -1549,7 +1549,6 @@ dependencies = [
 name = "steward-run"
 version = "0.7.0"
 dependencies = [
- "proptest",
  "steward-core",
  "tempfile",
  "thiserror",

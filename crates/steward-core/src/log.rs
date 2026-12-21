@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 pub const ENTRIES_MAX: usize = 200;
 const COMMAND_MAX: usize = 2000;
+/// Stands for a command that could hold the value of a locked secret.
+pub const NOT_KEPT: &str = "[command not kept: a secret was locked, so a value typed into the command could not be hidden]";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

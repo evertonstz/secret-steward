@@ -30,6 +30,8 @@ export type FakeHelper = {
   asked: Req[]
   /** The person's answer to the next window, then yes again. */
   answer: 'yes' | ErrorCode | { words: string }
+  /** Why it cannot list, though it is signed and runs. */
+  listFails?: string
   /** What the person picked in the next window. */
   picks: { level?: Level; rules?: number[]; kind?: 'path' | 'repo' }
 }
@@ -44,7 +46,10 @@ export type World = {
   checked: string[]
   /** The engine's verdict for a command; `allow` when it says nothing. */
   engineOf?: (command: string) => 'allow' | 'ask' | 'deny'
+  /** The engine refuses the wrapped command itself. */
   bashDeny?: string
+  /** The folder of the session; `/cd` moves it. */
+  root: string
   env: Record<string, string>
   appended: unknown[]
   appendFail: boolean
@@ -58,15 +63,26 @@ export type World = {
   now: number
 }
 
-export const secret = (name: string, description: string, over: Partial<Secret> = {}): Secret => ({ name, base: name.slice(0, -7), description, home: ROOT, createdAt: 1, by: 'person', describedBy: 'person', level: 'open', rules: [], programs: [], locks: ['mac'], ...over })
+export const secret = (name: string, description: string, over: Partial<Secret> = {}): Secret => ({ name, description, home: ROOT, by: 'person', level: 'open', rules: [], programs: [], ...over })
 
 const RANK: Record<Level, number> = { open: 0, session: 1, always: 2 }
 const stdoutOf = (value: unknown) => ({ exitCode: 0, stdout: JSON.stringify(value), stderr: '', isStdoutTruncated: false, isStderrTruncated: false })
+
+/** What the real one refuses before a window opens, in short: `check` in crates/steward-core/src/policy.rs. */
+function refusedText(req: Req): string | undefined {
+  const rules = (req['rules'] as { text: string }[] | undefined) ?? []
+  const texts = [req['description'], req['text'], ...rules.map(r => r.text)].filter(t => t !== undefined).map(String)
+  if (texts.some(t => t.trim() === '')) return 'The text is empty.'
+  if (texts.some(t => /[A-Za-z0-9]{32}/.test(t))) return 'The text looks like it holds a secret value.'
+  if (((req['programs'] as string[] | undefined) ?? []).some(p => p.includes(' '))) return 'A program is a bare name such as psql, or an absolute path.'
+  return undefined
+}
 
 function answerOf(h: FakeHelper, req: Req): unknown {
   const no = (error: ErrorCode, message = `The helper says ${error}.`) => ({ ok: false, error, message })
   if (req.op === 'status') return { ok: true, version: '0.1.0', protocol: h.protocol, signed: h.mode !== 'unsigned', update: h.update }
   if (h.mode === 'unsigned') return no('unsigned')
+  if (req.op === 'list' && h.listFails !== undefined) return no('internal', h.listFails)
   if (req.op === 'list') return { ok: true, protocol: h.protocol, secrets: h.secrets, grants: h.grants, update: h.update }
   if (req.op === 'window') return { ok: true }
   if (req.op === 'checkers') return { ok: true, checkers: h.checkers }
@@ -83,6 +99,8 @@ function answerOf(h: FakeHelper, req: Req): unknown {
     const softens = req.op === 'rule_kind' && req['kind'] === 'ask'
     if (widens || softens || req.op === 'rule_remove' || (level !== undefined && RANK[level] < RANK[s.level])) return no('not_allowed')
   }
+  const wrong = refusedText(req)
+  if (wrong !== undefined) return no('invalid', wrong)
   h.asked.push(req)
   const { answer, picks } = h
   h.answer = 'yes'
@@ -99,9 +117,9 @@ function answerOf(h: FakeHelper, req: Req): unknown {
   const ws = req['workspace'] as { root: string; mainRoot: string | null }
   switch (req.op) {
     case 'add': {
-      const rules = (req['rules'] as { kind: Rule['kind']; text: string }[]).map((r, i) => ({ id: i + 1, kind: r.kind, text: r.text, by, at: 1 }) as Rule)
+      const rules = (req['rules'] as { kind: Rule['kind']; text: string }[]).map((r, i) => ({ id: i + 1, kind: r.kind, text: r.text }))
       const added = secret(`${String(req['base']).toUpperCase()}_n3w0n3`, String(req['description']), {
-        home: String(req['home']), by, describedBy: by, programs: req['programs'] as string[],
+        home: String(req['home']), by, programs: req['programs'] as string[],
         level: picks.level ?? (req['level'] as Level | undefined) ?? 'session', rules: rules.filter(r => picks.rules === undefined || picks.rules.includes(r.id)),
       })
       h.secrets = [...h.secrets, added]
@@ -109,11 +127,11 @@ function answerOf(h: FakeHelper, req: Req): unknown {
     }
     case 'edit': {
       const { description, level, programs } = req as { description?: string; level?: Level; programs?: string[] }
-      return set({ ...s!, ...(description === undefined ? {} : { description, describedBy: by }), ...(level === undefined ? {} : { level }), ...(programs === undefined ? {} : { programs }) })
+      return set({ ...s!, ...(description === undefined ? {} : { description }), ...(level === undefined ? {} : { level }), ...(programs === undefined ? {} : { programs }) })
     }
     case 'rule_add': {
       const id = s!.rules.reduce((m, r) => Math.max(m, r.id), 0) + 1
-      return { ...set({ ...s!, rules: [...s!.rules, { id, kind: req['kind'] as Rule['kind'], text: String(req['text']), by, at: 1 }] }), id }
+      return { ...set({ ...s!, rules: [...s!.rules, { id, kind: req['kind'] as Rule['kind'], text: String(req['text']) }] }), id }
     }
     case 'rule_kind':
       return set({ ...s!, rules: s!.rules.map(r => (r.id === req['id'] ? { ...r, kind: req['kind'] as Rule['kind'] } : r)) })
@@ -121,7 +139,7 @@ function answerOf(h: FakeHelper, req: Req): unknown {
       return set({ ...s!, rules: s!.rules.filter(r => r.id !== req['id']) })
     case 'allow': {
       const kind = (req['only'] as 'path' | 'repo' | undefined) ?? picks.kind ?? 'path'
-      h.grants = [...h.grants, { name, key: kind === 'repo' ? ws.mainRoot! : ws.root, kind, at: 1 }]
+      h.grants = [...h.grants, { name, key: kind === 'repo' ? ws.mainRoot! : ws.root, kind }]
       return { ok: true, secret: s, kind }
     }
     case 'stop_allowing':
@@ -165,6 +183,7 @@ export function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; env?
     bash: [],
     monitors: [],
     checked: [],
+    root: ROOT,
     env: seed.env ?? {},
     appended: [], submitted: [],
     appendFail: false,
@@ -189,8 +208,8 @@ export function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; env?
     return { value: undefined }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('session.root', () => ({ value: ROOT }))
-  on('vcs.detect', () => ({ vcs: 'git', root: ROOT, mainRoot: MAIN, revision: null, branch: null, defaultBranch: null, remote: null }))
+  on('session.root', () => ({ value: w.root }))
+  on('vcs.detect', () => ({ vcs: 'git', root: w.root, mainRoot: MAIN, revision: null, branch: null, defaultBranch: null, remote: null }))
   on('tool.register', (_, e) => {
     w.tools.push(e.name)
     return { value: { tool: `mcp__secret-steward__${e.name}` } }
@@ -207,7 +226,6 @@ export function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; env?
     }
     return { text: e.text }
   })
-  on('classic.PreToolUse', () => ({}))
   // The bottom of the chain stands for the engine and its own permission rules.
   on('tool.check', (_, e) => {
     const command = String((e.input as { command?: unknown } | undefined)?.command)
@@ -237,7 +255,6 @@ export function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; env?
     if (h.mode === 'exit1') return { value: { ...stdoutOf(null), exitCode: 1, stdout: '', stderr: 'boom' } }
     return { value: stdoutOf(answerOf(h, req)) }
   })
-  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/data', CLAUDE_PLUGIN_ROOT: '/plugin' } }))
   return w
 }
 
@@ -250,7 +267,7 @@ type Engine = {
 const engine = ($: unknown) => $ as Engine
 let seq = 0
 
-export const start = ($: unknown) => engine($).session.start({ cwd: ROOT, surface: null, isInteractive: true } as never)
+export const start = ($: unknown, isInteractive = true) => engine($).session.start({ cwd: ROOT, surface: null, isInteractive } as never)
 export const bash = ($: unknown, command: string) => engine($).tool.call({ tool: 'Bash', command, tool_use_id: `b${(seq += 1)}` } as never)
 export const monitor = ($: unknown, command: string) => engine($).tool.call({ tool: 'Monitor', command, description: 'd', tool_use_id: `m${(seq += 1)}` } as never)
 export const check = ($: unknown, command: string, tool = 'Bash') => engine($).tool.check({ tool, input: { command }, tool_use_id: `c${(seq += 1)}` } as never)

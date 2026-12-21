@@ -33,10 +33,7 @@ struct Lines<W> {
 impl<W: Write> Lines<W> {
     fn draw(&mut self) -> io::Result<()> {
         let shown = self.count.min(STARS_MAX);
-        let (stars, indent) = (
-            "*".repeat(shown),
-            " ".repeat(self.label.len() - self.label.trim_start().len()),
-        );
+        let stars = "*".repeat(shown);
         let (color, count) = match self.count {
             0 => (DIM, "nothing typed yet".into()),
             1 => (GREEN, "1 character".into()),
@@ -50,7 +47,7 @@ impl<W: Write> Lines<W> {
         // Back up at the end, with the cursor behind the last star.
         write!(
             self.out,
-            "\r{BOLD}{}{PLAIN}{CYAN}{stars}{PLAIN}{CLEAR_REST}\n\r{indent}{color}{count}{PLAIN}{CLEAR_REST}{UP}\r\x1b[{}C",
+            "\r{BOLD}{}{PLAIN}{CYAN}{stars}{PLAIN}{CLEAR_REST}\n\r{color}{count}{PLAIN}{CLEAR_REST}{UP}\r\x1b[{}C",
             self.label,
             self.label.chars().count() + shown
         )
@@ -101,7 +98,7 @@ mod tests {
     /// Both lines as last drawn after these writes, with their colours.
     fn drawn(writes: &[&str], at_least: usize) -> (String, String) {
         let mut lines = Lines {
-            label: "  Value: ".into(),
+            label: "Value: ".into(),
             at_least,
             count: 0,
             out: Vec::new(),
@@ -133,15 +130,12 @@ mod tests {
 
     #[test]
     fn the_lines_follow_typing_and_deleting() {
-        let empty = lines("  Value: ", "  nothing typed yet");
-        assert_eq!(shown(&["*"]), lines("  Value: *", "  1 character"));
-        assert_eq!(
-            shown(&["*", "*", "*"]),
-            lines("  Value: ***", "  3 characters")
-        );
+        let empty = lines("Value: ", "nothing typed yet");
+        assert_eq!(shown(&["*"]), lines("Value: *", "1 character"));
+        assert_eq!(shown(&["*", "*", "*"]), lines("Value: ***", "3 characters"));
         assert_eq!(
             shown(&["*", "*", "\x08 \x08"]),
-            lines("  Value: *", "  1 character")
+            lines("Value: *", "1 character")
         );
         assert_eq!(shown(&["*", "*", "\x08 \x08\x08 \x08"]), empty);
         assert_eq!(shown(&["\x08 \x08"]), empty);
@@ -150,11 +144,11 @@ mod tests {
     #[test]
     fn a_long_value_stays_on_one_line_and_still_counts() {
         let long = vec!["*"; 180];
-        let full = format!("  Value: {}", "*".repeat(24));
-        assert_eq!(shown(&long), lines(&full, "  180 characters"));
+        let full = format!("Value: {}", "*".repeat(24));
+        assert_eq!(shown(&long), lines(&full, "180 characters"));
         let mut less = long;
         less.push("\x08 \x08");
-        assert_eq!(shown(&less), lines(&full, "  179 characters"));
+        assert_eq!(shown(&less), lines(&full, "179 characters"));
     }
 
     #[test]
@@ -162,8 +156,8 @@ mod tests {
         let count = |n: usize| drawn(&vec!["*"; n], 16).1;
         assert_eq!(
             count(15),
-            format!("  {YELLOW}15 characters, at least 16{PLAIN}")
+            format!("{YELLOW}15 characters, at least 16{PLAIN}")
         );
-        assert_eq!(count(16), format!("  {GREEN}16 characters{PLAIN}"));
+        assert_eq!(count(16), format!("{GREEN}16 characters{PLAIN}"));
     }
 }

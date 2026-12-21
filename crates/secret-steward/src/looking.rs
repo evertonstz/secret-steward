@@ -2,7 +2,7 @@
 //! their answers to `steward_check::decide`.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fs::{self, OpenOptions},
     io::{Read as _, Write as _},
     os::unix::fs::OpenOptionsExt as _,
@@ -19,7 +19,9 @@ use steward_check::{
     case::{Answer, Case, Topic},
     claude,
     decide::{Heard, Other, decide, needs_second_look, unread_notes},
-    files::{self, FILE_BYTES_MAX, FILES_MAX, Planned, Use, cut_file, is_source_path},
+    files::{
+        self, CHECKER_BYTES_MAX, FILE_BYTES_MAX, FILES_MAX, Planned, Use, cut_file, is_source_path,
+    },
     job::{Checker, Job, Read, Request},
 };
 use steward_core::{
@@ -40,6 +42,8 @@ const CACHE_MAX: usize = 200;
 #[derive(Debug, Default)]
 pub struct Looking {
     known: Mutex<VecDeque<(String, Looked)>>,
+    /// One note for each session. None: it was told.
+    advice: Mutex<HashMap<Session, Option<&'static str>>>,
 }
 
 struct Text {
@@ -48,7 +52,7 @@ struct Text {
 }
 
 /// A regular file of at most `max` bytes, and no link. Opening a pipe would wait for a writer.
-fn read_file(path: &Path, max: u64) -> Option<Vec<u8>> {
+pub fn read_file(path: &Path, max: u64) -> Option<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
@@ -103,7 +107,7 @@ fn read_scripts(plan: &[Planned]) -> BTreeMap<String, Text> {
 /// The fingerprint of an outside checker's file (D88).
 pub fn fingerprint(path: &str) -> Option<String> {
     let real = fs::canonicalize(path).ok()?;
-    read_file(&real, 200_000_000).map(|bytes| hex(&Sha256::digest(&bytes)))
+    read_file(&real, CHECKER_BYTES_MAX).map(|bytes| hex(&Sha256::digest(&bytes)))
 }
 
 /// What an answer holds for: the command, what its scripts say and how its secrets are guarded. A hash, because the
@@ -275,6 +279,9 @@ impl Looking {
         }) else {
             return nobody_looked("which scripts it runs could not be found.");
         };
+        if let (Some(s), Some(note)) = (session, files::ending_note(&plan)) {
+            self.advise(s, note);
+        }
         let texts = read_scripts(&plan);
         // Masked whole before the cut, or a value across the cut would leave its first part. A script stays out while a
         // secret is locked: a value of that secret could be in it.
@@ -316,6 +323,18 @@ impl Looking {
             self.remember(key, looked.clone());
         }
         looked
+    }
+
+    /// Keeps a note for a session that did not get it yet.
+    fn advise(&self, session: Session, note: &'static str) {
+        let mut advice = self.advice.lock().unwrap_or_else(PoisonError::into_inner);
+        advice.entry(session).or_insert(Some(note));
+    }
+
+    /// The note this session has not seen, once.
+    pub fn take_advice(&self, session: Option<Session>) -> Option<&'static str> {
+        let mut advice = self.advice.lock().unwrap_or_else(PoisonError::into_inner);
+        advice.get_mut(&session?)?.take()
     }
 
     fn known(&self, key: &str) -> Option<Looked> {

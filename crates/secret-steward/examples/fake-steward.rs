@@ -30,7 +30,7 @@ use steward_check::{
 };
 use steward_checker::plan::plan;
 use steward_core::{
-    model::{Data, Session},
+    model::{CheckersView, Data, Grant, Session, View},
     plug::{Answer, Approver, AskError, Clock, Proof, Random, Store, StoreError},
     question::{Needs, Part},
     request::Request,
@@ -177,9 +177,7 @@ impl Host for Fake {
         let session = read("session")
             .and_then(|t| t.trim().parse().ok())
             .map(|pid| Session { pid, started: 1 });
-        read("stranger")
-            .is_none()
-            .then_some(Peer { pid: 1, session })
+        read("stranger").is_none().then_some(Peer { session })
     }
     fn is_alive(&self, _: Session) -> bool {
         read("dead").is_none()
@@ -266,8 +264,17 @@ impl Host for Fake {
         vec![dir().join("homebrew.json")]
     }
     /// `window`: what it shows. `press`: a request the person makes in it.
-    fn show_secrets(&self, state: &str, _: bool, act: fn(String)) -> bool {
-        fs::write(dir().join("window"), state).unwrap();
+    fn show_secrets(
+        &self,
+        secrets: &[View],
+        grants: &[Grant],
+        checkers: &CheckersView,
+        why: Option<&str>,
+        _: bool,
+        act: fn(String),
+    ) -> bool {
+        let state = serde_json::json!({ "secrets": secrets, "grants": grants, "checkers": checkers, "message": why });
+        fs::write(dir().join("window"), state.to_string()).unwrap();
         *PRESSED.lock().unwrap() = Some(act);
         true
     }

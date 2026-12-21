@@ -6,14 +6,14 @@ import type { $ } from './engine.js'
 import { tickets } from './wrap.js'
 
 // A command names a secret (tool.call, tool.run), or touches the store, the helper or one of its names (tool.check).
-export const CHECK_PROBE = /claude-secret-input|secret-steward|\bsecurity\b|\b[A-Z][A-Z0-9_]*_[a-z0-9]{6}\b/
+export const CHECK_PROBE = /secret-steward|\bsecurity\b|\b[A-Z][A-Z0-9_]*_[a-z0-9]{6}\b/
 
 // The model's commands this plugin is asking Claude Code's own rules about right now: its own hook passes those through (no recursion).
 export let probing = new Map<string, number>()
 
 /** The engine's verdict on the call, or a stricter one. */
-export type Verdict = { decision: 'allow' | 'ask' | 'deny'; reason?: string }
-export type Tighter = { decision: 'ask' | 'deny'; reason: string }
+type Verdict = { decision: 'allow' | 'ask' | 'deny'; reason?: string }
+type Tighter = { decision: 'ask' | 'deny'; reason: string }
 
 export const PROBE_FAILED = 'secret-steward: could not ask Claude Code whether its own rules allow the command this call runs; approve only if it should run.'
 

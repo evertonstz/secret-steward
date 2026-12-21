@@ -1,8 +1,8 @@
 import { DESCRIPTION_GUIDE, DESCRIPTION_MAX } from './describe.js'
 import type { Checkers } from './helper.js'
 import { LEVEL_WORDS, RULE_NARROW, RULE_TEXT_MAX, RULES_GUIDE, RULES_MAX, ruleLines } from './rules.js'
-import { visible } from './visible.js'
-import { type Grant, isUsable, LEVELS, PROGRAMS_MAX, type Secret, type Workspace } from './registry.js'
+import { visiblePath } from './visible.js'
+import { type Grant, isUsable, LEVELS, PROGRAMS_MAX, type Secret, type Who, type Workspace } from './registry.js'
 
 export const toolFull = (name: string): string => `mcp__secret-steward__${name}`
 
@@ -37,7 +37,7 @@ const PROGRAMS_PROPERTY = {
   description: 'The only programs the secret may be used with: bare names or absolute paths. Empty: any program.',
 } as const
 
-export const INPUT_SCHEMA = {
+const INPUT_SCHEMA = {
   type: 'object',
   properties: {
     base_name: { type: 'string', description: 'What the credential is, capitals and underscores, for example GITHUB_TOKEN.' },
@@ -63,7 +63,7 @@ export const INPUT_SCHEMA = {
   additionalProperties: false,
 } as const
 
-export type ToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> }
+type ToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> }
 
 /** The tools the model gets (D25), one job each. The value is never in an input or an answer. */
 export const TOOLS: readonly ToolSpec[] = [
@@ -111,7 +111,7 @@ export const TOOLS: readonly ToolSpec[] = [
     name: 'add_rule',
     description: [
       'Proposes a usage rule for a stored secret. It asks the person to approve, showing the rule marked as yours. You can only add: the person changes or deletes rules.',
-      'name: the full name from list_secrets. kind: "block" refuses a command that breaks the rule, "ask" stops that command for the person to approve. rule: one line, at most 240 characters, saying what must not happen. Never put a value in a rule; you never see one.',
+      `name: the full name from list_secrets. kind: "block" refuses a command that breaks the rule, "ask" stops that command for the person to approve. rule: one line, at most ${RULE_TEXT_MAX} characters, saying what must not happen. Never put a value in a rule; you never see one.`,
       RULES_GUIDE,
     ].join('\n'),
     inputSchema: {
@@ -128,7 +128,7 @@ export const TOOLS: readonly ToolSpec[] = [
 ]
 
 /** How a secret is guarded, in one line: its level and, when it has them, its programs. */
-export const guardLine = (s: { level: Secret['level']; programs: readonly string[] }): string =>
+const guardLine = (s: { level: Secret['level']; programs: readonly string[] }): string =>
   `level: ${LEVEL_WORDS[s.level]}${s.programs.length === 0 ? '' : `; only with: ${s.programs.join(', ')}`}`
 
 /** One line per stored secret for `list_secrets`: what it is for, how it is guarded, and whether it can be used here. */
@@ -171,24 +171,32 @@ export function promptSection(list: readonly Pick<Secret, 'name' | 'description'
   ].join('\n')
 }
 
-/** The session section when the helper cannot be used (D56). `why`: HELPER_SETUP or PLUGIN_OLD. */
-export const helperSection = (why: string): string => `# Secrets\n${why} Do not read or ask for a credential another way.`
+/**
+ * Why no secret can be used (D56): the helper is missing or not ours (`setup`), it is newer than the plugin this session loaded, so a
+ * reload helps and `setup` does not (`reload`, D73), or what the helper itself said.
+ */
+export type Problem = 'setup' | 'reload' | { said: string }
 
-/** One sentence for a command, a tool or /secret when the helper cannot be used (D56). */
-export const HELPER_SETUP =
-  'secret-steward: the secret helper is missing, too old, not set up or not signed, so no secret can be used; ask the person to run `secret-steward setup` in a terminal (after `brew install secret-steward`, or `brew upgrade secret-steward` if it is already installed).'
+const DOWN = 'secret-steward: the secret helper is missing, too old, not set up or not signed, so no secret can be used'
+const INSTALL = '(after `brew install secret-steward`, or `brew upgrade secret-steward` if it is already installed)'
+const OLD = 'secret-steward: this session runs an older secret-steward plugin than the installed helper, so no secret can be used'
 
-/** The helper is newer than the plugin this session loaded: `setup` would not help, a reload does (D73). */
-export const PLUGIN_OLD =
-  'secret-steward: this session runs an older secret-steward plugin than the installed helper, so no secret can be used; ask the person to type /reload-plugins in this session.'
+/** The problem in one sentence for whoever reads it: the person can mend it, Claude can only ask them to. */
+export function problemText(p: Problem, who: Who): string {
+  if (typeof p === 'object') return `secret-steward: ${p.said}`
+  if (p === 'setup') return who === 'person' ? `${DOWN}. Run \`secret-steward setup\` in a terminal ${INSTALL}.` : `${DOWN}; ask the person to run \`secret-steward setup\` in a terminal ${INSTALL}.`
+  return who === 'person' ? `${OLD}. Type /reload-plugins in this session.` : `${OLD}; ask the person to type /reload-plugins in this session.`
+}
+
+/** The session section when no secret can be used (D56). */
+export const helperSection = (p: Problem): string => `# Secrets\n${problemText(p, 'agent')} Do not read or ask for a credential another way.`
 
 export const OLD_TIP = 'The helper was updated, and this session still runs the older plugin. Type /reload-plugins to use secrets here.'
 
 /** For the person alone (they run setup, Claude cannot): a downloaded version is not in use yet. */
 export const updateTip = (version: string): string => `${version} is ready. Run in a terminal: secret-steward setup`
 
-/** `why`: HELPER_SETUP or PLUGIN_OLD. */
-export const helperRefusal = (names: readonly string[], why: string): string => `${why} This command names ${names.join(', ')}.`
+export const helperRefusal = (names: readonly string[], p: Problem): string => `${problemText(p, 'agent')} This command names ${names.join(', ')}.`
 
 /** Monitor runs a shell command too, but its output never passes through the helper, so no secret goes there. */
 export const monitorRefusal = (names: readonly string[]): string =>
@@ -207,14 +215,11 @@ export const keychainReason = (): string => 'secret-steward: this command reads 
 /** The transcript row for a command that ran with secrets from the store. The engine adds the plugin name to a row. */
 export const usedLine = (names: readonly string[]): string => `used ${names.join(', ')} from the secret store`
 
-export const couldNotCheckReason = (names: readonly string[]): string =>
-  `secret-steward: could not check whether this command exposes ${names.join(', ')}; approve only if it only passes the value to its own service.`
-
 export const autoModeReason = (names: readonly string[]): string =>
   `secret-steward: this command runs ${names.join(', ')} through the secret helper, so auto mode cannot review it. Approve only if it should run.`
 
 /** Why a change was not made, for whoever asked. `why`: the helper's own sentence, with what the person wrote when they said no. */
-export function notDone(error: string, why: string, who: 'person' | 'agent'): string {
+export function notDone(error: string, why: string, who: Who): string {
   if (who === 'person') return error === 'declined' ? 'Nothing changed: you kept it as it was.' : error === 'timeout' ? 'Nothing changed: nobody answered in time.' : `${why} Nothing was changed.`
   return `${why} Nothing was changed.${error === 'declined' ? ' Do not ask again unless they say so.' : ''}`
 }
@@ -222,16 +227,18 @@ export function notDone(error: string, why: string, who: 'person' | 'agent'): st
 /** The log is read in no session: not by Claude, and so not by a command in its chat (D99). */
 export const LOG_TEXT = 'The log of commands is not shown here. Type in a terminal outside Claude Code: secret-steward log'
 
+/** The checkers, with the whole commands that change them. */
 export function checkersText(c: Checkers): string {
   return [
     'Every command that uses a secret is checked by:',
     c.jev ? '  Jev: settles the clear cases (to remove its key: /secret checker rm jev)' : '  Jev: off, it has no key (to add one: /secret checker key jev)',
     '  Claude, through your Claude Code: judges the rest, and the rules',
-    ...c.programs.map(p => `  ${p.name}: ${visible(p.path, 'path')}, ${p.isTrusted ? 'trusted: it can stop and clear a command' : `not trusted: it can only stop a command (to trust it: /secret checker trust ${p.name})`}`),
+    ...c.programs.map(p => `  ${p.name}: ${visiblePath(p.path)}, ${p.isTrusted ? 'trusted: it can stop and clear a command (' : `not trusted: it can only stop a command (to trust it: /secret checker trust ${p.name}; `}to remove it: /secret checker rm ${p.name})`),
+    'To let a program of yours check too: /secret checker add <name> <path>',
   ].join('\n')
 }
 
-export const unknownSecret = (name: string, who: 'person' | 'agent' = 'agent'): string => `No secret named ${name.slice(0, 64)}. ${who === 'person' ? 'See the names with /secret list.' : 'Call list_secrets for the names.'}`
+export const unknownSecret = (name: string, who: Who = 'agent'): string => `No secret named ${name.slice(0, 64)}. ${who === 'person' ? 'See the names with /secret list.' : 'Call list_secrets for the names.'}`
 
 export const denyGrant = (name: string): string =>
   `secret-steward: the person did not allow ${name} in this folder. Do not retry. Tell them to type /secret grant ${name} if they want it.`

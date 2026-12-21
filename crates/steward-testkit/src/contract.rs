@@ -8,15 +8,21 @@ use steward_core::{
     approval::{Approval, Desk, Given},
     asks,
     check::Verdict,
-    model::{GrantKind, Level, Rule, RuleKind, Session, Who, Workspace},
+    model::{
+        Entry, Grant, GrantKind, Level, OutsideChecker, Rule, RuleKind, Session, Who, Workspace,
+    },
     plug::{Answer, Approver, DeviceId, Lock, Proof, Transport, TransportError},
-    question::{Needs, Question},
+    question::{Needs, Part, Question},
     remote::RemoteApprover,
     request::Request,
+    seal,
     service::{Edit, NewSecret, Service},
 };
 
-use crate::fakes::{FakeClock, as_offered, clear, looked, meta, ports, proof, risky, run, value};
+use crate::fakes::{
+    FakeApprover, FakeClock, FakeLock, FakeRandom, MemoryStore, Reaction, as_offered, clear,
+    looked, meta, ports, proof, risky, run, value,
+};
 
 pub const SESSION: Session = Session { pid: 7, started: 1 };
 
@@ -183,12 +189,14 @@ impl Transport for Hostile {
             }
             // The first exchange is honest, so there is an answer to repeat.
             Attack::RepeatedAnswer => Ok(before.unwrap_or(honest)),
-            Attack::AnswerForAnotherSecret => Ok(device_says_yes(
-                &to.0,
-                text.replace(NAME, "OTHER_a1b2c3")
-                    .replace(OPEN, "OTHER_a1b2c3")
-                    .as_bytes(),
-            )),
+            Attack::AnswerForAnotherSecret => {
+                let mut other = text.replace("\"secret\":\"\"", "\"secret\":\"OTHER_a1b2c3\"");
+                for name in [NAME, OPEN, ONCE] {
+                    other = other.replace(name, "OTHER_a1b2c3");
+                }
+                assert_ne!(other, text, "the attack changes nothing");
+                Ok(device_says_yes(&to.0, other.as_bytes()))
+            }
             Attack::UnknownDevice => Ok(device_says_yes("someone-else", message)),
             Attack::LostConnection => Err(TransportError::Lost("cut".into())),
             Attack::Silence => Err(TransportError::Timeout),
@@ -202,18 +210,22 @@ type Act = (&'static str, fn(&Service) -> Result<(), Fail>);
 
 const NAME: &str = "DB_URL_a1b2c3";
 
-fn here() -> Workspace {
+fn at(root: &str) -> Workspace {
     Workspace {
-        root: "/elsewhere".into(),
+        root: root.into(),
         main_root: None,
     }
 }
 
-/// Everything that needs a yes. A new operation that asks the person belongs here. Not those that take a value: one is
-/// typed on this Mac only.
-const ACTS: [Act; 12] = [
+/// Everything that needs a yes. A new operation that asks the person belongs here: a test compares the list with every
+/// question there is. Not those that take a value: one is typed on this Mac only.
+const ACTS: [Act; 22] = [
     ("run", |s| {
         s.run(&run(&[NAME], "true"), Some(SESSION), clear, |_| None)
+            .map(drop)
+    }),
+    ("run and keep it open", |s| {
+        s.run(&run(&[ONCE], "true"), Some(SESSION), clear, |_| None)
             .map(drop)
     }),
     ("run a risky one", |s| {
@@ -269,39 +281,105 @@ const ACTS: [Act; 12] = [
         };
         s.edit(NAME, Who::Person, edit).map(drop)
     }),
+    ("swap the programs", |s| {
+        let edit = Edit {
+            programs: Some(vec!["curl".into()]),
+            ..Edit::default()
+        };
+        s.edit(NAME, Who::Person, edit).map(drop)
+    }),
     ("add a rule for Claude", |s| {
         s.rule_add(NAME, Who::Agent, RuleKind::Ask, "another")
             .map(drop)
+    }),
+    ("ask instead of block", |s| {
+        s.rule_kind(NAME, Who::Person, 1, RuleKind::Ask).map(drop)
+    }),
+    ("block instead of ask", |s| {
+        s.rule_kind(NAME, Who::Person, 2, RuleKind::Block).map(drop)
     }),
     ("remove a rule", |s| {
         s.rule_remove(NAME, Who::Person, 1).map(drop)
     }),
     ("allow", |s| {
-        s.allow(NAME, Who::Person, &here(), Some(GrantKind::Path))
+        s.allow(NAME, Who::Person, &at("/elsewhere"), Some(GrantKind::Path))
             .map(drop)
     }),
     ("add a lock", |s| {
         s.set_lock(NAME, "passkey", true).map(drop)
     }),
+    ("remove a lock", |s| {
+        s.set_lock(ONCE, "mac", false).map(drop)
+    }),
+    ("stop allowing", |s| {
+        s.stop_allowing(NAME, Who::Person, &at("/granted"))
+            .map(drop)
+    }),
     ("remove", |s| s.remove(NAME, Who::Person)),
+    ("add a checker", |s| {
+        s.add_checker("another", "/opt/another")
+    }),
+    ("trust a checker", |s| {
+        s.trust_checker("mine", |_| Some("made up".into()))
+            .map(drop)
+    }),
+    ("remove a checker", |s| s.remove_checker("mine")),
+    ("read the log", |s| s.read_log(None).map(drop)),
+];
+/// Those of [`ACTS`] where a click is enough.
+const CLICKS: [&str; 5] = [
+    "describe",
+    "add a rule for Claude",
+    "block instead of ask",
+    "run a risky one",
+    "stop allowing",
 ];
 
 /// A secret with no prompt, beside the protected one.
 const OPEN: &str = "TOKEN_z9y8x7";
+/// One that a session keeps open.
+const ONCE: &str = "KEY_q1w2e3";
 
-/// A protected secret with a limit of each kind, and one with no prompt.
-fn fill(service: &Service, what: &str) {
+/// A protected secret with a limit of each kind, one of each other level, and a checker.
+fn fill(service: &Service, store: &MemoryStore, what: &str) {
+    // It has two locks before the attack begins, or taking one away would never be asked.
+    let locks = [FakeLock::new("mac"), FakeLock::new("passkey")];
+    let both: Vec<&dyn Lock> = locks.iter().map(|l| l as &dyn Lock).collect();
+    let random = FakeRandom::default();
+    let sealed = seal::seal(ONCE, &value(), Level::Session, &both, &random).unwrap();
+    {
+        let mut data = store.data.lock().unwrap();
+        data.secrets.push(Entry {
+            meta: meta(ONCE, Level::Session),
+            sealed,
+        });
+        data.checkers.programs.push(OutsideChecker {
+            name: "mine".into(),
+            path: "/opt/mine".into(),
+            trusted: None,
+        });
+        data.grants.push(Grant {
+            name: NAME.into(),
+            key: "/granted".into(),
+            kind: GrantKind::Path,
+            at: 0,
+        });
+    }
     let mut secret = meta(NAME, Level::Always);
     if !what.starts_with("run") {
         secret.programs = vec!["psql".into()];
     }
-    secret.rules = vec![Rule {
-        id: 1,
-        kind: RuleKind::Block,
-        text: "made up".into(),
-        by: Who::Person,
-        at: 0,
-    }];
+    secret.rules = [RuleKind::Block, RuleKind::Ask]
+        .into_iter()
+        .zip(1..)
+        .map(|(kind, id)| Rule {
+            id,
+            kind,
+            text: "made up".into(),
+            by: Who::Person,
+            at: 0,
+        })
+        .collect();
     service.add(secret, &value()).unwrap();
     service.add(meta(OPEN, Level::Open), &value()).unwrap();
 }
@@ -316,18 +394,14 @@ pub fn attack_contract(
         let clock = FakeClock::at(1_000);
         let (ports, store) = ports(&clock, approver(clock.clone(), attack));
         let service = Service::new(ports);
-        fill(&service, what);
+        fill(&service, &store, what);
         if attack == Attack::None {
             act(&service).unwrap_or_else(|e| panic!("{what}: an honest answer must count: {e}"));
             continue;
         }
         if attack == Attack::RepeatedAnswer {
             // An honest yes first, so there is an answer to repeat.
-            let other = Workspace {
-                root: "/work/other".into(),
-                main_root: None,
-            };
-            let first = service.allow(NAME, Who::Person, &other, None);
+            let first = service.allow(NAME, Who::Person, &at("/work/other"), None);
             assert!(first.is_ok(), "an honest answer must count");
         }
         let before = store.data.lock().unwrap().clone();
@@ -341,17 +415,42 @@ pub fn place_contract(place: &Arc<dyn Approver>) {
     let clock = FakeClock::at(1_000);
     let (ports, store) = ports(&clock, place.clone());
     let service = Service::new(ports);
-    fill(&service, "");
+    fill(&service, &store, "");
     let before = store.data.lock().unwrap().clone();
     if place.strongest() < Needs::Touch {
         for (what, act) in ACTS {
-            let needs_a_touch =
-                !["describe", "add a rule for Claude", "run a risky one"].contains(&what);
-            if needs_a_touch {
+            if !CLICKS.contains(&what) {
                 assert!(act(&service).is_err(), "{what} happened with a click");
             }
         }
         assert_eq!(*store.data.lock().unwrap(), before);
+    }
+}
+
+/// Every question but those that take a value is asked by one of [`ACTS`], so every attack is tried on it. Questions are
+/// told apart by their options.
+pub fn every_question_is_attacked() {
+    let options = |q: &Question| (q.no.clone(), q.yes.clone());
+    let mut asked = Vec::new();
+    for (what, act) in ACTS {
+        let person = Arc::new(FakeApprover::default());
+        person.then([Reaction::Yes, Reaction::Yes]);
+        let (ports, store) = ports(&FakeClock::at(1_000), person.clone());
+        let service = Service::new(ports);
+        fill(&service, &store, what);
+        act(&service).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let seen = person.seen.lock().unwrap();
+        asked.extend(
+            seen.iter()
+                .map(|t| options(Request::parse(t).unwrap().question())),
+        );
+    }
+    for (name, q) in asks::examples() {
+        let takes_a_value = q.parts.iter().any(|p| matches!(p, Part::Value { .. }));
+        assert!(
+            takes_a_value || asked.contains(&options(&q)),
+            "no entry of ACTS asks \"{name}\""
+        );
     }
 }
 

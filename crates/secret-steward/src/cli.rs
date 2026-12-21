@@ -54,7 +54,7 @@ enum Cmd {
         /// How many
         #[arg(default_value_t = 20)]
         count: usize,
-        /// Long commands whole
+        /// Every line that is kept of a long command
         #[arg(long)]
         full: bool,
     },
@@ -180,16 +180,21 @@ pub fn main(host: Arc<dyn Host>) -> ExitCode {
 
 /// The answer to a command the person typed. A no is a failure of that command.
 fn asked(host: &dyn Host, call: Call) -> Result<Value, Fail> {
-    let (answer, _) = client::ask(host, Body::Call(call))?;
+    let (answer, _) = client::ask(host, &Body::Call(call))?;
     if answer["ok"] == true {
         return Ok(answer);
     }
-    Err(serde_json::from_value(answer)
-        .unwrap_or_else(|_| Fail::internal("The helper's answer could not be read.")))
+    Err(refusal(answer))
+}
+
+/// The no in an answer of the agent.
+fn refusal(answer: Value) -> Fail {
+    serde_json::from_value(answer)
+        .unwrap_or_else(|_| Fail::internal("The helper's answer could not be read."))
 }
 
 fn told(done: Result<(), Fail>) -> ExitCode {
-    report(done.map_err(|f| anyhow::anyhow!("{f}")))
+    report(done.map_err(|f| anyhow::anyhow!("{}", wire::to_person(f))))
 }
 
 fn ago(seconds: u64) -> String {
@@ -244,7 +249,7 @@ fn log_text(answer: &Value, count: usize, full: bool) -> String {
         }
         if shown < lines.len() {
             out.push_str(&format!(
-                "      … {} more lines. All of them: secret-steward log --full\n",
+                "      … {} more lines are kept. See them: secret-steward log --full\n",
                 lines.len() - shown
             ));
         }
@@ -321,7 +326,7 @@ fn call(host: &dyn Host) -> Result<Value, Fail> {
     if matches!(call, Call::Status) {
         return Ok(agent::local_status(host));
     }
-    Ok(client::ask(host, Body::Call(call))?.0)
+    Ok(client::ask(host, &Body::Call(call))?.0)
 }
 
 fn folder_file(host: &dyn Host, ticket: &str) -> Option<PathBuf> {
@@ -348,13 +353,15 @@ fn run(
         shell: shell.clone(),
         path: env::var("PATH").unwrap_or_default(),
     };
-    let (answer, mut line) = client::ask(host, Body::Run(message))?;
+    let (answer, mut line) = client::ask(host, &Body::Run(message))?;
     if answer["ok"] != true {
-        return Err(serde_json::from_value(answer)
-            .unwrap_or_else(|_| Fail::internal("The helper's answer could not be read.")));
+        return Err(refusal(answer));
     }
     let allowed: Allowed = line.receive().map_err(client::stopped)?;
     drop(line);
+    if let Some(note) = &allowed.note {
+        eprintln!("secret-steward: note: {note}");
+    }
     let values = allowed
         .values
         .into_iter()

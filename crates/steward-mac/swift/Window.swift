@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 // MARK: Small parts
 
@@ -20,6 +21,10 @@ func text(_ t: String, _ size: CGFloat = 13, _ weight: NSFont.Weight = .regular,
   }
   return l
 }
+/// The same for the window with the secrets, whose texts are SwiftUI's: it takes no writing direction, so the text carries the
+/// marks for one. A mark inside the text cannot end that: Rust made it visible, and a folder picked in this
+/// window goes through Rust before anything is asked about it.
+func drawn(_ t: String) -> Text { Text(verbatim: t.allSatisfy(\.isASCII) ? t : "\u{202d}\(t)\u{202c}") }
 func symbol(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight, _ says: String?) -> NSImageView {
   let v = NSImageView()
   v.image = NSImage(systemSymbolName: name, accessibilityDescription: says)?.withSymbolConfiguration(.init(pointSize: size, weight: weight))
@@ -57,7 +62,7 @@ private final class FreeWindow: NSWindow {
   override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
 }
 
-/// What both windows share: they grow out of the notch, above everything, close with Escape and give up after a time.
+/// The window of a question, whatever is in it: it grows out of the notch, above everything, and gives up after a time.
 class Panel: NSObject, NSWindowDelegate {
   let window: NSWindow = FreeWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
   private(set) var island: Island?

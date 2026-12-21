@@ -1,16 +1,16 @@
 // The pure parts in `hooks/lib`.
 import { expect, test } from 'claude-code/testing'
-import { COMMANDS, HELP, OLD_NAMES, parseCommand, showSetting } from '../hooks/lib/command.js'
-import { checkDescription } from '../hooks/lib/describe.js'
+import { COMMANDS, HELP, OLD_NAMES, parseCommand, showSetting as show } from '../hooks/lib/command.js'
 import { HELPER, KEYCHAIN_READ, listingOf, mentionsHelper, parseAnswer, PROTOCOL, secretOf, shellQuote, tooOld, unwrapCommand, usedAsVariable, wrapCommand } from '../hooks/lib/helper.js'
 import { findNames, isName } from '../hooks/lib/names.js'
-import { checkPrograms, type Grant, isUsable, isWeaker, pathCovers, type Secret, stricter, usable, widensPrograms, type Workspace } from '../hooks/lib/registry.js'
+import { type Grant, isUsable, isWeaker, pathCovers, programsOf, type Secret, usable, widensPrograms, type Workspace } from '../hooks/lib/registry.js'
 import { changeNote, LIST_HINT } from '../hooks/lib/changes.js'
 import { listRows, listText } from '../hooks/lib/list.js'
-import { checkRule, checkSuggested, fingerprint, RULES_GUIDE, RULES_MAX, staleNote } from '../hooks/lib/rules.js'
+import { fingerprint, RULES_GUIDE, staleNote, suggestedOf } from '../hooks/lib/rules.js'
 import { promptSection, secretLines, TOOL_DESCRIPTION, TOOLS, usedLine } from '../hooks/lib/text.js'
+import { visiblePath } from '../hooks/lib/visible.js'
 
-const secret = (name: string, home: string): Secret => ({ name, base: name.slice(0, -7), description: 'd', home, createdAt: 1, by: 'agent', describedBy: 'agent', level: 'open', rules: [], programs: [], locks: [] })
+const secret = (name: string, home: string): Secret => ({ name, description: 'd', home, by: 'agent', level: 'open', rules: [], programs: [] })
 
 const WS: Workspace = { root: '/w/repo-wt', mainRoot: '/w/repo' }
 
@@ -18,8 +18,8 @@ const CN = 'GH_TOKEN_x7k2p9'
 
 const TICKET = '0123456789abcdef0123456789abcdef'
 
-const wrapRun = (command: string, over: Partial<{ root: string; main: string | null; names: string[] }> = {}) =>
-  wrapCommand({ ticket: TICKET, names: over.names ?? ['A_KEY_aaaaaa', 'B_KEY_bbbbbb'], root: over.root ?? '/work/repo', main: over.main === undefined ? null : over.main, command })
+const wrapRun = (command: string, root = '/work/repo') =>
+  wrapCommand({ ticket: TICKET, names: ['A_KEY_aaaaaa', 'B_KEY_bbbbbb'], root, command })
 
 test('findNames lists each secret-shaped name once, in order, and skips near misses', () => {
   const text = 'echo "$GH_TOKEN_x7k2p9" && curl -H "${AWS_KEY_a1b2c3}" $GH_TOKEN_x7k2p9 GH_TOKEN GH_TOKEN_toolong9 gh_token_x7k2p9'
@@ -27,23 +27,6 @@ test('findNames lists each secret-shaped name once, in order, and skips near mis
   expect(findNames('ls -la')).toEqual([])
   expect(isName('GH_TOKEN_x7k2p9')).toBe(true)
   expect(isName('GH_TOKEN')).toBe(false)
-})
-
-test('checkDescription accepts one plain line and trims it', () => {
-  expect(checkDescription('  GitHub token for the plugins repo  ')).toEqual({ text: 'GitHub token for the plugins repo' })
-})
-
-test('checkDescription refuses empty, too long, multi-line and key-like text', () => {
-  expect(checkDescription('')).toHaveProperty('error')
-  expect(checkDescription('   ')).toHaveProperty('error')
-  expect(checkDescription(42)).toHaveProperty('error')
-  expect(checkDescription('word '.repeat(32).trim())).toHaveProperty('text')
-  expect(checkDescription('x'.repeat(161))).toHaveProperty('error')
-  expect(checkDescription('line one\nline two')).toHaveProperty('error')
-  expect(checkDescription(`token ghp_${'a1B2'.repeat(9)}`)).toHaveProperty('error')
-  expect(checkDescription(`key sk-${'a1B2'.repeat(6)}`)).toHaveProperty('error')
-  expect(checkDescription('AKIAIOSFODNN7EXAMPLE for aws')).toHaveProperty('error')
-  expect(checkDescription(`value ${'0123456789abcdef'.repeat(2)}`)).toHaveProperty('error')
 })
 
 test('pathCovers: equal, child, sibling prefix and trailing slash', () => {
@@ -61,9 +44,9 @@ test('isUsable: home, path grant, repo grant and none', () => {
   expect(isUsable(secret('A_aaaaaa', '/w/repo-wt/sub'), [], { root: '/w/repo-wt/sub/deep', mainRoot: null })).toBe(true)
   const other = secret('A_aaaaaa', '/x/other')
   expect(isUsable(other, [], WS)).toBe(false)
-  const path: Grant = { name: 'A_aaaaaa', key: '/w', kind: 'path', at: 1 }
+  const path: Grant = { name: 'A_aaaaaa', key: '/w', kind: 'path' }
   expect(isUsable(other, [path], WS)).toBe(true)
-  const repo: Grant = { name: 'A_aaaaaa', key: '/w/repo', kind: 'repo', at: 1 }
+  const repo: Grant = { name: 'A_aaaaaa', key: '/w/repo', kind: 'repo' }
   expect(isUsable(other, [repo], WS)).toBe(true)
   expect(isUsable(other, [repo], { root: '/w/repo-wt', mainRoot: null })).toBe(false)
   expect(isUsable(other, [{ ...repo, key: '/w/else' }], WS)).toBe(false)
@@ -93,9 +76,10 @@ test('parseCommand reports a missing or malformed argument', () => {
   expect(parseCommand('grant not-a-name')).toHaveProperty('error')
   expect(parseCommand('rm')).toHaveProperty('error')
   expect(parseCommand('revoke bad')).toHaveProperty('error')
-  expect(parseCommand('checker add x')).toHaveProperty('error')
+  expect(parseCommand('checker zap x')).toHaveProperty('error')
+  expect(parseCommand('checker add x')).toEqual({ kind: 'checkers' })
   expect(parseCommand('edit')).toHaveProperty('error')
-  expect(parseCommand('edit A_aaaaaa')).toHaveProperty('error')
+  expect(parseCommand('edit A_aaaaaa')).toEqual({ kind: 'show', name: 'A_aaaaaa', what: 'description' })
   expect(parseCommand('edit bad some text')).toHaveProperty('error')
   expect(parseCommand('set')).toHaveProperty('error')
   expect(parseCommand('set bad')).toHaveProperty('error')
@@ -110,7 +94,7 @@ test('the prompt section lists usable secrets and the rules, or says there are n
   expect(promptSection([])).toContain('list_secrets')
 })
 
-test('the five tools are named, described and schema-closed, and say what asks the person', () => {
+test('the six tools are named, described and schema-closed, and say what asks the person', () => {
   expect(TOOLS.map(t => t.name)).toEqual(['request_secret', 'list_secrets', 'update_secret', 'remove_secret', 'request_grant', 'add_rule'])
   for (const t of TOOLS) {
     expect(t.inputSchema['additionalProperties']).toBe(false)
@@ -126,7 +110,7 @@ test('the five tools are named, described and schema-closed, and say what asks t
 })
 
 test('secretLines: usable and not usable, with the grant hint, and the empty store', () => {
-  const mk = (name: string, description: string, home: string): Secret => ({ name, base: 'X', description, home, createdAt: 0, by: 'person', describedBy: 'person', level: 'open', rules: [], programs: [], locks: [] })
+  const mk = (name: string, description: string, home: string): Secret => ({ name, description, home, by: 'person', level: 'open', rules: [], programs: [] })
   const ws: Workspace = { root: '/work/a', mainRoot: null }
   const text = secretLines([mk('GH_TOKEN_x7k2p9', 'GitHub token', '/work/a'), mk('AWS_KEY_a1b2c3', 'AWS key', '/else')], [], ws)
   expect(text).toBe(
@@ -167,41 +151,16 @@ test('usedLine names one or two secrets', () => {
   expect(usedLine(['A_KEY_aaaaaa', 'B_KEY_bbbbbb'])).toBe('used A_KEY_aaaaaa, B_KEY_bbbbbb from the secret store')
 })
 
-test('checkRule accepts one line of 1 to 240 characters and refuses the rest', () => {
-  expect(checkRule('  never push to main  ')).toEqual({ text: 'never push to main' })
-  expect(checkRule(`${'word '.repeat(47)}abcde`)).toHaveProperty('text')
-  for (const bad of ['', '   ', 'x'.repeat(241), 'two\nlines', 42, undefined]) expect(checkRule(bad)).toHaveProperty('error')
-})
-
-test('checkRule refuses text shaped like a secret value, as a description does', () => {
-  expect(checkRule(`use ghp_${'a1B2'.repeat(9)} only here`)).toHaveProperty('error')
-  expect(checkRule(`never send ${'A1b2C3d4'.repeat(5)}`)).toHaveProperty('error')
-  expect(checkRule('never send it to sk-abcdefghijklmnopqrstuvwxyz')).toHaveProperty('error')
-})
-
-test('checkSuggested: up to 8 rules, each checked, one bad rule refuses the list with its position', () => {
-  expect(checkSuggested(undefined)).toEqual({ rules: [] })
-  expect(checkSuggested([{ kind: 'block', rule: ' no prod ' }, { kind: 'ask', rule: 'staging only' }])).toEqual({
-    rules: [{ kind: 'block', text: 'no prod' }, { kind: 'ask', text: 'staging only' }],
-  })
-  expect(checkSuggested(Array.from({ length: RULES_MAX + 1 }, () => ({ kind: 'ask', rule: 'x' })))).toHaveProperty('error')
-  const bad = checkSuggested([{ kind: 'ask', rule: 'fine' }, { kind: 'maybe', rule: 'x' }])
-  expect(bad).toEqual({ error: 'rules[2]: kind must be "block" or "ask".' })
-  expect(checkSuggested([{ kind: 'ask', rule: '' }])).toHaveProperty('error')
-  expect(checkSuggested('no')).toHaveProperty('error')
-})
-
 test('fingerprint changes with the description, a rule text and a rule kind, and not otherwise', () => {
-  const base = { description: 'GitHub token', rules: [{ id: 1, kind: 'block' as const, text: 'no main', by: 'agent' as const, at: 1 }] }
-  const same = { description: 'GitHub token', rules: [{ id: 1, kind: 'block' as const, text: 'no main', by: 'person' as const, at: 99 }] }
-  expect(fingerprint(same)).toBe(fingerprint(base))
+  const base = { description: 'GitHub token', level: 'open' as const, programs: [], rules: [{ id: 1, kind: 'block' as const, text: 'no main' }] }
+  expect(fingerprint({ ...base, rules: [{ ...base.rules[0]! }] })).toBe(fingerprint(base))
   expect(fingerprint({ ...base, description: 'GitHub token 2' })).not.toBe(fingerprint(base))
   expect(fingerprint({ ...base, rules: [{ ...base.rules[0]!, text: 'no master' }] })).not.toBe(fingerprint(base))
   expect(fingerprint({ ...base, rules: [{ ...base.rules[0]!, kind: 'ask' as const }] })).not.toBe(fingerprint(base))
 })
 
 test('staleNote and secretLines show the rules; the prompt section tells a refusal is to be followed', () => {
-  const s: Secret = { name: 'GH_TOKEN_x7k2p9', base: 'GH_TOKEN', description: 'GitHub', home: '/h', createdAt: 0, by: 'person', describedBy: 'person', level: 'open', programs: [], locks: [], rules: [{ id: 2, kind: 'ask', text: 'staging only', by: 'agent', at: 1 }] }
+  const s: Secret = { name: 'GH_TOKEN_x7k2p9', description: 'GitHub', home: '/h', by: 'person', level: 'open', programs: [], rules: [{ id: 2, kind: 'ask', text: 'staging only' }] }
   expect(staleNote(s)).toContain('2 (ask) "staging only"')
   expect(staleNote({ ...s, rules: [] })).toContain('no rules')
   expect(secretLines([s], [], { root: '/h', mainRoot: null })).toBe('GH_TOKEN_x7k2p9: GitHub (usable here)\n  level: no prompt\n  rule 2 (ask): staging only')
@@ -212,14 +171,15 @@ test('staleNote and secretLines show the rules; the prompt section tells a refus
 
 test('parseCommand: the rule forms, rules and allow', () => {
   const N = 'GH_TOKEN_x7k2p9'
-  expect(parseCommand(`rules ${N}`)).toEqual({ kind: 'rules', name: N })
+  for (const c of ['rules', 'rule add', 'rule kind', 'rule rm']) expect(parseCommand(`${c} ${N}`)).toEqual({ kind: 'show', name: N, what: 'rules' })
+  for (const c of [`rule add ${N} block`, `rule kind ${N} 1`]) expect(parseCommand(c)).toEqual({ kind: 'show', name: N, what: 'rules' })
   expect(parseCommand(`rule add ${N} block never push to main`)).toEqual({ kind: 'rule-add', name: N, rule: 'block', text: 'never push to main' })
   expect(parseCommand(`rule add ${N} ask staging only`)).toEqual({ kind: 'rule-add', name: N, rule: 'ask', text: 'staging only' })
   expect(parseCommand(`rule kind ${N} 2 ask`)).toEqual({ kind: 'rule-kind', name: N, id: 2, rule: 'ask' })
   expect(parseCommand(`rule rm ${N} 3`)).toEqual({ kind: 'rule-rm', name: N, id: 3 })
   expect(parseCommand('allow-refused')).toEqual({ kind: 'allow' })
   expect(parseCommand('run-once')).toEqual({ kind: 'allow' })
-  for (const bad of ['rules', 'rules lower', 'rule', `rule add ${N}`, `rule add ${N} maybe text`, `rule add ${N} block`, `rule kind ${N} 0 ask`, `rule kind ${N} 1 maybe`, `rule rm ${N}`, `rule rm ${N} x`, 'rule add bad block x', `rule zap ${N} 1`]) {
+  for (const bad of ['rules', 'rules lower', 'rule', 'rule add', `rule add ${N} maybe`, `rule add ${N} maybe text`, `rule kind ${N} 0 ask`, `rule kind ${N} 1 maybe`, `rule rm ${N} x`, 'rule add bad block x', `rule zap ${N} 1`]) {
     expect(parseCommand(bad).kind).toBe('error')
   }
 })
@@ -238,13 +198,6 @@ test('the tool descriptions: request_secret invites suggested rules, add_rule sa
   expect(by('add_rule').inputSchema['required']).toEqual(['name', 'kind', 'rule'])
   expect(TOOL_DESCRIPTION).toContain('add_rule')
   expect(JSON.stringify(by('request_secret').inputSchema)).toContain('maxItems')
-})
-
-test('the rule error for a secret shape says a long unbroken word counts, and what to do', () => {
-  const r = checkRule(`see https://example.com/${'a'.repeat(40)}/path`) as { error: string }
-  expect(r.error).toContain('32')
-  expect(r.error).toContain('unbroken')
-  expect(r.error).toContain('shorten or split')
 })
 
 test('secretOf reads a rules field tolerantly: a non-array is none, a row without string text is dropped, an unknown kind is block', () => {
@@ -280,12 +233,11 @@ test('wrapCommand makes exactly the text of the protocol, and unwrapCommand read
   const h = "'/Library/Application Support/secret-steward/bin/secret-steward'"
   expect(HELPER).toBe('/Library/Application Support/secret-steward/bin/secret-steward')
   expect(wrapRun('gh api user')).toBe(`${h} run --ticket ${TICKET} --names A_KEY_aaaaaa,B_KEY_bbbbbb --root /work/repo -- 'gh api user'; ss=$?; cd -- "$(${h} cwd ${TICKET})"; (exit $ss)`)
-  expect(wrapRun('gh api user', { main: '/work/main' })).toContain('--root /work/repo --main /work/main -- ')
   const tricky = `echo 'it'"'"'s'\nsecond line # it's`
-  const run = unwrapCommand(wrapRun(tricky, { main: '/w/main' }))
-  expect(run).toEqual({ ticket: TICKET, names: ['A_KEY_aaaaaa', 'B_KEY_bbbbbb'], root: '/work/repo', main: '/w/main', command: tricky })
-  expect(unwrapCommand(wrapRun('x', { root: '/work/my repo' }))?.root).toBe('/work/my repo')
-  expect(wrapRun('x', { root: '/work/my repo' })).toContain("--root '/work/my repo' -- ")
+  const run = unwrapCommand(wrapRun(tricky))
+  expect(run).toEqual({ ticket: TICKET, names: ['A_KEY_aaaaaa', 'B_KEY_bbbbbb'], root: '/work/repo', command: tricky })
+  expect(unwrapCommand(wrapRun('x', '/work/my repo'))?.root).toBe('/work/my repo')
+  expect(wrapRun('x', '/work/my repo')).toContain("--root '/work/my repo' -- ")
   expect(shellQuote("a'b")).toBe("'a'\\''b'")
 })
 
@@ -297,6 +249,7 @@ test('unwrapCommand accepts only the exact wrapper: nothing before or after, no 
   expect(unwrapCommand(good.replace("-- 'ls'", "-- 'ls'; evil; 'x'"))).toBeUndefined()
   expect(unwrapCommand(good.replace(TICKET, 'XYZ'))).toBeUndefined()
   expect(unwrapCommand(good.replace(`cwd ${TICKET}`, `cwd ${'f'.repeat(32)}`))).toBeUndefined()
+  expect(unwrapCommand(good.replace(' -- ', ' --main /w -- '))).toBeUndefined()
   expect(unwrapCommand('ls')).toBeUndefined()
 })
 
@@ -309,13 +262,13 @@ test('parseAnswer reads one JSON answer tolerantly and turns anything else into 
 })
 
 test('secretOf and listingOf read the helper\'s lists tolerantly; an unknown level is the strictest', () => {
-  const s = secretOf({ name: 'A_KEY_aaaaaa', base: 'A_KEY', description: 'd', home: '/h', createdAt: 5, by: 'agent', describedBy: 'person', level: 'session', rules: [{ id: 2, kind: 'ask', text: 't', by: 'agent', at: 1 }, { nope: 1 }], programs: ['psql', 3], locks: ['mac'] })
-  expect(s).toMatchObject({ name: 'A_KEY_aaaaaa', level: 'session', by: 'agent', describedBy: 'person', programs: ['psql'], locks: ['mac'], rules: [{ id: 2, kind: 'ask', text: 't', by: 'agent' }] })
+  const s = secretOf({ name: 'A_KEY_aaaaaa', description: 'd', home: '/h', by: 'agent', level: 'session', rules: [{ id: 2, kind: 'ask', text: 't' }, { nope: 1 }], programs: ['psql', 3] })
+  expect(s).toEqual({ name: 'A_KEY_aaaaaa', description: 'd', home: '/h', level: 'session', by: 'agent', programs: ['psql'], rules: [{ id: 2, kind: 'ask', text: 't' }] })
   expect(secretOf({ name: 'B_KEY_bbbbbb', level: 'weird' })).toMatchObject({ level: 'always', rules: [], programs: [] })
   expect(secretOf({ description: 'no name' })).toBeUndefined()
-  const l = listingOf({ ok: true, secrets: [{ name: 'A_KEY_aaaaaa' }, 7], grants: [{ name: 'A_KEY_aaaaaa', key: '/k', kind: 'repo', at: 1 }, { name: 1 }] })
+  const l = listingOf({ ok: true, secrets: [{ name: 'A_KEY_aaaaaa' }, 7], grants: [{ name: 'A_KEY_aaaaaa', key: '/k', kind: 'repo' }, { name: 1 }] })
   expect(l.secrets.length).toBe(1)
-  expect(l.grants).toEqual([{ name: 'A_KEY_aaaaaa', key: '/k', kind: 'repo', at: 1 }])
+  expect(l.grants).toEqual([{ name: 'A_KEY_aaaaaa', key: '/k', kind: 'repo' }])
   expect(listingOf({ ok: true })).toEqual({ secrets: [], grants: [] })
 })
 
@@ -345,20 +298,26 @@ test('KEYCHAIN_READ also covers the helper\'s service name beside security, and 
   expect(usedAsVariable('echo $A_KEY_aaaaaab', 'A_KEY_aaaaaa')).toBe(false)
 })
 
-test('levels: order, stricter and weaker', () => {
-  expect(stricter('open', 'session')).toBe('session')
-  expect(stricter('always', 'open')).toBe('always')
+test('isWeaker: only a looser level', () => {
   expect(isWeaker('always', 'session')).toBe(true)
   expect(isWeaker('open', 'always')).toBe(false)
   expect(isWeaker('session', 'session')).toBe(false)
 })
 
-test('checkPrograms: bare names and absolute paths, at most 8, no spaces, duplicates dropped', () => {
-  expect(checkPrograms(undefined)).toEqual({ programs: [] })
-  expect(checkPrograms(['psql', '/opt/homebrew/bin/pg_dump', 'psql'])).toEqual({ programs: ['psql', '/opt/homebrew/bin/pg_dump'] })
-  for (const bad of ['psql', [1], ['psql -c'], ['a b'], ['./psql'], ['rel/psql'], ['/'], ['/a/../b'], ['/bin/'], ['-x'], ['']]) expect(checkPrograms(bad)).toHaveProperty('error')
-  expect(checkPrograms(Array.from({ length: 9 }, (_, i) => `p${i}`))).toHaveProperty('error')
-  expect(checkPrograms(Array.from({ length: 8 }, (_, i) => `p${i}`))).toHaveProperty('programs')
+test('programsOf and suggestedOf read what the model gave, and refuse only another shape', () => {
+  expect(programsOf(undefined)).toEqual({ programs: [] })
+  expect(programsOf(['psql', ' /opt/homebrew/bin/pg_dump ', 'psql'])).toEqual({ programs: ['psql', '/opt/homebrew/bin/pg_dump'] })
+  for (const bad of ['psql', [1], null]) expect(programsOf(bad)).toHaveProperty('error')
+  expect(suggestedOf(undefined)).toEqual({ rules: [] })
+  expect(suggestedOf([{ kind: 'block', rule: 'no prod' }, { kind: 'ask', rule: 'staging only' }])).toEqual({ rules: [{ kind: 'block', text: 'no prod' }, { kind: 'ask', text: 'staging only' }] })
+  expect(suggestedOf([{ kind: 'ask', rule: 'fine' }, { kind: 'maybe', rule: 'x' }])).toEqual({ error: 'rules[2]: kind must be "block" or "ask".' })
+  expect(suggestedOf([{ kind: 'ask' }])).toEqual({ error: 'rules[1]: rule must be a string.' })
+  expect(suggestedOf('no')).toHaveProperty('error')
+})
+
+test('visiblePath shows by number what a person would not see or a terminal would reorder', () => {
+  expect(visiblePath('/opt/my check')).toBe('/opt/my check')
+  expect(visiblePath('/a\u200bb\u00a0c\nd\u05d0')).toBe('/a\\u{200b}b\\u{a0}c\\u{a}d\\u{5d0}')
 })
 
 test('widensPrograms: any after a list, or a program outside it; narrowing never widens', () => {
@@ -381,7 +340,8 @@ test('parseCommand: level and programs, with the plain words', () => {
   expect(parseCommand(`programs ${n} any`)).toEqual({ kind: 'programs', name: n, programs: [] })
   expect(parseCommand(`programs ${n}`)).toEqual({ kind: 'show', name: n, what: 'programs' })
   expect(parseCommand('programs').kind).toBe('error')
-  expect(parseCommand(`programs ${n} ../x`).kind).toBe('error')
+  // What a program may look like is the helper's to say.
+  expect(parseCommand(`programs ${n} ../x ../x`)).toEqual({ kind: 'programs', name: n, programs: ['../x'] })
   expect(parseCommand('level nope open').kind).toBe('error')
 })
 
@@ -397,11 +357,13 @@ test('a renamed command keeps its old name, and help shows only the new one', ()
 test('every command of the help is understood', () => {
   for (const { usage } of COMMANDS.flatMap(g => g.commands)) {
     const typed = usage.replace(/^\/secret ?/, '').replace('<BASE_NAME>', 'A').replace('<NAME>', 'A_aaaaaa').replace('<id>', '1').replace('no-prompt|once|always', 'once').replace('block|ask', 'ask').replace('<program>...', 'psql').replace('key <name>', 'key jev').replace(/ \[[a-z]+\]/, '').replace(/<[^>]+>/g, 'words')
-    expect([usage, ['help', 'error'].includes(parseCommand(typed).kind)]).toEqual([usage, false])
+    // An unknown word is the help too.
+    expect([usage, parseCommand(typed).kind === 'error' || (parseCommand(typed).kind === 'help' && typed !== 'help')]).toEqual([usage, false])
   }
 })
 
 test('a level or programs command with only a name shows what is set and whole commands that change it', () => {
+  const showSetting = (s: Partial<Secret>, what: 'level' | 'programs') => show({ ...secret('N_aaaaaa', '/h'), ...s }, what)
   const limited = showSetting({ name: 'N_aaaaaa', level: 'open', programs: ['psql'] }, 'programs')
   expect(limited).toContain('Only these programs may use N_aaaaaa: psql')
   expect(limited).toContain('/secret programs N_aaaaaa any: any program may use it')
@@ -413,10 +375,10 @@ test('a level or programs command with only a name shows what is set and whole c
   expect(level).not.toContain('/secret level N_aaaaaa once')
 })
 
-test('changeNote for a level and a program change; secretBrief and fingerprint carry the level and the programs', () => {
+test('changeNote for a level and a program change; the fingerprint carries the level and the programs', () => {
   expect(changeNote({ kind: 'updated', name: 'N_aaaaaa', description: true, value: false, level: 'always', programs: ['psql'] })).toBe(`updated N_aaaaaa (description, level: always ask and programs: psql). ${LIST_HINT}`)
   expect(changeNote({ kind: 'updated', name: 'N_aaaaaa', description: false, value: false, programs: [] })).toContain('programs: any')
-  const s = { description: 'd', rules: [], level: 'open', programs: [] as string[] }
+  const s = { description: 'd', rules: [], level: 'open' as const, programs: [] as string[] }
   expect(fingerprint({ ...s, level: 'always' })).not.toBe(fingerprint(s))
   expect(fingerprint({ ...s, programs: ['psql'] })).not.toBe(fingerprint(s))
 })
@@ -436,20 +398,20 @@ test('the tools take level and programs, and the prompt section explains levels,
 })
 
 test('listRows: the rows hold the text of listText, whole and in order, with the tones that matter', () => {
-  const s = (name: string, over: Partial<Secret>): Secret => ({ name, base: 'X', description: 'd', home: '/w', createdAt: 0, by: 'person', level: 'session', rules: [], programs: [], locks: [], ...over }) as Secret
+  const s = (name: string, over: Partial<Secret>): Secret => ({ name, description: 'd', home: '/w', by: 'person', level: 'session', rules: [], programs: [], ...over })
   const ws: Workspace = { root: '/w', mainRoot: '/m' }
   const text = listText(
     {
       secrets: [
-        s('A_KEY_abc123', { level: 'open', programs: ['psql', 'pg_dump'], description: 'one: two (added in x)', rules: [{ id: 1, kind: 'ask', text: 'a (b): c', by: 'person', at: 0 }, { id: 2, kind: 'block', text: 'no', by: 'person', at: 0 }] }),
+        s('A_KEY_abc123', { level: 'open', programs: ['psql', 'pg_dump'], description: 'one: two (added in x)', rules: [{ id: 1, kind: 'ask', text: 'a (b): c' }, { id: 2, kind: 'block', text: 'no' }] }),
         s('B_KEY_abc123', { level: 'always' }),
         s('C_KEY_abc123', { home: '/else' }),
         ...['D', 'E', 'F'].map(n => s(`${n}_KEY_abc123`, { home: '/else' })),
       ],
       grants: [
-        { name: 'D_KEY_abc123', key: '/w', kind: 'path', at: 0 },
-        { name: 'E_KEY_abc123', key: '/m', kind: 'repo', at: 0 },
-        { name: 'F_KEY_abc123', key: '/', kind: 'path', at: 0 },
+        { name: 'D_KEY_abc123', key: '/w', kind: 'path' },
+        { name: 'E_KEY_abc123', key: '/m', kind: 'repo' },
+        { name: 'F_KEY_abc123', key: '/', kind: 'path' },
       ],
     },
     ws,
@@ -463,6 +425,7 @@ test('listRows: the rows hold the text of listText, whole and in order, with the
   // A list kept from 0.1.2 has both on one line.
   expect(listRows(text.replace('\n    only with', '; only with'))!.flatMap(r => r.parts).find(p => p.text === 'no prompt')?.tone).toBe('warn')
   expect(text).toContain('\n  D_KEY_abc123: allowed in this folder (/w)\n  E_KEY_abc123: allowed in all worktrees of this repo (/m)\n  F_KEY_abc123: allowed in a folder above this one (/)\n')
+  expect(text).toContain('\n  C_KEY_abc123: added in /else (to allow it here: /secret grant C_KEY_abc123)')
   expect(tone('allowed in this folder')).toBeUndefined()
   expect(tone(' (/w)')).toBe('dim')
   expect(tone('A_KEY')).toBe('name')

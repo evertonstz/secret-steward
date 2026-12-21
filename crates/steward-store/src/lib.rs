@@ -36,7 +36,7 @@ mod keychain {
         plug::{Store, StoreError},
     };
 
-    pub const SERVICE: &str = "secret-steward";
+    pub(crate) const SERVICE: &str = "secret-steward";
     const ACCOUNT: &str = "store";
     const NOT_FOUND: i32 = -25300;
 
@@ -130,7 +130,7 @@ mod keychain {
 }
 
 #[cfg(target_os = "macos")]
-pub use keychain::{KeychainStore, SERVICE};
+pub use keychain::KeychainStore;
 
 #[cfg(test)]
 mod tests {
@@ -204,6 +204,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn saving_reads_nothing() {
+        use super::keychain::SERVICE;
         use security_framework::os::macos::keychain::CreateOptions;
         use steward_core::plug::Store as _;
 

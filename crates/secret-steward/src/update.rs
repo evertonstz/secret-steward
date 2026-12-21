@@ -1,9 +1,9 @@
 //! Tells whether Homebrew has a newer version that waits for `secret-steward setup`. Without the network: Homebrew
 //! looks for releases. Nothing of that folder is run, since any program of the user can write there.
 
-use std::{fs::OpenOptions, io::Read as _, os::unix::fs::OpenOptionsExt as _, path::Path};
+use std::path::Path;
 
-use crate::host::Host;
+use crate::{host::Host, looking::read_file};
 
 /// A plugin manifest is far smaller.
 const MANIFEST_MAX: u64 = 64 * 1024;
@@ -26,18 +26,8 @@ fn parse(text: &str) -> Option<Version> {
 
 /// The version in the manifest of the plugin that comes with the program.
 fn version_in(manifest: &Path) -> Option<Version> {
-    // Without O_NONBLOCK, opening a pipe somebody put there would wait for ever. Checked on the open file, not the path.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(manifest)
-        .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut text = String::new();
-    file.take(MANIFEST_MAX).read_to_string(&mut text).ok()?;
-    let manifest: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let text = read_file(manifest, MANIFEST_MAX)?;
+    let manifest: serde_json::Value = serde_json::from_slice(&text).ok()?;
     parse(manifest["version"].as_str()?)
 }
 

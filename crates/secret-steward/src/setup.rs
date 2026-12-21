@@ -564,6 +564,11 @@ const PROGRAM: &str = "bin/secret-steward";
 /// The program that asks one checker. It lies beside the helper.
 const CHECKER: &str = "steward-checker";
 
+/// Where setup put the helper.
+pub fn program() -> PathBuf {
+    Path::new(INSTALLED).join(PROGRAM)
+}
+
 /// Where setup put the checking program. Never found from the path this program was started by: that can be a link in a
 /// folder of anybody, with another program beside it.
 pub fn checker() -> PathBuf {
@@ -793,14 +798,11 @@ mod tests {
             .collect()
     }
 
+    /// `ci.yml` leaves this one and the next out by name: GitHub's runners cannot use a code-signing identity from a
+    /// keychain made in the test ("no identity found"). A real Mac can, and runs them with `just test`.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_program_signed_twice_has_the_same_identity() {
-        // GitHub's macOS runners cannot use a code-signing identity from a keychain made in the test ("no identity
-        // found"); a real Mac can. The signing path is checked on a Mac by hand (`just test`) and by `setup` itself.
-        if std::env::var_os("GITHUB_ACTIONS").is_some() {
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         let id = test_identity();
         let requirement = |name: &str| {
@@ -886,11 +888,6 @@ mod tests {
             Arc,
             atomic::{AtomicBool, Ordering},
         };
-        // GitHub's macOS runners cannot use a code-signing identity from a keychain made in the test ("no identity
-        // found"); a real Mac can. The signing path is checked on a Mac by hand (`just test`) and by `setup` itself.
-        if std::env::var_os("GITHUB_ACTIONS").is_some() {
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("program");
         fs::copy("/usr/bin/true", &program).unwrap();

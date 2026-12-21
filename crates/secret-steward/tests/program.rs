@@ -113,10 +113,13 @@ impl World {
         if let Some(main) = main {
             c.arg("--main").arg(main);
         }
-        c.args(["--", command])
+        let out = c
+            .args(["--", command])
             .current_dir(folder)
             .output()
-            .unwrap()
+            .unwrap();
+        no_value_in(&out);
+        out
     }
     fn run(&self, command: &str) -> Output {
         self.run_as(&"a".repeat(32), DB, command)
@@ -141,6 +144,7 @@ fn start_call(cmd: &mut Command, request: &Value) -> Child {
         .arg("call")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mut to = child.stdin.take().unwrap();
@@ -151,11 +155,15 @@ fn start_call(cmd: &mut Command, request: &Value) -> Child {
 fn answer(child: Child) -> Value {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
-    assert!(
-        !text(&out.stdout).contains(VALUE),
-        "an answer holds the value"
-    );
+    no_value_in(&out);
     serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// Neither an answer nor an error may hold the value (rule 8).
+fn no_value_in(out: &Output) {
+    for (name, bytes) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
+        assert!(!text(bytes).contains(VALUE), "{name} holds the value");
+    }
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -394,7 +402,7 @@ fn a_linked_worktree_runs_with_the_main_repository_the_helper_found() {
     // A secret that only the repository `main` is granted.
     w.answers(&["yes"]);
     let g =
-        w.call(&json!({ "op": "allow", "name": DB, "by": "person", "workspace": { "root": cmain, "main": null }, "only": "repo" }));
+        w.call(&json!({ "op": "allow", "name": DB, "by": "person", "workspace": { "root": cmain, "mainRoot": null }, "only": "repo" }));
     assert_eq!(g["ok"], true, "{g}");
     let ticket = "f".repeat(32);
     // Not in `main` itself, so the home does not cover it; the grant does, once the helper knows the repository.
@@ -417,7 +425,7 @@ fn changes_that_loosen_or_destroy_need_a_touch_at_every_level() {
         let w = World::with(level);
         let other = w.path("other");
         fs::create_dir(&other).unwrap();
-        let workspace = json!({ "root": other, "main": null });
+        let workspace = json!({ "root": other, "mainRoot": null });
         let changes = [
             json!({ "op": "remove", "name": DB, "by": "person" }),
             json!({ "op": "allow", "name": DB, "by": "agent", "workspace": workspace, "only": null }),
@@ -478,6 +486,56 @@ fn a_plain_call_cannot_set_a_variable_that_loads_code() {
         text(&out.stderr)
     );
     assert_eq!(out.stdout, [] as [u8; 0]);
+}
+
+/// The agent runs with its output thrown away. Here it is kept, while everything that can be refused or fail does.
+#[test]
+fn the_agent_itself_prints_no_value() {
+    struct Ended(Child);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let w = World::new();
+    let printed = fs::File::create(w.path("printed")).unwrap();
+    let mut agent = Ended(
+        w.cmd()
+            .arg("agent")
+            .stdout(printed.try_clone().unwrap())
+            .stderr(printed)
+            .spawn()
+            .unwrap(),
+    );
+    wait_for(|| w.path("data/agent.sock").exists());
+    w.add(DB, "always", &json!({}));
+    let quoting = format!("echo {VALUE}");
+    for answer in ["no", "silence", "broken", "yes to another text", "click"] {
+        w.answers(&[answer]);
+        w.refused(DB, &quoting);
+        w.put("values", &format!("{VALUE}\n"));
+        w.answers(&[answer]);
+        let new_value = json!({ "op": "edit", "name": DB, "by": "person", "newValue": true });
+        assert_eq!(w.call(&new_value)["ok"], false, "{answer}");
+    }
+    for level in ["open", "session"] {
+        w.put("values", &format!("{VALUE}\n"));
+        w.answers(&["yes"]);
+        let edit = json!({ "op": "edit", "name": DB, "by": "person", "level": level });
+        assert_eq!(w.call(&edit)["ok"], true, "{level}");
+        w.put("claude-leak", "fail");
+        w.answers(&["no"]);
+        w.refused(DB, &quoting);
+        w.put("claude-leak", "fine");
+    }
+    w.answers(&["yes"]);
+    let out = w.run("echo \"$DB_URL_a1b2c3\"; exit 3");
+    assert_eq!(out.status.code(), Some(3));
+    // It was this agent that did all of it, and not another one that took over.
+    assert!(agent.0.try_wait().unwrap().is_none());
+    let printed = w.read("printed");
+    assert!(!printed.contains(VALUE), "{printed}");
 }
 
 const RULE: &str = "no writes at all";
@@ -667,6 +725,36 @@ fn a_script_is_shown_to_the_checkers_and_a_changed_one_is_checked_again() {
 }
 
 #[test]
+fn claude_is_told_once_how_a_script_can_be_read() {
+    let w = World::with("open");
+    fs::write(w.root().join("plain"), "echo hello\n").unwrap();
+    fs::write(w.root().join("go.sh"), "echo hello\n").unwrap();
+    let note = |command: &str| {
+        w.answers(&["yes"]);
+        let out = w.run(command);
+        assert!(out.status.success());
+        text(&out.stderr).contains("secret-steward: note: ")
+    };
+    assert!(!note("sh go.sh"), "it was read");
+    assert!(note("sh ./plain"));
+    assert!(!note("sh ./plain"), "once is enough");
+    w.put("session", "78");
+    assert!(note("sh ./plain"), "another session was not told");
+    fs::remove_file(w.path("session")).unwrap();
+    assert!(!note("sh ./plain"), "a person reads it in the window");
+}
+
+#[test]
+fn what_is_so_already_is_not_asked() {
+    let w = World::with("open");
+    let work = w.root().to_string_lossy().into_owned();
+    let allow = json!({ "op": "allow", "name": DB, "by": "person", "workspace": { "root": work, "mainRoot": null }, "only": null });
+    let a = w.call(&allow);
+    assert_eq!((&a["ok"], &a["changed"]), (&json!(true), &json!(false)));
+    assert_eq!(w.read("asked"), "");
+}
+
+#[test]
 fn no_value_reaches_a_checker_or_the_log() {
     for level in ["open", "session", "always"] {
         let w = World::with_rule(level).with_jev();
@@ -725,6 +813,8 @@ fn an_outside_checker_only_stops_until_it_is_trusted() {
         (false, 1),
         "another file is not trusted"
     );
+    let listed = w.call(&json!({ "op": "checkers" }));
+    assert_eq!(listed["checkers"]["programs"][0]["isTrusted"], false);
     assert_eq!(
         call("checker_remove", "yes")["checkers"]["programs"],
         json!([])
@@ -778,7 +868,7 @@ fn the_log_is_for_the_person_in_a_terminal() {
         "{shown}"
     );
     assert!(
-        shown.contains("6 more lines. All of them: secret-steward log --full"),
+        shown.contains("6 more lines are kept. See them: secret-steward log --full"),
         "{shown}"
     );
     assert_eq!(
@@ -798,6 +888,15 @@ fn the_log_is_for_the_person_in_a_terminal() {
     w.answers(&["no"]);
     let out = w.cmd().arg("log").output().unwrap();
     assert!(!out.status.success() && out.stdout.is_empty());
+    // The person reads this one, not Claude.
+    assert_eq!(text(&out.stderr), "secret-steward: You said no.\n");
+    w.answers(&["broken"]);
+    let out = w.cmd().arg("log").output().unwrap();
+    assert!(
+        text(&out.stderr).contains("You could not be asked"),
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 #[test]
@@ -831,6 +930,9 @@ fn the_window_with_the_secrets_asks_like_everybody_else() {
         assert_eq!(press(not_here, "yes").1, 0);
         assert!(shown().contains("something unknown"));
     }
+    let remove = json!({ "op": "remove", "name": DB, "by": "person" });
+    press(remove, "broken");
+    assert!(shown().contains("You could not be asked"), "{}", shown());
 }
 
 #[test]
@@ -886,7 +988,7 @@ fn the_list_shows_everything_but_values() {
     let folder = |op: &str, name: &str| {
         fs::create_dir_all(w.path(name)).unwrap();
         w.answers(&["yes"]);
-        w.call(&json!({ "op": op, "name": DB, "by": "person", "workspace": { "root": w.path(name), "main": null }, "only": "path" }))
+        w.call(&json!({ "op": op, "name": DB, "by": "person", "workspace": { "root": w.path(name), "mainRoot": null }, "only": "path" }))
     };
     for name in ["kept", "gone"] {
         let a = folder("allow", name);

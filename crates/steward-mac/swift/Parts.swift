@@ -2,18 +2,18 @@ import AppKit
 
 // What a question is made of. Rust fills it from the request text, with hidden characters already made visible.
 
-struct Fact: Decodable {
+struct Fact: Codable {
   let label: String, text: String, claude: Bool
 }
-struct Finding: Decodable {
+struct Finding: Codable {
   let tone: String, label: String, text: String
 }
-struct Choice: Decodable {
+struct Choice: Codable {
   let value: String, label: String, note: String
 }
 
 /// Something to fill in. One that is not known here makes the whole question unreadable, and then nobody is asked.
-enum Part: Decodable {
+enum Part: Codable {
   case pick(id: String, label: String, choices: [Choice], chosen: String)
   case ticks(id: String, label: String, choices: [Choice], claude: Bool)
   case words(label: String)
@@ -34,10 +34,34 @@ enum Part: Decodable {
     case let other: throw DecodingError.dataCorruptedError(forKey: .part, in: c, debugDescription: "no part \(other)")
     }
   }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .pick(let id, let label, let choices, let chosen):
+      try c.encode("pick", forKey: .part)
+      try c.encode(id, forKey: .id)
+      try c.encode(label, forKey: .label)
+      try c.encode(choices, forKey: .choices)
+      try c.encode(chosen, forKey: .chosen)
+    case .ticks(let id, let label, let choices, let claude):
+      try c.encode("ticks", forKey: .part)
+      try c.encode(id, forKey: .id)
+      try c.encode(label, forKey: .label)
+      try c.encode(choices, forKey: .choices)
+      try c.encode(claude, forKey: .claude)
+    case .words(let label):
+      try c.encode("words", forKey: .part)
+      try c.encode(label, forKey: .label)
+    case .value(let label):
+      try c.encode("value", forKey: .part)
+      try c.encode(label, forKey: .label)
+    }
+  }
 }
 
 /// What the person filled in, as Rust reads it.
-struct Filled: Encodable {
+struct Filled: Codable {
   var picks: [String: String] = [:]
   var ticks: [String: [String]] = [:]
   var words = ""

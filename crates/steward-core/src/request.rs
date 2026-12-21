@@ -74,8 +74,8 @@ impl Request {
 
 /// Characters that hide, reorder text or imitate a space: controls, line separators, direction marks, zero-width ones and
 /// those drawn as nothing or as a blank (a shell does not split words at such a blank). The plugin has the same list in
-/// `plugin/hooks/lib/visible.ts`. A table and not `regex`: the class `[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}]`
-/// gives the same answer for every code point (checked 2026-12-21), and the core takes no regex engine (D102).
+/// `plugin/hooks/lib/visible.ts`. A table and not `regex`: the core takes no regex engine (D102). A test compares it with
+/// the class `[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}]`, written down for every code point.
 pub fn is_hidden(c: char) -> bool {
     c.is_control()
         || (c.is_whitespace() && c != ' ')
@@ -159,22 +159,11 @@ pub fn visible(text: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::{asks, model::Level};
+    use crate::asks;
     use proptest::prelude::*;
 
     pub(crate) fn run(command: &str) -> Question {
-        asks::run(&asks::RunFacts {
-            secret: "DB_URL_a1b2c3",
-            level: Level::Always,
-            is_open: false,
-            program: "/bin/zsh",
-            folder: "/work/repo",
-            asked_by: "Claude Code session 7",
-            is_claude: true,
-            command,
-            findings: &[],
-            does: None,
-        })
+        asks::run(&asks::tests::run_facts(command))
     }
 
     #[test]
@@ -189,6 +178,53 @@ pub(crate) mod tests {
         assert!(Request::parse(&r.text().replacen("\"v\":2", "\"v\":3", 1)).is_err());
         assert!(Request::parse(&r.text().replacen('{', "{\"danger\":\"x\",", 1)).is_err());
         assert!(Request::parse("").is_err());
+    }
+
+    /// The class named at [`is_hidden`], without the plain space, as Unicode 18 has it (listed with `node`, 2026-12-21).
+    #[rustfmt::skip]
+    const CLASS: [(u32, u32); 32] = [
+        (0x0, 0x1f),
+        (0x7f, 0xa0),
+        (0xad, 0xad),
+        (0x34f, 0x34f),
+        (0x600, 0x605),
+        (0x61c, 0x61c),
+        (0x6dd, 0x6dd),
+        (0x70f, 0x70f),
+        (0x890, 0x891),
+        (0x8e2, 0x8e2),
+        (0x115f, 0x1160),
+        (0x1680, 0x1680),
+        (0x17b4, 0x17b5),
+        (0x180b, 0x180f),
+        (0x2000, 0x200f),
+        (0x2028, 0x202f),
+        (0x205f, 0x206f),
+        (0x3000, 0x3000),
+        (0x3164, 0x3164),
+        (0xfe00, 0xfe0f),
+        (0xfeff, 0xfeff),
+        (0xffa0, 0xffa0),
+        (0xfff0, 0xfffb),
+        (0x110bd, 0x110bd),
+        (0x110cd, 0x110cd),
+        (0x13430, 0x1343f),
+        (0x1bca0, 0x1bca3),
+        (0x1d173, 0x1d17a),
+        (0xe0000, 0xe0fff),
+        // Not in the class, but fonts draw them as an empty cell.
+        (0x2800, 0x2800),
+        (0x16fe4, 0x16fe4),
+        (0x1d159, 0x1d159),
+    ];
+
+    #[test]
+    fn every_hidden_character_is_known() {
+        for c in '\0'..=char::MAX {
+            let n = u32::from(c);
+            let wanted = CLASS.iter().any(|(from, to)| (*from..=*to).contains(&n));
+            assert_eq!(is_hidden(c), wanted, "U+{n:04X}");
+        }
     }
 
     #[test]

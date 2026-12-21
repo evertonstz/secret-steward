@@ -12,7 +12,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use steward_core::{
     Secret,
     approval::{self, Approval},
-    model::Session,
+    model::{CheckersView, Grant, Session, View},
     plug::{Answer, Approver, AskError, Lock, LockError, Proof},
     question::{Filled, Needs, Part},
     request::Request,
@@ -26,6 +26,7 @@ const IDLE: f64 = approval::IDLE_SECONDS as f64;
 #[allow(clippy::cast_precision_loss)]
 const MOST: f64 = approval::ASK_SECONDS as f64;
 
+mod browser;
 mod paint;
 
 mod ffi {
@@ -65,6 +66,14 @@ mod ffi {
             act: extern "C" fn(*const u8, isize),
         ) -> i32;
         pub fn ss_browsing() -> i32;
+        #[cfg(test)]
+        pub fn ss_echo(
+            kind: i32,
+            json: *const u8,
+            count: isize,
+            out: *mut *mut u8,
+            out_count: *mut isize,
+        ) -> i32;
     }
 }
 
@@ -272,19 +281,22 @@ extern "C" fn pressed(request: *const u8, count: isize) {
     }
 }
 
-/// Shows the window with the secrets, or what changed in it. `opens`: bring it up when it is closed. `act` gets each
-/// request of the person as JSON, on the main thread: it must not wait there.
-pub fn show_secrets(state: &str, opens: bool, act: fn(String)) -> bool {
+/// Shows the window with the secrets, or what changed in it. `why`: why the last change was not made. `opens`: bring it up
+/// when it is closed. `act` gets each request of the person as JSON, on the main thread: it must not wait there.
+pub fn show_secrets(
+    secrets: &[View],
+    grants: &[Grant],
+    checkers: &CheckersView,
+    why: Option<&str>,
+    opens: bool,
+    act: fn(String),
+) -> bool {
+    let Some(state) = browser::state(secrets, grants, checkers, why) else {
+        return false;
+    };
     let _ = PRESSED.set(act);
     // SAFETY: the text outlives the call, which copies it before it returns; `pressed` is a plain function.
-    unsafe {
-        ffi::ss_browse(
-            state.as_ptr(),
-            size(state.as_bytes()),
-            opens.into(),
-            pressed,
-        ) == 1
-    }
+    unsafe { ffi::ss_browse(state.as_ptr(), size(&state), opens.into(), pressed) == 1 }
 }
 
 /// Whether the window with the secrets is open. Not from the main thread.
@@ -305,12 +317,10 @@ mod tests {
     use steward_core::approval::Desk;
     use steward_testkit::contract::{example, lock_contract};
 
-    /// Without a finger every attempt must end in "no", and no prompt may appear. A virtual machine has no enclave.
+    /// Without a finger every attempt must end in "no", and no prompt may appear. A virtual machine has no enclave:
+    /// `ci.yml` leaves this one out by name.
     #[test]
     fn the_enclave_lock_stays_shut_without_a_touch() {
-        if EnclaveLock.seal(&Secret::new(vec![1; 32])).is_err() {
-            return;
-        }
         lock_contract(&EnclaveLock, None);
     }
 
@@ -371,6 +381,77 @@ mod tests {
         }
     }
 
+    /// The text as the Swift half reads it and writes it again. `None`: it could not read it.
+    fn echo(kind: i32, json: &[u8]) -> Option<serde_json::Value> {
+        // SAFETY: the text outlives the call, which only reads `count` bytes of it.
+        let (code, back) =
+            collect(|p, n| unsafe { ffi::ss_echo(kind, json.as_ptr(), size(json), p, n) });
+        back.filter(|_| code == 1)
+            .map(|b| serde_json::from_slice(&b).unwrap())
+    }
+
+    /// Swift leaves out a field that is null.
+    fn without_nulls(v: serde_json::Value) -> serde_json::Value {
+        use serde_json::Value;
+        match v {
+            Value::Object(o) => o
+                .into_iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k, without_nulls(v)))
+                .collect(),
+            Value::Array(a) => a.into_iter().map(without_nulls).collect(),
+            other => other,
+        }
+    }
+
+    fn same_on_both_sides(kind: i32, json: &[u8], what: &str) {
+        let ours = without_nulls(serde_json::from_slice(json).unwrap());
+        assert_eq!(echo(kind, json), Some(ours), "{what}");
+    }
+
+    #[test]
+    fn swift_reads_every_field_of_every_question() {
+        for (name, question) in steward_core::asks::examples() {
+            let request = Desk::default().issue(question, [0; 16], 0).unwrap();
+            same_on_both_sides(0, &text_of(&request, 2).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn swift_reads_every_field_of_the_window_with_the_secrets() {
+        let hidden = "for a\u{202e}b\u{200b}";
+        let secret: View = serde_json::from_value(serde_json::json!({
+            "name": "K_a1b2c3", "base": "K", "description": hidden, "home": format!("/w/{hidden}"), "createdAt": 1,
+            "by": "agent", "describedBy": "agent", "level": "session", "programs": [hidden, "psql"], "locks": ["mac"],
+            "rules": [{ "id": 7, "kind": "block", "text": hidden, "by": "person", "at": 1 }],
+        }))
+        .unwrap();
+        let grant: Grant = serde_json::from_value(
+            serde_json::json!({ "name": "K_a1b2c3", "key": format!("/x/{hidden}"), "kind": "repo", "at": 1 }),
+        )
+        .unwrap();
+        let checkers: CheckersView = serde_json::from_value(
+            serde_json::json!({ "jev": true, "programs": [{ "name": "mine", "path": "/opt/x", "isTrusted": true }] }),
+        )
+        .unwrap();
+        let state = browser::state(&[secret], &[grant], &checkers, Some(hidden)).unwrap();
+        same_on_both_sides(1, &state, "the state");
+
+        let read = echo(1, &state).unwrap();
+        let shown = "for a\\u{202e}b\\u{200b}";
+        let secret = &read["secrets"][0];
+        assert_eq!(secret["shown"]["description"], shown);
+        assert_eq!(secret["shown"]["home"], format!("/w/{shown}"));
+        assert_eq!(secret["shown"]["programs"], format!("{shown}, psql"));
+        assert_eq!(secret["rules"][0]["text"], shown);
+        assert_eq!(read["grants"][0]["shown"], format!("/x/{shown}"));
+        assert_eq!(read["message"], shown);
+        // What is edited or sent back is the text itself.
+        assert_eq!(secret["description"], hidden);
+        assert_eq!(secret["programs"][0], hidden);
+        assert_eq!(read["grants"][0]["key"], format!("/x/{hidden}"));
+    }
+
     #[test]
     fn what_was_filled_in_comes_back_and_a_value_only_where_one_was_asked() {
         let back =
@@ -381,5 +462,6 @@ mod tests {
         assert_eq!(words, None);
         assert!(read_back(back.to_vec(), false).unwrap().0.value.is_none());
         assert!(read_back(b"{}".to_vec(), false).is_none());
+        same_on_both_sides(2, back, "what was filled in");
     }
 }

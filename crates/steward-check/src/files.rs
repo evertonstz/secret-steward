@@ -1,9 +1,8 @@
 //! The local files a command runs or reads as code, as the checkers and the window get them. Which they are is found by
 //! `steward-checker`: it reads text that others wrote.
 //!
-//! Conservative: a path counts only when it is fully known from the command's own text. Anything built at run time (an
-//! unknown variable, a glob, a backtick, a brace list) is skipped. Only files with a source ending are ever opened: never
-//! `.env`, `.json`, a key or a file without an ending, which may be a key (D74).
+//! Only files with a source ending are ever opened: never `.env`, `.json`, a key or a file without an ending, which may be
+//! a key (D74).
 
 use std::collections::BTreeMap;
 
@@ -19,6 +18,9 @@ pub const NOT_SHOWN_MAX: usize = 8;
 pub const COMMAND_MAX: usize = 20_000;
 /// A file over this many bytes is not read.
 pub const FILE_BYTES_MAX: u64 = 1_000_000;
+/// An outside checker's file over this many bytes is not taken for a program. The fingerprint that is trusted and the one
+/// that is compared with it are made by two programs, and must agree.
+pub const CHECKER_BYTES_MAX: u64 = 200_000_000;
 
 pub const NOT_SHOWN: &str = "[not shown]";
 pub const NOT_SHOWN_STALE: &str = "[not shown: the command changes this file before using it; judge what the command writes to it]";
@@ -110,10 +112,20 @@ pub fn shown(plan: &[Planned], texts: &BTreeMap<String, String>) -> Vec<File> {
     out
 }
 
+/// What Claude is told once, when a script had no ending: only it can change the name (D74).
+pub fn ending_note(plan: &[Planned]) -> Option<&'static str> {
+    plan.iter().any(|p| p.usage == Use::Unnamed).then_some(
+        "The checks did not read a script of this command, because its name has no ending. For a script you wrote \
+         yourself, use an ending such as .sh or .py and run it by its plain path. Ask the person before you rename or \
+         move any other script.",
+    )
+}
+
 /// What of `plan` was not read, at most 8 and a count of the rest. The window speaks as the helper, and a hostile
 /// repository can choose a file's name: no name may hold a sentence.
 pub fn unread(plan: &[Planned], texts: &BTreeMap<String, String>) -> Vec<Unread> {
     const MAX: usize = 8;
+    let over = format!("only the first {FILES_MAX} scripts are read");
     let is_listed = plan.iter().any(|p| p.usage == Use::Unnamed);
     let mut out = Vec::new();
     for p in plan {
@@ -125,7 +137,7 @@ pub fn unread(plan: &[Planned], texts: &BTreeMap<String, String>) -> Vec<Unread>
             _ if p.path.is_empty() => "",
             Use::Unnamed => "its name has no ending such as .sh",
             Use::Stale => "the command changes it first",
-            Use::Over => "only the first 4 scripts are read",
+            Use::Over => over.as_str(),
             Use::Read => "it is missing or too large, or a secret is locked",
         };
         let name = p.path.rsplit('/').next().unwrap_or_default();

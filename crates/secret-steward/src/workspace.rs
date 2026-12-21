@@ -2,6 +2,9 @@
 //!
 //! `--root` and `--main` are the caller's claims. The folder is real (`current_dir`). The helper reads the main
 //! worktree of the repository from the files git keeps, with no subprocess, and refuses a claim that differs.
+//!
+//! Ours: `gix-discover` 0.58 finds the same folders, but believes a `.git` file that names somebody else's worktree and
+//! calls a submodule a linked worktree, so every check here would stay. It brings 51 crates (tried 2026-12-21).
 
 use std::{
     fs,

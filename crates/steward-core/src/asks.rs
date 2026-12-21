@@ -5,6 +5,7 @@ use crate::{
     model::{GrantKind, Level, Meta, Rule, RuleKind, Who},
     policy,
     question::{Choice, Effect, Fact, Finding, Kind, Part, Question, Tone},
+    service::ALLOW_SECONDS,
 };
 
 impl Level {
@@ -69,6 +70,7 @@ fn blank(kind: Kind, effect: Effect, title: String, no: &str, yes: &str) -> Ques
         command: None,
         parts: Vec::new(),
         note: String::new(),
+        lasts: false,
         no: no.to_owned(),
         yes: yes.to_owned(),
     }
@@ -121,7 +123,8 @@ pub struct RunFacts<'a> {
 }
 
 pub fn run(f: &RunFacts<'_>) -> Question {
-    let is_session = !f.is_open && f.level == Level::Session;
+    // Only a Claude Code session can keep a secret open.
+    let is_session = f.is_claude && !f.is_open && f.level == Level::Session;
     let effect = if f.is_open {
         Effect::Harmless
     } else {
@@ -154,10 +157,11 @@ pub fn run(f: &RunFacts<'_>) -> Question {
         command: Some(f.command.to_owned()),
         parts,
         note: if is_session {
-            "Later commands won't ask".to_owned()
+            "Later commands ask only about a risk".to_owned()
         } else {
             "Asks again next time".to_owned()
         },
+        lasts: is_session,
         ..blank(
             Kind::Run,
             effect,
@@ -178,7 +182,10 @@ pub fn run_once(meta: &Meta, command: &str, why: &str, unread: bool) -> Question
         Fact::new("Refused by", why),
         Fact::new(
             "After",
-            "exactly this command may run one time, in the next 10 minutes",
+            format!(
+                "exactly this command may run one time, in the next {} minutes",
+                ALLOW_SECONDS / 60
+            ),
         ),
     ];
     if unread {
@@ -195,7 +202,7 @@ pub fn run_once(meta: &Meta, command: &str, why: &str, unread: bool) -> Question
         ..blank(
             Kind::Run,
             Effect::Weakens,
-            "Let the refused command run once?".to_owned(),
+            format!("Let the refused command run once with {}?", meta.name),
             "Keep it refused",
             "Let it run once",
         )
@@ -239,7 +246,7 @@ pub fn new_secret(meta: &Meta, suggested: Option<Level>) -> Question {
             choices: meta
                 .rules
                 .iter()
-                .map(|r| Choice::new(r.id.to_string(), kind_word(r.kind), r.text.clone()))
+                .map(|r| Choice::new(r.id.to_string(), r.kind.word(), r.text.clone()))
                 .collect(),
             claude: meta.by == Who::Agent,
         });
@@ -258,13 +265,6 @@ pub fn new_secret(meta: &Meta, suggested: Option<Level>) -> Question {
             "Don't add it",
             "Store it",
         )
-    }
-}
-
-fn kind_word(kind: RuleKind) -> &'static str {
-    match kind {
-        RuleKind::Block => "block",
-        RuleKind::Ask => "ask",
     }
 }
 
@@ -333,7 +333,11 @@ fn steps(old: &Meta, new: &Meta, by: Who, has_value: bool) -> Vec<Step> {
     }
     if old.level != new.level {
         out.push(Step {
-            title: format!("Change when {name} asks for your touch?"),
+            title: match new.level {
+                Level::Open => format!("Use {name} with no prompt?"),
+                Level::Session => format!("Ask once per session for {name}?"),
+                Level::Always => format!("Always ask for {name}?"),
+            },
             what: "level",
             facts: vec![
                 Fact::new("Now", level_text(old.level)),
@@ -406,10 +410,10 @@ pub fn change(old: &Meta, new: &Meta, by: Who, has_value: bool) -> Option<Questi
     let mut steps = steps(old, new, by, has_value);
     let effect = if has_value && old.level != Level::Open {
         Effect::Final
-    } else if policy::loosened(old, new).is_empty() {
-        Effect::Harmless
-    } else {
+    } else if policy::is_looser(old, new) {
         Effect::Weakens
+    } else {
+        Effect::Harmless
     };
     let (text, facts, no, yes) = match steps.len() {
         0 => return None,
@@ -476,19 +480,17 @@ pub fn remove(meta: &Meta, by: Who) -> Question {
     }
 }
 
-/// `on`: a second lock is added, else one is taken away (D52).
-pub fn set_lock(meta: &Meta, lock: &str, on: bool) -> Question {
-    let (text, after, no, yes) = if on {
+/// `now` and `after`: the locks. One is added or taken away (D52).
+pub fn set_lock(meta: &Meta, lock: &str, now: &[String], after: &[String]) -> Question {
+    let (text, no, yes) = if after.len() > now.len() {
         (
             format!("Add the lock {lock} to {}?", meta.name),
-            "either lock opens the secret",
             "Keep the locks as they are",
             "Add the lock",
         )
     } else {
         (
             format!("Remove the lock {lock} from {}?", meta.name),
-            "only the other lock opens the secret",
             "Keep the lock",
             "Remove the lock",
         )
@@ -496,7 +498,10 @@ pub fn set_lock(meta: &Meta, lock: &str, on: bool) -> Question {
     Question {
         secret: meta.name.clone(),
         level: meta.level.title(),
-        facts: vec![Fact::new("After", after)],
+        facts: vec![
+            Fact::new("Now", format!("opens with {}", now.join(" or "))),
+            Fact::new("After", format!("opens with {}", after.join(" or "))),
+        ],
         ..blank(Kind::Change, Effect::Weakens, text, no, yes)
     }
 }
@@ -549,7 +554,7 @@ pub fn stop_allowing(meta: &Meta, by: Who, places: &[String]) -> Question {
         level: meta.level.title(),
         facts: places
             .iter()
-            .map(|p| Fact::new("Where", p.clone()))
+            .map(|p| Fact::new("Now", format!("Claude can use it in {p}")))
             .chain([Fact::new("After", "Claude can no longer use it there")])
             .collect(),
         ..blank(
@@ -613,7 +618,10 @@ pub fn add_checker(name: &str, path: &str) -> Question {
 
 pub fn remove_checker(name: &str) -> Question {
     Question {
-        facts: vec![Fact::new("After", "commands are no longer checked by it")],
+        facts: vec![
+            Fact::new("Now", "it checks every command that uses a secret"),
+            Fact::new("After", "commands are no longer checked by it"),
+        ],
         ..blank(
             Kind::Other,
             Effect::Weakens,
@@ -626,6 +634,10 @@ pub fn remove_checker(name: &str) -> Question {
 
 /// Jev's key. With one, Jev can settle clear cases and sees commands and scripts.
 pub fn jev_key(has_one: bool) -> Question {
+    let mut after = "Jev, a service of TypeSafe, sees every command that uses a secret and its scripts, and settles the clearest ones".to_owned();
+    if has_one {
+        after = format!("this key replaces the stored one. {after}");
+    }
     Question {
         facts: vec![
             Fact::new(
@@ -636,10 +648,7 @@ pub fn jev_key(has_one: bool) -> Question {
                     "no key: Claude checks alone"
                 },
             ),
-            Fact::new(
-                "After",
-                "Jev, a service of TypeSafe, sees every command that uses a secret and its scripts, and settles the clearest ones",
-            ),
+            Fact::new("After", after),
         ],
         parts: vec![Part::Value {
             label: "The key".to_owned(),
@@ -727,12 +736,26 @@ pub fn examples() -> Vec<(&'static str, Question)> {
         findings: &findings,
         does: Some("Reads one number."),
     };
+    let (one, both) = (["mac".to_owned()], ["mac".to_owned(), "passkey".to_owned()]);
+    let outside = |level| RunFacts {
+        asked_by: "a program outside Claude Code",
+        is_claude: false,
+        ..facts(level, false)
+    };
     let mut out = vec![
         ("run, always ask", run(&facts(Level::Always, false))),
         ("run, once per session", run(&facts(Level::Session, false))),
         (
             "run, risky with an open secret",
             run(&facts(Level::Session, true)),
+        ),
+        (
+            "run, once per session, outside Claude",
+            run(&outside(Level::Session)),
+        ),
+        (
+            "run, always ask, outside Claude",
+            run(&outside(Level::Always)),
         ),
         ("run once", run_once(&m, "psql -f x", "rule 1", true)),
         ("new secret", new_secret(&m, Some(Level::Always))),
@@ -749,8 +772,8 @@ pub fn examples() -> Vec<(&'static str, Question)> {
             ),
         ),
         ("remove", remove(&m, Who::Agent)),
-        ("add a lock", set_lock(&m, "passkey", true)),
-        ("remove a lock", set_lock(&m, "passkey", false)),
+        ("add a lock", set_lock(&m, "passkey", &one, &both)),
+        ("remove a lock", set_lock(&m, "passkey", &both, &one)),
         (
             "allow",
             allow(&m, Who::Agent, "/work/wt", Some("/work/main"), None),
@@ -763,6 +786,7 @@ pub fn examples() -> Vec<(&'static str, Question)> {
         ("trust a checker", trust_checker("mine", "/opt/mine")),
         ("remove a checker", remove_checker("mine")),
         ("jev key", jev_key(false)),
+        ("another jev key", jev_key(true)),
         ("read the log", read_log(200)),
     ];
     let changes: [(&str, Meta, bool); 11] = [
@@ -938,6 +962,31 @@ pub(crate) mod tests {
                 .any(|f| f.label == "After, programs" && f.text == "any program")
         );
         assert_eq!(q.needs(), Needs::Touch);
+    }
+
+    /// `docs/questions.md`: the first line names the secret and what will happen, and a change says what is so now.
+    #[test]
+    fn a_change_names_its_secret_and_says_what_is_so_now() {
+        assert!(by_name("run once").title.contains("DB_URL_a1b2c3"));
+        assert_eq!(
+            by_name("weaker level").title,
+            "Claude asks: use DB_URL_a1b2c3 with no prompt?"
+        );
+        for name in [
+            "add a lock",
+            "remove a lock",
+            "stop allowing",
+            "remove a checker",
+            "jev key",
+        ] {
+            let labels: Vec<_> = by_name(name).facts.into_iter().map(|f| f.label).collect();
+            for wanted in ["Now", "After"] {
+                assert!(labels.iter().any(|l| l == wanted), "{name}: {labels:?}");
+            }
+        }
+        let after = |has_one| jev_key(has_one).facts[1].text.clone();
+        assert!(after(true).contains("replaces the stored one"));
+        assert!(!after(false).contains("stored"));
     }
 
     #[test]

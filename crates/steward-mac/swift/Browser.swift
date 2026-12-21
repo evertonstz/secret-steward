@@ -4,21 +4,25 @@ import SwiftUI
 // The window with the secrets (D87). It shows what the helper hands it and sends one request for each press: it decides
 // nothing and holds no value. Every change is asked about in a window of its own, like one that came from Claude.
 
-struct Rule: Decodable, Identifiable { let id: Int; let kind, text, by: String }
-struct Stored: Decodable, Identifiable {
-  let name, description, home, describedBy, level: String
-  let rules: [Rule]
+struct Rule: Codable, Identifiable { let id: Int; let kind, text, by: String }
+/// `shown`: the same texts as they may be drawn. The others are for editing.
+struct Stored: Codable, Identifiable {
+  struct Texts: Codable { let description, programs, home: String }
+  let name, level, description, describedBy: String
   let programs: [String]
+  let rules: [Rule]
+  let shown: Texts
   var id: String { name }
 }
-struct Grant: Decodable, Hashable { let name, key, kind: String }
-struct Outside: Decodable, Identifiable {
+/// `key` goes back in a request, `shown` is drawn.
+struct Grant: Codable, Hashable { let name, key, kind, shown: String }
+struct Outside: Codable, Identifiable {
   let name, path: String
   let isTrusted: Bool
   var id: String { name }
 }
-struct Checkers: Decodable { let jev: Bool; let programs: [Outside] }
-struct Shown: Decodable {
+struct Checkers: Codable { let jev: Bool; let programs: [Outside] }
+struct Shown: Codable {
   var secrets: [Stored] = []
   var grants: [Grant] = []
   var checkers = Checkers(jev: false, programs: [])
@@ -29,10 +33,10 @@ struct Shown: Decodable {
 typealias Act = @convention(c) (UnsafePointer<UInt8>, Int) -> Void
 
 // A row is known by its id and never by `.tag`: that needs a part of Apple's compiler library which Rust does not link.
-private let kinds = [("block", "Refuses"), ("ask", "Asks")]
+private let kinds = [("block", "Block rule"), ("ask", "Ask rule")]
 private let levels = [("open", "No prompt"), ("session", "Once per session"), ("always", "Always ask")]
 private let means = [
-  "open": "Commands run with no touch", "session": "One touch, then it stays open for the session",
+  "open": "Commands run with no touch", "session": "One touch, then the secret stays open for the session",
   "always": "Every command waits for your touch",
 ]
 
@@ -140,7 +144,7 @@ private struct BrowserView: View {
         Section("Secrets") {
           ForEach(model.shown.secrets) { s in
             VStack(alignment: .leading, spacing: 2) {
-              Text(verbatim: s.name).font(.system(.body, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+              drawn(s.name).font(.system(.body, design: .monospaced)).lineLimit(1).truncationMode(.middle)
               Text(levels.first { $0.0 == s.level }?.1 ?? s.level).font(.caption).foregroundStyle(.secondary)
             }
           }
@@ -155,7 +159,7 @@ private struct BrowserView: View {
       .frame(minWidth: 220, idealWidth: 250, maxWidth: 270)
       VStack(spacing: 0) {
         if let m = model.shown.message {
-          Text(verbatim: m).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading).padding([.horizontal, .top], 20)
+          drawn(m).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading).padding([.horizontal, .top], 20)
         }
         if picked == Self.checks {
           ChecksView(model: model)
@@ -190,7 +194,7 @@ private struct SecretView: View {
           Image(systemName: "key.fill").font(.system(size: 20, weight: .medium)).foregroundStyle(.white)
             .frame(width: 42, height: 42).background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.gradient))
           VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: secret.name).font(.system(.title3, design: .monospaced).weight(.semibold)).textSelection(.enabled)
+            drawn(secret.name).font(.system(.title3, design: .monospaced).weight(.semibold)).textSelection(.enabled)
             Text(levels.first { $0.0 == secret.level }?.1 ?? secret.level).foregroundStyle(.secondary)
           }
         }
@@ -199,7 +203,7 @@ private struct SecretView: View {
       Section("What it is for") {
         HStack(alignment: .firstTextBaseline) {
           VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: secret.description).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            drawn(secret.shown.description).fixedSize(horizontal: false, vertical: true)
             if secret.describedBy == "agent" { Text("Claude's words").font(.caption).foregroundStyle(.secondary) }
           }
           Spacer()
@@ -225,7 +229,7 @@ private struct SecretView: View {
           if secret.programs.isEmpty {
             Text("Any program")
           } else {
-            Text(verbatim: secret.programs.joined(separator: "  ")).font(.system(.body, design: .monospaced))
+            drawn(secret.shown.programs).font(.system(.body, design: .monospaced))
           }
           Spacer()
           Button("Edit…") { editing = .programs }
@@ -243,7 +247,7 @@ private struct SecretView: View {
             }
             .menuStyle(.button).buttonStyle(.bordered).tint(r.kind == "block" ? .red : .orange).fixedSize()
             VStack(alignment: .leading, spacing: 3) {
-              Text(verbatim: r.text).fixedSize(horizontal: false, vertical: true)
+              drawn(r.text).fixedSize(horizontal: false, vertical: true)
               if r.by == "agent" { Text("Claude's words").font(.caption).foregroundStyle(.secondary) }
             }
             Spacer()
@@ -254,10 +258,10 @@ private struct SecretView: View {
         Button("Add a rule…") { editing = .rule }
       }
       Section("Where it works") {
-        LabeledContent("Added in") { Text(verbatim: secret.home) }
+        LabeledContent("Added in") { drawn(secret.shown.home) }
         ForEach(grants, id: \.self) { g in
           HStack {
-            Text(verbatim: g.kind == "repo" ? "\(g.key), all worktrees" : g.key)
+            drawn(g.kind == "repo" ? "\(g.shown), all worktrees" : g.shown)
             Spacer()
             Button("Stop allowing…") {
               model.change("stop_allowing", secret.name, ["workspace": ["root": g.key, "mainRoot": g.kind == "repo" ? g.key : nil]])
@@ -301,7 +305,7 @@ private struct EditSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(verbatim: title).font(.headline)
+      drawn(title).font(.headline)
       TextField("", text: $text, axis: .vertical).lineLimit(isLong ? 3...6 : 1...3).textFieldStyle(.roundedBorder)
         .font(isLong ? .body : .system(.body, design: .monospaced))
       Text(hint).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -331,13 +335,13 @@ private struct RuleSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(verbatim: "A new rule for \(secret)").font(.headline)
+      drawn("A new rule for \(secret)").font(.headline)
       TextField("", text: $text, prompt: Text("what must not happen, and what is fine"), axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
-      Picker("When a command breaks it", selection: $kind) {
+      Picker("What it is", selection: $kind) {
         ForEach(kinds, id: \.0) { Text($0.1) }
       }
       .pickerStyle(.segmented).fixedSize()
-      Text(kind == "block" ? "The command is refused." : "The command waits for your yes.").font(.caption).foregroundStyle(.secondary)
+      Text(kind == "block" ? "A command that breaks it is refused." : "A command that breaks it waits for your yes.").font(.caption).foregroundStyle(.secondary)
       HStack {
         Spacer()
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -379,9 +383,9 @@ private struct ChecksView: View {
         ForEach(model.shown.checkers.programs) { p in
           HStack {
             VStack(alignment: .leading) {
-              Text(verbatim: p.name)
-              Text(verbatim: "\(p.path)\n\(p.isTrusted ? "Trusted: it can stop and clear a command" : "It can only stop a command")")
-                .font(.caption).foregroundStyle(.secondary)
+              drawn(p.name)
+              drawn(p.path).font(.caption).foregroundStyle(.secondary)
+              Text(p.isTrusted ? "Trusted: it can stop and clear a command" : "It can only stop a command").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             if !p.isTrusted { Button("Trust…") { model.change("checker_trust", p.name) } }
@@ -415,7 +419,7 @@ private struct AddView: View {
         TextField("What it is for", text: $description)
         LabeledContent("Works in") {
           HStack {
-            Text(verbatim: folder.isEmpty ? "no folder yet" : folder).lineLimit(1).truncationMode(.middle)
+            drawn(folder.isEmpty ? "no folder yet" : folder).lineLimit(1).truncationMode(.middle)
             Button("Choose…") { if let f = chooseFolder("Choose") { folder = f } }
           }
         }

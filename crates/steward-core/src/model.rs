@@ -37,6 +37,15 @@ pub enum RuleKind {
     Ask,
 }
 
+impl RuleKind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Ask => "ask",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
     pub id: u32,
@@ -172,7 +181,7 @@ pub struct Checkers {
     pub programs: Vec<OutsideChecker>,
 }
 
-/// The checkers as a client sees them.
+/// The checkers as a client sees them, with the files as they are now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckersView {
     pub jev: bool,
@@ -188,7 +197,8 @@ pub struct OutsideView {
 }
 
 impl Checkers {
-    pub fn view(&self) -> CheckersView {
+    /// `fingerprint`: that of a file now. Trust holds for the file the person saw, not for its name (D88).
+    pub fn view(&self, fingerprint: impl Fn(&str) -> Option<String>) -> CheckersView {
         CheckersView {
             jev: self.jev_key.is_some(),
             programs: self
@@ -197,7 +207,7 @@ impl Checkers {
                 .map(|p| OutsideView {
                     name: p.name.clone(),
                     path: p.path.clone(),
-                    is_trusted: p.trusted.is_some(),
+                    is_trusted: p.trusted.is_some() && p.trusted == fingerprint(&p.path),
                 })
                 .collect(),
         }

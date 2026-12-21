@@ -11,7 +11,7 @@ export function listText(l: { secrets: readonly Secret[]; grants: readonly Grant
   const mine = l.grants.filter(g => grantReaches(g, ws))
   lines.push('', 'Allowed here from other folders:', ...(mine.length === 0 ? ['  none'] : mine.map(g => `  ${g.name}: ${reach(g, ws)} (${g.key})`)))
   const others = l.secrets.filter(s => !here.includes(s))
-  if (others.length > 0) lines.push('', 'Known, not usable here (/secret grant NAME):', ...others.map(s => `  ${s.name}: added in ${s.home}`))
+  if (others.length > 0) lines.push('', 'Known, not usable here:', ...others.map(s => `  ${s.name}: added in ${s.home} (to allow it here: /secret grant ${s.name})`))
   return lines.join('\n')
 }
 
@@ -23,8 +23,8 @@ const USABLE = 'Usable here:'
 const ONLY = 'only with: '
 
 /** `good`, `warn`, `bad`: how much a level or a rule holds back. */
-export type ListTone = 'head' | 'name' | 'dim' | 'good' | 'warn' | 'bad'
-export type ListPart = { text: string; tone?: ListTone }
+type ListTone = 'head' | 'name' | 'dim' | 'good' | 'warn' | 'bad'
+type ListPart = { text: string; tone?: ListTone }
 /** The parts put together are the line without its indent: nothing is left out or added. */
 export type ListRow = { indent: number; parts: ListPart[] }
 

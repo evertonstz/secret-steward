@@ -14,6 +14,9 @@ pub const IDLE_SECONDS: u64 = 60;
 /// No request lives longer than this, however busy its window is.
 pub const ASK_SECONDS: u64 = 9 * 60;
 
+/// How the message of a person's no begins.
+pub(crate) const SAID_NO: &str = "The person said no";
+
 /// Permission for one request, once. It is used up by value: opening a lock takes it.
 ///
 /// Nothing outside the core can make one:
@@ -120,9 +123,9 @@ impl Desk {
                 filled,
                 proof,
             }) => (request, filled, proof),
-            Ok(Answer::No { words: None }) => return declined("The person said no."),
+            Ok(Answer::No { words: None }) => return declined(&format!("{SAID_NO}.")),
             Ok(Answer::No { words: Some(words) }) => {
-                return declined(&format!("The person said no, and: \"{}\"", spoken(&words)));
+                return declined(&format!("{SAID_NO}, and: \"{}\"", spoken(&words)));
             }
             Err(AskError::Timeout) => {
                 return Err(Fail::new(Code::Timeout, "Nobody answered within a minute."));

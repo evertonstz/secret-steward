@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use steward_core::{plug::Approver, question::Needs};
 use steward_testkit::{
-    contract::{lock_contract, place_contract, transport_contract},
+    contract::{every_question_is_attacked, lock_contract, place_contract, transport_contract},
     fakes::{FakeApprover, FakeLock, Reaction, proof},
 };
 
@@ -18,6 +18,11 @@ fn the_fake_lock_passes() {
 #[test]
 fn every_attack_on_the_way_is_a_no() {
     transport_contract(|wire| wire);
+}
+
+#[test]
+fn no_question_is_left_out_of_the_attacks() {
+    every_question_is_attacked();
 }
 
 #[test]

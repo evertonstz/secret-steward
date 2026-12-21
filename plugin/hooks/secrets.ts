@@ -1,46 +1,44 @@
 // Every change to a secret or where it works: the helper asks the person in its own window, and answers.
 import { changeNote, type Delta } from './lib/changes.js'
-import { checkDescription } from './lib/describe.js'
 import { type Answer, type Request, secretOf } from './lib/helper.js'
-import { checkPrograms, type Grant, isLevel, isUsable, type Secret, type Who } from './lib/registry.js'
-import { checkRule, LEVEL_WORDS, RULES_MAX, type RuleKind, secretState, type Suggested } from './lib/rules.js'
-import { denyGrant, notDone, unknownSecret } from './lib/text.js'
+import { type Grant, isLevel, isUsable, programsOf, type Secret, type Who } from './lib/registry.js'
+import { LEVEL_WORDS, type RuleKind, secretState, type Suggested } from './lib/rules.js'
+import { denyGrant, notDone, problemText, unknownSecret } from './lib/text.js'
 import { type $, omitUndefined } from './engine.js'
 import { call, currentWorkspace, failureText, listing, WINDOW_MS } from './steward.js'
 import { markTold, reminder } from './told.js'
 
 /** A change that was made, with the helper's answer, or why not in the words of whoever asked for it. */
-export type Changed = { ok: true; answer: Extract<Answer, { ok: true }> } | { ok: false; text: string }
+type Changed = { ok: true; answer: Extract<Answer, { ok: true }> } | { ok: false; text: string }
 
 const refused = (text: string): Changed => ({ ok: false, text })
 
-/** Sends one change. The question, the person's answer and the change itself are the helper's. */
+/** Sends one change. Whether it is allowed and well formed, the question, the person's answer and the change itself are the helper's. */
 export async function change($: $, request: Request, who: Who): Promise<Changed> {
   const a = await call($, request, WINDOW_MS)
   if (a.ok) return { ok: true, answer: a }
   if (a.error === 'unknown_secret' && 'name' in request) return refused(unknownSecret(request.name, who))
-  return refused(notDone(a.error, failureText(a), who))
+  return refused(notDone(a.error, failureText(a, who), who))
 }
 
 type Extra = { suggested?: readonly Suggested[]; programs?: unknown; level?: unknown }
 type Added = { text: string; stored?: Secret }
 
-/** A new secret: one window shows the request, and takes the level, the rules to keep and the value (D4, D20, D35). */
+/** A new secret: one window shows the request, and takes the level, the rules to keep and the value (D35, D40, D80). */
 export async function addSecret($: $, requested: string, description: unknown, by: Who, extra: Extra = {}): Promise<Added> {
-  const described = checkDescription(description)
-  if ('error' in described) return { text: described.error }
-  const programs = checkPrograms(extra.programs)
+  if (typeof description !== 'string') return { text: 'description must be a string: say what the credential is for.' }
+  const programs = programsOf(extra.programs)
   if ('error' in programs) return { text: programs.error }
   const { level } = extra
   if (level !== undefined && !isLevel(level)) return { text: 'level must be "open", "session" or "always".' }
   const l = await listing($)
-  if (!l.ok) return { text: l.text }
+  if (!l.ok) return { text: problemText(l.problem, by) }
   const suggested = extra.suggested ?? []
   const ws = await currentWorkspace($)
-  const r = await change($, omitUndefined({ op: 'add' as const, base: requested, description: described.text, home: ws.root, by, level, programs: programs.programs, rules: suggested.map(x => ({ kind: x.kind, text: x.text })) }), by)
+  const r = await change($, omitUndefined({ op: 'add' as const, base: requested, description, home: ws.root, by, level, programs: programs.programs, rules: suggested.map(x => ({ kind: x.kind, text: x.text })) }), by)
   if (!r.ok) return { text: r.text }
   const stored = secretOf(r.answer['secret'])
-  if (stored === undefined) return { text: 'The secret was stored. Call list_secrets for its name.' }
+  if (stored === undefined) return { text: `The secret was stored. ${by === 'person' ? 'See its name with /secret list.' : 'Call list_secrets for its name.'}` }
   if (by === 'agent') markTold([stored])
   const kept = suggested.length === 0 ? '' : stored.rules.length === 0 ? ' None of your suggested rules were kept.' : ` Rules kept: ${stored.rules.map(x => `${x.id} (${x.kind}) "${x.text}"`).join('; ')}.`
   const only = stored.programs.length === 0 ? '' : ` Programs: ${stored.programs.join(', ')}.`
@@ -69,20 +67,18 @@ export async function ensureGrants($: $, wanted: readonly Secret[], grants: read
   return undefined
 }
 
-export type RuleChange = { op: 'add'; kind: RuleKind; text: unknown } | { op: 'kind'; id: number; kind: RuleKind } | { op: 'rm'; id: number }
-export type RuleChanged = { ok: true; delta: Delta } | { ok: false; text: string }
+export type RuleChange = { op: 'add'; kind: RuleKind; text: string } | { op: 'kind'; id: number; kind: RuleKind } | { op: 'rm'; id: number }
+type RuleChanged = { ok: true; delta: Delta } | { ok: false; text: string }
 
 /** Adds, retypes or deletes one rule (D29). */
 export async function changeRule($: $, s: Secret, c: RuleChange, who: Who): Promise<RuleChanged> {
   const { name } = s
   if (c.op === 'add') {
-    const checked = checkRule(c.text)
-    if ('error' in checked) return { ok: false, text: checked.error }
-    if (s.rules.length >= RULES_MAX) return { ok: false, text: `this secret already has ${RULES_MAX} rules, the limit.` }
-    const r = await change($, { op: 'rule_add', name, by: who, kind: c.kind, text: checked.text }, who)
+    const text = c.text.trim()
+    const r = await change($, { op: 'rule_add', name, by: who, kind: c.kind, text }, who)
     if (!r.ok) return r
     const id = typeof r.answer['id'] === 'number' ? r.answer['id'] : 0
-    return { ok: true, delta: { kind: 'rule-added', name, id, rule: c.kind, text: checked.text } }
+    return { ok: true, delta: { kind: 'rule-added', name, id, rule: c.kind, text } }
   }
   const rule = s.rules.find(r => r.id === c.id)
   if (rule === undefined) return { ok: false, text: `${name} has no rule ${c.id}. ${who === 'person' ? `See its rules with /secret rules ${name}.` : 'Call list_secrets for its rules.'}` }

@@ -1,8 +1,10 @@
 //! The checkers and the log of commands: what belongs to no single secret.
 
-use super::{Service, lock};
+use std::sync::Arc;
+
+use super::{Service, Why, lock};
 use crate::{
-    Code, Fail, asks,
+    Code, Fail, Secret, asks,
     log::{self, LogEntry},
     mask::Masker,
     model::{Checkers, CheckersView, Data, Key, OutsideChecker, Session},
@@ -11,42 +13,42 @@ use crate::{
     seal,
 };
 
+fn mask(values: &[(String, Arc<Secret>)], text: &str) -> String {
+    let masked =
+        Masker::new(values.iter().map(|(n, v)| (n.as_str(), v.as_ref()))).whole(text.as_bytes());
+    String::from_utf8_lossy(&masked).into_owned()
+}
+
 impl Service {
     /// What the checks are set up with, Jev's key among it. For the helper itself, never for an answer.
     pub fn checkers(&self) -> Result<Checkers, Fail> {
         Ok(self.data()?.checkers)
     }
 
-    pub fn checkers_view(&self) -> Result<CheckersView, Fail> {
-        Ok(self.data()?.checkers.view())
+    /// `fingerprint`: that of a file now.
+    pub fn checkers_view(
+        &self,
+        fingerprint: impl Fn(&str) -> Option<String>,
+    ) -> Result<CheckersView, Fail> {
+        Ok(self.data()?.checkers.view(fingerprint))
     }
 
     /// A touch for something that is about no secret: any lock of this Mac proves it.
     fn confirm_other(&self, question: Question) -> Result<crate::question::Filled, Fail> {
         let _one = self.turn();
         let (_, approval, filled) = self.ask_touch(question)?;
-        let all: Vec<String> = self.locks().iter().map(|l| l.id().to_owned()).collect();
-        seal::prove(
-            "",
-            &all,
-            &self.locks(),
-            self.ports.random.as_ref(),
-            approval,
-        )?;
+        self.prove_with_any("", approval)?;
         Ok(filled)
     }
 
     fn change_checkers(
         &self,
         change: impl FnOnce(&mut Checkers) -> Result<(), Fail>,
-    ) -> Result<CheckersView, Fail> {
-        self.change(|d| {
-            change(&mut d.checkers)?;
-            Ok(d.checkers.view())
-        })
+    ) -> Result<(), Fail> {
+        self.change(|d| change(&mut d.checkers))
     }
 
-    pub fn set_jev_key(&self) -> Result<CheckersView, Fail> {
+    pub fn set_jev_key(&self) -> Result<(), Fail> {
         let has_one = self.checkers()?.jev_key.is_some();
         let value = self
             .confirm_other(asks::jev_key(has_one))?
@@ -65,7 +67,7 @@ impl Service {
         })
     }
 
-    pub fn add_checker(&self, name: &str, path: &str) -> Result<CheckersView, Fail> {
+    pub fn add_checker(&self, name: &str, path: &str) -> Result<(), Fail> {
         let name = name.trim();
         policy::check_checker(name, path)?;
         let is_free = |c: &Checkers| {
@@ -96,15 +98,18 @@ impl Service {
     }
 
     /// Lets a checker clear commands too, as long as its file stays the same (D79, D88). `fingerprint` is that of the file
-    /// now.
+    /// now. False: this very file is trusted already, and nobody was asked.
     pub fn trust_checker(
         &self,
         name: &str,
         fingerprint: impl FnOnce(&str) -> Option<String>,
-    ) -> Result<CheckersView, Fail> {
-        let path = self.outside(name)?.path;
+    ) -> Result<bool, Fail> {
+        let OutsideChecker { path, trusted, .. } = self.outside(name)?;
         let found = fingerprint(&path)
             .ok_or_else(|| Fail::invalid(format!("The file of {name} cannot be read: {path}")))?;
+        if trusted.as_ref() == Some(&found) {
+            return Ok(false);
+        }
         self.confirm_other(asks::trust_checker(name, &path))?;
         self.change_checkers(|c| {
             let p = c
@@ -114,7 +119,8 @@ impl Service {
                 .ok_or_else(|| Fail::invalid("The checker changed meanwhile. Try again."))?;
             p.trusted = Some(found);
             Ok(())
-        })
+        })?;
+        Ok(true)
     }
 
     fn outside(&self, name: &str) -> Result<OutsideChecker, Fail> {
@@ -126,7 +132,7 @@ impl Service {
     }
 
     /// Removes an outside checker, or Jev's key with the name `jev`.
-    pub fn remove_checker(&self, name: &str) -> Result<CheckersView, Fail> {
+    pub fn remove_checker(&self, name: &str) -> Result<(), Fail> {
         let is_jev = name.eq_ignore_ascii_case(policy::JEV);
         if is_jev {
             if self.checkers()?.jev_key.is_none() {
@@ -162,20 +168,35 @@ impl Service {
                 None => is_whole = false,
             }
         }
-        let masked = Masker::new(values.iter().map(|(n, v)| (n.as_str(), v.as_ref())))
-            .whole(text.as_bytes());
-        Ok((String::from_utf8_lossy(&masked).into_owned(), is_whole))
+        Ok((mask(&values, text), is_whole))
     }
 
     // ---- the log ----
 
     /// Writes a command down, with no value in it (D97). A log that cannot be written stops nobody's work: it protects
-    /// nothing.
-    pub(super) fn record(&self, mut entry: LogEntry, session: Option<Session>) {
-        let Ok((command, _)) = self.mask_open(&entry.names, &entry.command, session) else {
-            return;
+    /// nothing. `values`: those the command ran with. Without them a secret may be locked, and a value of it that was
+    /// typed into the command cannot be found: then only our own words are kept. `is_same`: no value was replaced meanwhile.
+    pub(super) fn record(
+        &self,
+        mut entry: LogEntry,
+        why: Vec<Why>,
+        session: Option<Session>,
+        values: Option<&[(String, Arc<Secret>)]>,
+        is_same: bool,
+    ) {
+        let hide = |text: &str| match values {
+            Some(values) => Some(mask(values, text)),
+            None => match self.mask_open(&entry.names, text, session) {
+                Ok((text, true)) if is_same => Some(text),
+                _ => None,
+            },
         };
-        entry.command = log::cut(&command);
+        let command = hide(&entry.command);
+        entry.why = why
+            .into_iter()
+            .map(|w| hide(&w.full).unwrap_or(w.ours))
+            .collect();
+        entry.command = command.map_or_else(|| log::NOT_KEPT.to_owned(), |c| log::cut(&c));
         entry.at = self.now();
         let _one = lock(&self.logging);
         let _ = self.log_key().and_then(|key| {

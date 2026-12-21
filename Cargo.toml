@@ -26,7 +26,7 @@ brush-parser = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4.6", features = ["derive"] }
-sha2 = { version = "0.11", features = ["oid"] }
+sha2 = "0.11"
 # Seals each value with its own random key (pure code, lives in the core).
 # Without its default features it cannot reach the system's random numbers: those come through a port.
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }

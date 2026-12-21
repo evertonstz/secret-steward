@@ -84,11 +84,7 @@ fn of_rule(first: Option<Says>, second: Option<Says>) -> OfRule {
 }
 
 fn rule_label(r: &CaseRule) -> String {
-    let kind = match r.kind {
-        RuleKind::Block => "block",
-        RuleKind::Ask => "ask",
-    };
-    format!("rule {} ({kind})", r.id)
+    format!("rule {} ({})", r.id, r.kind.word())
 }
 
 impl Heard {
@@ -352,7 +348,7 @@ mod tests {
 
     use Says::{Bad, Fine, Unsure};
 
-    /// What the plugin did before (D8, D28), for every pair of answers.
+    /// Every pair of answers (D8, D28).
     #[test]
     fn a_rule_refuses_only_when_both_agree() {
         for (first, second, expected) in [
@@ -522,7 +518,7 @@ mod tests {
         assert_eq!((f[0].label.as_str(), f[0].tone), ("mine", Tone::Bad));
         assert_eq!(
             f[0].text,
-            "It says this may leak the value. Its words: odd line"
+            "It says this may leak the value. Its words: odd line\\u{202e}"
         );
         let notes = decided.notes;
         assert_eq!(

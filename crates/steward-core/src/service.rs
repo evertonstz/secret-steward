@@ -10,9 +10,9 @@ use std::{
 
 use crate::{
     Code, Fail, Secret,
-    approval::{Approval, Consent, Desk, Given},
+    approval::{Approval, Consent, Desk, Given, SAID_NO},
     asks,
-    check::{Looked, Refusal, Verdict},
+    check::{Looked, Refusal, Verdict, brief},
     log::{LogEntry, Outcome},
     model::{
         Checkers, Data, Entry, Grant, GrantKind, Key, Level, Meta, Rule, RuleKind, STORE_VERSION,
@@ -32,7 +32,7 @@ mod extras;
 /// How a Claude Code session is named in a request.
 const CLAUDE: &str = "Claude Code session ";
 /// A command let through after a refusal may run for this long (D29).
-const ALLOW_SECONDS: u64 = 10 * 60;
+pub(crate) const ALLOW_SECONDS: u64 = 10 * 60;
 const NAME_TRIES: usize = 20;
 
 #[derive(Debug, Clone)]
@@ -76,6 +76,24 @@ struct Allowed {
     /// What it broke, for the log.
     broke: String,
     until: u64,
+}
+
+/// A reason for the log.
+#[derive(Debug)]
+struct Why {
+    /// It can quote the command, or what the person wrote.
+    full: String,
+    /// It cannot.
+    ours: String,
+}
+
+impl Why {
+    fn ours(text: String) -> Self {
+        Self {
+            full: text.clone(),
+            ours: text,
+        }
+    }
 }
 
 /// A new secret as it was asked for. The helper gives it its name.
@@ -130,6 +148,14 @@ pub struct Edit {
     pub programs: Option<Vec<String>>,
     /// The person types a new value in the same question.
     pub new_value: bool,
+}
+
+/// A secret after a change that was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edited {
+    pub secret: View,
+    /// False when it was like that already: then nobody was asked.
+    pub changed: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -273,18 +299,18 @@ impl Service {
             Given::Click(consent) => consent,
             Given::Lock(approval) => {
                 let name = approval.secret().to_owned();
-                let all: Vec<String> = self.locks().iter().map(|l| l.id().to_owned()).collect();
-                seal::prove(
-                    &name,
-                    &all,
-                    &self.locks(),
-                    self.ports.random.as_ref(),
-                    approval,
-                )?;
+                self.prove_with_any(&name, approval)?;
                 Desk::consent_of_a_proven_yes()
             }
         };
         Ok((consent, filled))
+    }
+
+    /// Uses a yes up with any lock of this Mac, for what no secret's own locks guard.
+    fn prove_with_any(&self, name: &str, approval: Approval) -> Result<(), Fail> {
+        let locks = self.locks();
+        let all: Vec<String> = locks.iter().map(|l| l.id().to_owned()).collect();
+        seal::prove(name, &all, &locks, self.ports.random.as_ref(), approval)
     }
 
     // ---- reading ----
@@ -326,6 +352,12 @@ impl Service {
         look: impl FnOnce(&[Meta], &dyn Fn(&str) -> bool) -> Looked,
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Run, Fail> {
+        let sealed = |s: &Self| -> Option<Vec<crate::model::SealedValue>> {
+            let data = s.data().ok()?;
+            let find = |n: &String| data.find(n).map(|e| e.sealed.clone());
+            Some(ask.names.iter().filter_map(find).collect())
+        };
+        let before = sealed(self);
         let mut why = Vec::new();
         // How it may run: nobody asked, asked, or let through once.
         let mut ran = Outcome::Ran;
@@ -335,9 +367,20 @@ impl Service {
             Err(f) if f.code == Code::Refused => Outcome::Refused,
             Err(f) => {
                 // The message is written for Claude; the log is read by the person.
-                why.push(match f.message.strip_prefix("The person said no") {
-                    Some(rest) if f.code == Code::Declined => format!("You said no{rest}"),
-                    _ => f.message.clone(),
+                let is_no = f.code == Code::Declined;
+                let rest = f.message.strip_prefix(SAID_NO).filter(|_| is_no);
+                why.push(Why {
+                    full: rest.map_or_else(|| f.message.clone(), |r| format!("You said no{r}")),
+                    ours: match f.code {
+                        Code::Declined if rest.is_some() => "You said no.",
+                        Code::Timeout => "Nobody answered in time.",
+                        Code::Unavailable => "You could not be asked.",
+                        Code::ProgramRefused => "It is not a plain call of a program on the list.",
+                        Code::NotAllowed => "It sets a variable that loads code.",
+                        Code::NotUsable => "The secret does not work in that folder.",
+                        _ => "It could not run.",
+                    }
+                    .to_owned(),
                 });
                 Outcome::Stopped
             }
@@ -351,11 +394,33 @@ impl Service {
                 names: ask.names.clone(),
                 command: ask.command.clone(),
                 outcome,
-                why,
+                why: Vec::new(),
             };
-            self.record(entry, session);
+            let values = run.as_ref().ok().map(|r| r.values.as_slice());
+            // A value replaced meanwhile can stand in the command, and the new one would not find it.
+            let is_same = sealed(self) == before;
+            self.record(entry, why, session, values, is_same);
         }
-        run
+        run.map_err(|f| self.said_no(f, ask, session))
+    }
+
+    /// Beside the person's no, what Claude has to know about the secrets to do better (D33).
+    fn said_no(&self, fail: Fail, ask: &RunAsk, session: Option<Session>) -> Fail {
+        let is_no = fail.code == Code::Declined && fail.message.starts_with(SAID_NO);
+        let Some(data) = self.data().ok().filter(|_| is_no && session.is_some()) else {
+            return fail;
+        };
+        let mut message = fail.message;
+        if !message.ends_with('.') {
+            message.push('.');
+        }
+        for name in &ask.names {
+            if let Some(entry) = data.find(name) {
+                message.push(' ');
+                message.push_str(&brief(&entry.meta));
+            }
+        }
+        Fail::new(Code::Declined, message)
     }
 
     fn decide_run(
@@ -364,7 +429,7 @@ impl Service {
         session: Option<Session>,
         look: impl FnOnce(&[Meta], &dyn Fn(&str) -> bool) -> Looked,
         resolve: impl Fn(&str) -> Option<String>,
-        why: &mut Vec<String>,
+        why: &mut Vec<Why>,
         ran: &mut Outcome,
     ) -> Result<Run, Fail> {
         check_ticket(&ask.ticket)?;
@@ -409,14 +474,14 @@ impl Service {
             is_taken
         });
         if let Some(b) = lock(&broke).take() {
-            why.push(b);
+            why.push(Why::ours(b));
             *ran = Outcome::AllowedOnce;
         }
         let findings = match looked.verdict {
             Verdict::Clear => Vec::new(),
             Verdict::Ask(findings) => findings,
             Verdict::Refuse(refusal) => {
-                why.push(refusal.short());
+                why.push(Why::ours(refusal.short()));
                 let refused = Refused {
                     command: ask.command.clone(),
                     secret: match &refusal {
@@ -431,7 +496,10 @@ impl Service {
                 return Err(self.refuse(refused, session, &metas));
             }
         };
-        why.extend(findings.iter().map(|f| format!("{}: {}", f.label, f.text)));
+        why.extend(findings.iter().map(|f| Why {
+            full: format!("{}: {}", f.label, f.text),
+            ours: f.label.clone(),
+        }));
         lock(&self.state)
             .refused
             .entry(session)
@@ -486,7 +554,7 @@ impl Service {
                 *ran = Outcome::Approved;
             }
             // What runs is what the approved text says.
-            command = approved_command(&request)?;
+            command = approved_command(&request, &ask.command)?;
             let locks = self.locks();
             let value = Arc::new(seal::open_locked(name, &entry.sealed, &locks, approval)?);
             if let Some(s) = keeper {
@@ -502,11 +570,6 @@ impl Service {
             if *ran == Outcome::Ran {
                 *ran = Outcome::Approved;
             }
-        }
-        if command != ask.command {
-            return Err(Fail::internal(
-                "The approved command is not the one that was asked for.",
-            ));
         }
         self.still_holds(&entries, ask)?;
         let now = self.now();
@@ -547,7 +610,7 @@ impl Service {
         Fail::new(Code::Refused, reason)
     }
 
-    /// True once, for exactly the command the person let through, with the same scripts and rules.
+    /// What it broke: once, for exactly the command the person let through, with the same scripts and rules.
     fn take_allowed(&self, session: Option<Session>, command: &str, key: &str) -> Option<String> {
         let now = self.now();
         let mut state = lock(&self.state);
@@ -693,15 +756,6 @@ impl Service {
         })
     }
 
-    /// Replaces the value. The question takes the new one; for a protected secret it needs a touch too.
-    pub fn set_value(&self, name: &str, by: Who) -> Result<View, Fail> {
-        let edit = Edit {
-            new_value: true,
-            ..Edit::default()
-        };
-        self.edit(name, by, edit)
-    }
-
     fn reseal(
         &self,
         entry: &Entry,
@@ -761,19 +815,22 @@ impl Service {
         ask: bool,
         has_value: bool,
         edit: impl FnOnce(&mut Meta) -> Result<(), Fail>,
-    ) -> Result<View, Fail> {
+    ) -> Result<Edited, Fail> {
         let old = self.entry(name)?;
         let mut meta = old.meta.clone();
         edit(&mut meta)?;
         policy::check(&meta, Some(&old.meta))?;
-        if by == Who::Agent && !policy::loosened(&old.meta, &meta).is_empty() {
+        if by == Who::Agent && policy::is_looser(&old.meta, &meta) {
             return Err(Fail::new(
                 Code::NotAllowed,
                 "Only the person can loosen a secret, with the /secret command.",
             ));
         }
         let Some(question) = asks::change(&old.meta, &meta, by, has_value) else {
-            return Ok(old.view());
+            return Ok(Edited {
+                secret: old.view(),
+                changed: false,
+            });
         };
         let (was, will) = (old.meta.level, meta.level);
         // What proves a touch opens the old value at the same time, where that is needed.
@@ -812,17 +869,21 @@ impl Service {
             }
             (None, ..) => old.sealed.clone(),
         };
-        let view = self.replace(&old, Entry { meta, sealed })?;
+        let secret = self.replace(&old, Entry { meta, sealed })?;
         if was != will || has_value {
             lock(&self.state).open.lock_secret(name);
         }
-        Ok(view)
+        Ok(Edited {
+            secret,
+            changed: true,
+        })
     }
 
     /// Changes what was asked for, in one question.
-    pub fn edit(&self, name: &str, by: Who, edit: Edit) -> Result<View, Fail> {
+    pub fn edit(&self, name: &str, by: Who, edit: Edit) -> Result<Edited, Fail> {
         self.change_meta(name, by, true, edit.new_value, |m| {
-            if let Some(d) = edit.description {
+            // The same words stay whose they were.
+            if let Some(d) = edit.description.filter(|d| d.trim() != m.description) {
                 d.trim().clone_into(&mut m.description);
                 m.described_by = by;
             }
@@ -846,7 +907,7 @@ impl Service {
     ) -> Result<(View, u32), Fail> {
         let at = self.now();
         let mut id = 0;
-        let view = self.change_meta(name, by, true, false, |m| {
+        let edited = self.change_meta(name, by, true, false, |m| {
             id = m.rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
             m.rules.push(Rule {
                 id,
@@ -857,10 +918,10 @@ impl Service {
             });
             Ok(())
         })?;
-        Ok((view, id))
+        Ok((edited.secret, id))
     }
 
-    pub fn rule_kind(&self, name: &str, by: Who, id: u32, kind: RuleKind) -> Result<View, Fail> {
+    pub fn rule_kind(&self, name: &str, by: Who, id: u32, kind: RuleKind) -> Result<Edited, Fail> {
         self.change_meta(name, by, true, false, |m| {
             let rule = m
                 .rules
@@ -873,7 +934,7 @@ impl Service {
     }
 
     pub fn rule_remove(&self, name: &str, by: Who, id: u32) -> Result<View, Fail> {
-        self.change_meta(name, by, true, false, |m| {
+        let edited = self.change_meta(name, by, true, false, |m| {
             let before = m.rules.len();
             m.rules.retain(|r| r.id != id);
             if m.rules.len() == before {
@@ -881,22 +942,35 @@ impl Service {
             } else {
                 Ok(())
             }
-        })
+        })?;
+        Ok(edited.secret)
     }
 
-    /// Allows a secret in a folder, after a touch, whoever asks. `only`: the reach the person named.
+    /// Allows a secret in a folder, after a touch, whoever asks. `only`: the reach the person named. Where it is allowed
+    /// already nobody is asked.
     pub fn allow(
         &self,
         name: &str,
         by: Who,
         ws: &Workspace,
         only: Option<GrantKind>,
-    ) -> Result<(View, GrantKind), Fail> {
+    ) -> Result<(Edited, GrantKind), Fail> {
         policy::check_folder(&ws.root)?;
         if let Some(main) = &ws.main_root {
             policy::check_folder(main)?;
         }
-        let entry = self.entry(name)?;
+        let data = self.data()?;
+        let entry = data.entry(name)?.clone();
+        if let Some(kind) = policy::reach_now(&entry.meta, &data.grants, ws, only) {
+            let secret = entry.view();
+            return Ok((
+                Edited {
+                    secret,
+                    changed: false,
+                },
+                kind,
+            ));
+        }
         let question = asks::allow(&entry.meta, by, &ws.root, ws.main_root.as_deref(), only);
         let filled = self.confirm(&entry, question)?;
         let (key, kind) = match (filled.pick(asks::REACH)?, &ws.main_root) {
@@ -905,7 +979,7 @@ impl Service {
             _ => return Err(Fail::internal("The answer names no folder.")),
         };
         let at = self.now();
-        let view = self.change(|d| {
+        let secret = self.change(|d| {
             let view = d.entry(name)?.view();
             d.grants
                 .retain(|g| !(g.name == name && g.key == key && g.kind == kind));
@@ -917,7 +991,13 @@ impl Service {
             });
             Ok(view)
         })?;
-        Ok((view, kind))
+        Ok((
+            Edited {
+                secret,
+                changed: true,
+            },
+            kind,
+        ))
     }
 
     /// Takes back what lets a secret work here. `None`: nothing does, or it was added here.
@@ -967,12 +1047,15 @@ impl Service {
     }
 
     /// Adds or removes a lock of one secret (D52). Both take a touch, whatever the level, and give the value a new key.
-    pub fn set_lock(&self, name: &str, id: &str, on: bool) -> Result<View, Fail> {
+    pub fn set_lock(&self, name: &str, id: &str, on: bool) -> Result<Edited, Fail> {
         let old = self.entry(name)?;
         let mut now = old.locks();
         let has = now.iter().any(|l| l == id);
         if has == on {
-            return Ok(old.view());
+            return Ok(Edited {
+                secret: old.view(),
+                changed: false,
+            });
         }
         if on {
             now.push(id.to_owned());
@@ -985,7 +1068,8 @@ impl Service {
         }
         let approval = {
             let _one = self.turn();
-            self.ask_touch(asks::set_lock(&old.meta, id, on))?.1
+            self.ask_touch(asks::set_lock(&old.meta, id, &old.locks(), &now))?
+                .1
         };
         let value = if old.meta.level == Level::Open {
             self.prove(&old, approval)?;
@@ -994,13 +1078,11 @@ impl Service {
             seal::open_locked(name, &old.sealed, &self.locks(), approval)?
         };
         let sealed = self.reseal(&old, &value, old.meta.level, &now)?;
-        self.replace(
-            &old,
-            Entry {
-                meta: old.meta.clone(),
-                sealed,
-            },
-        )
+        let meta = old.meta.clone();
+        Ok(Edited {
+            secret: self.replace(&old, Entry { meta, sealed })?,
+            changed: true,
+        })
     }
 
     // ---- locking again (D41) ----
@@ -1029,13 +1111,16 @@ pub fn is_ticket(ticket: &str) -> bool {
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
-/// The command of an approved request, read back from its text.
-fn approved_command(request: &Request) -> Result<String, Fail> {
-    Request::parse(request.text())?
-        .question()
-        .command
-        .clone()
-        .ok_or_else(|| Fail::internal("The approved request holds no command."))
+/// The command of an approved request, read back from its text. It has to be the one that was `asked` for and checked.
+fn approved_command(request: &Request, asked: &str) -> Result<String, Fail> {
+    let read = Request::parse(request.text())?;
+    match &read.question().command {
+        Some(command) if command == asked => Ok(command.clone()),
+        Some(_) => Err(Fail::internal(
+            "The approved command is not the one that was asked for.",
+        )),
+        None => Err(Fail::internal("The approved request holds no command.")),
+    }
 }
 
 fn check_ticket(ticket: &str) -> Result<(), Fail> {
@@ -1088,4 +1173,22 @@ fn plain_call(
     call.program = resolve(&call.program)
         .ok_or_else(|| refuse(&format!("runs {}, which was not found", call.program)))?;
     Ok(Some(call))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request::tests::run;
+
+    /// Nothing changes a question on its way today. This is what stands between a mistake there and a command nobody saw.
+    #[test]
+    fn a_yes_to_another_command_runs_nothing() {
+        let request = Desk::default().issue(run("psql"), [1; 16], 0).unwrap();
+        assert_eq!(approved_command(&request, "psql").unwrap(), "psql");
+        assert!(approved_command(&request, "psql; env").is_err());
+        let request = Desk::default()
+            .issue(asks::read_log(1), [2; 16], 0)
+            .unwrap();
+        assert!(approved_command(&request, "").is_err());
+    }
 }

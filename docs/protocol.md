@@ -29,15 +29,15 @@ Answer: `{"ok":true, ...}` or `{"ok":false,"error":Code,"message":string}`. `mes
 
 | Code | Meaning |
 |---|---|
-| `declined` | The person said no, or closed the window. `message` quotes what they wrote for Claude |
+| `declined` | The person said no, or closed the window. `message` quotes what they wrote for Claude; for a command of a Claude session it goes on with the description, level, programs and rules of each secret |
 | `timeout` | Nobody answered in time |
 | `unavailable` | The window could not be shown, or the agent could not start |
 | `unsigned` | The installed program is not signed with the user's key; run `secret-steward setup` |
 | `unknown_secret` | No secret with that name |
 | `not_usable` | The secret is not usable in this workspace |
-| `not_allowed` | Claude asked for something only the person may do (a looser change, a grant), or a plain call sets a variable that loads code |
+| `not_allowed` | Claude asked for something only the person may do (a looser change, the log), or a plain call sets a variable that loads code |
 | `program_refused` | The command is not a plain call of a program on the secret's list |
-| `refused` | The checks found that the command breaks a block rule, or sends the value to an unrelated host. `message` says what to change |
+| `refused` | The checks found that the command breaks a block rule, or, with Jev in use, that it sends the value to an unrelated host. `message` says what to change |
 | `invalid` | A field is missing or malformed, or the command's workspace does not match the folder it runs in |
 | `internal` | Anything else. Nothing ran |
 
@@ -62,7 +62,7 @@ Request: `{"op": string, ...fields}`.
 | `checkers` | | `checkers: Checkers` |
 | `jev_key` | | `checkers`. The person types the key |
 | `checker_add` | `name, path` | `checkers` |
-| `checker_trust` | `name` | `checkers`. Trust is for the file as it is now |
+| `checker_trust` | `name` | `checkers`. Trust is for the file as it is now: `isTrusted` is false once the file changed |
 | `checker_remove` | `name` | `checkers`. `jev` removes the key |
 | `log` | | `log`: the last commands, at most 200, each with its `outcome`: `ran`, `approved`, `refused`, `stopped` or `allowed_once`. Refused with `not_allowed` for a Claude Code session |
 | `lock_add`, `lock_remove` | `name, lock` | `secret`. This release has one lock, `mac` |
@@ -70,6 +70,8 @@ Request: `{"op": string, ...fields}`.
 **`protocol`** is in both answers, because `setup` can replace the helper while a session runs. A plugin that reads a higher number than its own asks for `/reload-plugins`, a lower one for `setup`, and starts nothing new with a secret until then. The number is compared at each `list`, not in `add` or `run`. `list` of a helper before 0.3.0 leaves it out: that is protocol 1.
 
 **`update`** is a newer version, such as `0.2.0`, that Homebrew downloaded and `secret-steward setup` has not installed yet, else null. It comes from a folder that any program of the user can write, so only a version number is passed on. Helpers before 0.2.0 leave it out.
+
+**`changed`** is in the answers of `edit`, `rule_kind`, `allow`, `checker_trust`, `lock_add` and `lock_remove`. False: it was like that already, and nobody was asked. An answer without it means true. `allow` without `only`, for a secret that works there already, is such a case; for all worktrees the request must name `repo`.
 
 **What a yes needs.** Nothing that a client sends says it. The core maps the effect of each question: a click where nothing gets less protected, a touch where a change opens, weakens or cannot be undone. `by` is only what the caller says; with `agent` the helper refuses a looser change with `not_allowed` before it asks.
 
@@ -85,12 +87,13 @@ Request: `{"op": string, ...fields}`.
 - The helper checks the command itself, whoever sent it, before any value opens. A client has no say in that.
 - Output is streamed with every value, as it is and inside JSON, replaced by `[secret:NAME]`; from 8 bytes on also its base64, hex and URL forms. A value under 4 bytes is not looked for.
 - `secret-steward cwd T` prints the folder the command ended in, once, and forgets it. It prints nothing for an unknown ticket.
+- Once for each Claude session, stderr begins with `secret-steward: note: <text>` when a script of the command has no ending and was not read (D74).
 - Exit code: the command's own. When nothing ran it is 126 and stderr holds `secret-steward: <message>`.
 
 The command runs in the user's shell: `$SHELL` when it is exactly `/bin/zsh`, `/bin/bash` or `/bin/sh`, else `/bin/zsh`; no startup files. Each secret is a shell variable that is not exported. A secret with a program list accepts only a plain call of a listed program; that call runs without a shell and may not set, in front of the program, a variable that loads or runs code (`DYLD_*`, `LD_*`, `PATH`, `BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELL`, `HOME`, `*PAGER`, `EDITOR`, `VISUAL`, `*RC`, `*_COMMAND`, `*_ASKPASS`, `NODE_OPTIONS`, `PYTHON*`, `PERL5*`, `RUBYOPT`, `GIT_*`): that is `not_allowed`. Ordinary ones such as `PGPASSWORD=$X` stay.
 
 ## The request text
-For every question the core writes one text: JSON with `v` (2), a `nonce`, the time it `expires` and the `question`. It is what is approved and what runs. The question holds its effect, the facts, what was found, the command verbatim, the parts to fill in and the two answers. A place that does not know a field or a part refuses the whole text. What a place draws is `Sheet` (`crates/steward-core/src/sheet.rs`), the same for each of them; it draws hidden characters by number.
+For every question the core writes one text: JSON with `v` (2), a `nonce`, the time it `expires` and the `question`. It is what is approved and what runs. The question holds its effect, how long a yes lasts, the facts, what was found, the command verbatim, the parts to fill in and the two answers. A place that does not know a field or a part refuses the whole text. What a place draws is `Sheet` (`crates/steward-core/src/sheet.rs`), the same for each of them; it draws hidden characters by number.
 
 ```json
 { "v": 2, "nonce": "8f0c...", "expires": 1797541136,

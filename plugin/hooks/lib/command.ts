@@ -1,9 +1,12 @@
 import { isName } from './names.js'
-import { visible } from './visible.js'
-import { checkPrograms, type Level, LEVELS, type Secret } from './registry.js'
-import { isKind, LEVEL_MEANS, LEVEL_WORDS, type RuleKind } from './rules.js'
+import { visiblePath } from './visible.js'
+import { type Level, LEVELS, type Secret } from './registry.js'
+import { isKind, LEVEL_MEANS, LEVEL_WORDS, ruleLines, type RuleKind } from './rules.js'
 
-export type Parsed =
+/** What a command that names only the secret shows. */
+type Setting = 'level' | 'programs' | 'description' | 'rules'
+
+type Parsed =
   | { kind: 'add'; base: string; description: string }
   | { kind: 'list' }
   | { kind: 'grant'; name: string; repo: boolean }
@@ -17,13 +20,12 @@ export type Parsed =
   | { kind: 'checker-key' }
   | { kind: 'checker-add'; name: string; path: string }
   | { kind: 'checker-trust' | 'checker-rm'; name: string }
-  | { kind: 'rules'; name: string }
   | { kind: 'rule-add'; name: string; rule: RuleKind; text: string }
   | { kind: 'rule-kind'; name: string; id: number; rule: RuleKind }
   | { kind: 'rule-rm'; name: string; id: number }
   | { kind: 'level'; name: string; level: Level }
   | { kind: 'programs'; name: string; programs: string[] }
-  | { kind: 'show'; name: string; what: 'level' | 'programs' }
+  | { kind: 'show'; name: string; what: Setting }
   | { kind: 'allow' }
   | { kind: 'help' }
   | { kind: 'error'; error: string }
@@ -53,6 +55,7 @@ export const COMMANDS: { group: string; commands: Command[] }[] = [
       { usage: '/secret', does: 'open a window with your secrets, to see and change them' },
       { usage: '/secret add <BASE_NAME> <what it is for>', does: 'store a new secret; you type the value in a window' },
       { usage: '/secret list', does: 'the secrets, and what limits each one' },
+      { usage: '/secret help', does: 'these commands' },
     ],
   },
   {
@@ -102,32 +105,46 @@ export const HELP = [
   'Examples:',
   ...EXAMPLES.map(e => `  ${e}`),
   '',
-  '<NAME> is the full name in /secret list. A level or programs command with only a name shows what is set now.',
+  '<NAME> is the full name in /secret list. A command that changes something shows what is set now when you leave out the new setting.',
 ].join('\n')
 
 /** What is set now and the whole commands that change it, for a command that named only the secret. */
-export function showSetting(s: Pick<Secret, 'name' | 'level' | 'programs'>, what: 'level' | 'programs'): string {
-  if (what === 'level') {
-    return [`${s.name} is at "${LEVEL_WORDS[s.level]}": ${LEVEL_MEANS[s.level]}.`, 'To change it:', ...LEVELS.filter(l => l !== s.level).map(l => `  /secret level ${s.name} ${LEVEL_TYPED[l]}: ${LEVEL_MEANS[l]}`)].join('\n')
+export function showSetting(s: Pick<Secret, 'name' | 'level' | 'programs' | 'description' | 'rules'>, what: Setting): string {
+  switch (what) {
+    case 'level':
+      return [`${s.name} is at "${LEVEL_WORDS[s.level]}": ${LEVEL_MEANS[s.level]}.`, 'To change it:', ...LEVELS.filter(l => l !== s.level).map(l => `  /secret level ${s.name} ${LEVEL_TYPED[l]}: ${LEVEL_MEANS[l]}`)].join('\n')
+    case 'description':
+      return [`${s.name} is described as: ${s.description}`, 'To change it:', `  /secret describe ${s.name} <what it is for>`].join('\n')
+    case 'rules': {
+      const add = `  /secret rule add ${s.name} block|ask <text>: add a rule`
+      if (s.rules.length === 0) return [`${s.name} has no rules.`, 'To change that:', add].join('\n')
+      const change = s.rules.flatMap(r => {
+        const other = r.kind === 'block' ? 'ask' : 'block'
+        return [`  /secret rule kind ${s.name} ${r.id} ${other}: make rule ${r.id} ${other === 'ask' ? 'an ask' : 'a block'} rule`, `  /secret rule rm ${s.name} ${r.id}: delete rule ${r.id}`]
+      })
+      return [`Rules of ${s.name}:`, ...ruleLines(s), 'To change them:', add, ...change].join('\n')
+    }
+    case 'programs': {
+      const limited = s.programs.length > 0
+      return [
+        limited ? `Only these programs may use ${s.name}: ${s.programs.map(visiblePath).join(', ')}` : `Any program may use ${s.name}.`,
+        'To change it:',
+        ...(limited ? [`  /secret programs ${s.name} any: any program may use it`] : []),
+        `  /secret programs ${s.name} <program>...: only the programs you name${limited ? ', in place of this list' : ''}`,
+      ].join('\n')
+    }
   }
-  const limited = s.programs.length > 0
-  return [
-    limited ? `Only these programs may use ${s.name}: ${programsText(s.programs)}` : `Any program may use ${s.name}.`,
-    'To change it:',
-    ...(limited ? [`  /secret programs ${s.name} any: any program may use it`] : []),
-    `  /secret programs ${s.name} <program>...: only the programs you name${limited ? ', in place of this list' : ''}`,
-  ].join('\n')
 }
-
-const programsText = (programs: readonly string[]): string => programs.map(p => visible(p, 'path')).join(', ')
 
 /** The checkers that take a key, each typed in the helper's box (D105). */
 const KEYED = ['jev']
 const CHECKER_USAGE = ['/secret checker key <name>', '/secret checker add <name> <path>', '/secret checker trust <name>', '/secret checker rm <name>'].join('\n')
 
+/** A missing argument shows the checkers, with the whole commands that change them. */
 function parseChecker([sub, name, path, ...more]: string[]): Parsed {
+  if (sub === undefined || (['key', 'add', 'trust', 'rm'].includes(sub) && name === undefined) || (sub === 'add' && path === undefined)) return { kind: 'checkers' }
   if (sub === 'key') {
-    if (name !== undefined && KEYED.includes(name) && path === undefined) return { kind: 'checker-key' }
+    if (KEYED.includes(name as string) && path === undefined) return { kind: 'checker-key' }
     return { kind: 'error', error: `Name the checker. Only Jev takes a key: ${KEYED.map(k => `/secret checker key ${k}`).join(', ')}` }
   }
   if (sub === 'add' && name !== undefined && path !== undefined) return { kind: 'checker-add', name, path: [path, ...more].join(' ') }
@@ -137,10 +154,13 @@ function parseChecker([sub, name, path, ...more]: string[]): Parsed {
 
 const isId = (v: string | undefined): v is string => v !== undefined && /^[1-9]\d*$/.test(v)
 
+/** A missing argument after the name shows the rules, with the whole commands that change them. */
 function parseRule(rest: string[]): Parsed {
   const [sub, name, a, b, ...words] = rest
   const usage: Parsed = { kind: 'error', error: `usage:\n${RULE_USAGE}` }
   if (name === undefined || !isName(name)) return usage
+  const isShort = (sub === 'add' && (a === undefined || (isKind(a) && b === undefined))) || (sub === 'kind' && (a === undefined || (isId(a) && b === undefined))) || (sub === 'rm' && a === undefined)
+  if (isShort) return { kind: 'show', name, what: 'rules' }
   if (sub === 'add') return isKind(a) && b !== undefined ? { kind: 'rule-add', name, rule: a, text: [b, ...words].join(' ') } : usage
   if (sub === 'kind') return isId(a) && isKind(b) && words.length === 0 ? { kind: 'rule-kind', name, id: Number(a), rule: b } : usage
   if (sub === 'rm') return isId(a) && b === undefined ? { kind: 'rule-rm', name, id: Number(a) } : usage
@@ -162,7 +182,7 @@ export function parseCommand(args: string): Parsed {
     case 'rules': {
       const name = rest[0]
       if (name === undefined || !isName(name)) return { kind: 'error', error: `usage: /secret rules <NAME>, ${NAME_USAGE}` }
-      return { kind: 'rules', name }
+      return { kind: 'show', name, what: 'rules' }
     }
     case 'rule':
       return parseRule(rest)
@@ -178,15 +198,14 @@ export function parseCommand(args: string): Parsed {
       if (name !== undefined && isName(name) && words.length === 0) return { kind: 'show', name, what: 'programs' }
       if (name === undefined || !isName(name)) return { kind: 'error', error: `usage: ${PROGRAMS_USAGE}` }
       if (words.length === 1 && words[0]!.toLowerCase() === 'any') return { kind: 'programs', name, programs: [] }
-      const checked = checkPrograms(words)
-      if ('error' in checked) return { kind: 'error', error: checked.error }
-      return { kind: 'programs', name, programs: checked.programs }
+      return { kind: 'programs', name, programs: [...new Set(words)] }
     }
     case 'allow-refused':
       return { kind: 'allow' }
     case 'describe': {
       const [name, ...words] = rest
-      if (name === undefined || !isName(name) || words.length === 0) return { kind: 'error', error: `usage: /secret describe <NAME> <what it is for>, ${NAME_USAGE}` }
+      if (name !== undefined && isName(name) && words.length === 0) return { kind: 'show', name, what: 'description' }
+      if (name === undefined || !isName(name)) return { kind: 'error', error: `usage: /secret describe <NAME> <what it is for>, ${NAME_USAGE}` }
       return { kind: 'edit', name, description: words.join(' ') }
     }
     case 'value': {

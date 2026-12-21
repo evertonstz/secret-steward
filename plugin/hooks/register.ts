@@ -61,7 +61,7 @@ export const register: Register = on => {
     try {
       if (await isChecking($)) return r
       const l = await listing($)
-      if (!l.ok) return { sections: [...r.sections, { id: 'secret-steward:secrets', scope: 'session' as const, text: helperSection(l.text) }] }
+      if (!l.ok) return { sections: [...r.sections, { id: 'secret-steward:secrets', scope: 'session' as const, text: helperSection(l.problem) }] }
       const here = usable(l.secrets, l.grants, await currentWorkspace($))
       // Only a name the session has no entry for: a render for a subagent, or a re-render the conversation never saw, must not count as telling it.
       markTold(here.filter(s => !told.has(s.name)))
@@ -80,7 +80,7 @@ export const register: Register = on => {
       if (l.ok) {
         tellUpdate($)
         await staleNotes($, usable(l.secrets, l.grants, await currentWorkspace($)), false)
-      } else tellOld($, l.text)
+      } else tellOld($, l.problem)
     } catch (error) {
       logQuietly($, `stale check failed: ${message(error)}`)
     }

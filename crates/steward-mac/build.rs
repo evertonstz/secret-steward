@@ -28,10 +28,13 @@ fn main() -> Result<(), String> {
         _ => "x86_64",
     };
     let sdk = output(Command::new("/usr/bin/xcrun").args(["--sdk", "macosx", "--show-sdk-path"]))?;
+    let is_release = env::var("PROFILE").as_deref() == Ok("release");
     let mut sources: Vec<PathBuf> = std::fs::read_dir("swift")
         .map_err(|e| e.to_string())?
         .filter_map(|f| f.ok().map(|f| f.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "swift"))
+        // Only a test calls it.
+        .filter(|p| !is_release || !p.ends_with("Echo.swift"))
         .collect();
     sources.sort();
     output(

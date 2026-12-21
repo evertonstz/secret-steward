@@ -4,7 +4,9 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use steward_check::{
     case::{Answer, Case, Topic},
-    claude, jev,
+    claude,
+    files::CHECKER_BYTES_MAX,
+    jev,
     job::{Checker, Job, Reply},
 };
 
@@ -27,6 +29,9 @@ pub fn ask(job: &Job) -> Reply {
 }
 
 /// A value in a configuration file of curl.
+///
+/// Ours: crates.io has no crate that writes this format (searched 2026-12-21), and the `curl` crate is libcurl itself.
+/// `serde_json` escapes some characters as `\u001f`, which curl reads as `u001f`: it knows only `\\ \" \t \n \r \v`.
 fn in_quotes(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
@@ -155,9 +160,8 @@ fn ask_claude(model: &str, job: &Job) -> Result<Answer, String> {
 }
 
 fn fingerprint(path: &str) -> Result<String, String> {
-    const MAX: u64 = 200_000_000;
     let m = fs::metadata(path).map_err(|_| "its file is gone".to_owned())?;
-    if !m.is_file() || m.len() > MAX {
+    if !m.is_file() || m.len() > CHECKER_BYTES_MAX {
         return Err("it is not a program".to_owned());
     }
     let bytes = fs::read(path).map_err(|_| "its file cannot be read".to_owned())?;

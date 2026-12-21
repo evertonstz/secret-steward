@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use crate::{
-    question::{Choice, Effect, Fact, Finding, Kind, Needs, Part},
+    question::{Choice, Fact, Finding, Kind, Needs, Part},
     request::{Request, collapse_blank, line_count, visible},
 };
 
@@ -152,11 +152,10 @@ impl Sheet {
             no: one_line(&q.no),
             yes: one_line(&q.yes),
             needs: q.needs(),
-            act: match (q.kind, q.effect) {
-                (Kind::Run, Effect::Opens) if q.asked_by.is_empty() => Act::Once,
-                (Kind::Run, Effect::Opens) => Act::Session,
-                (Kind::Other, _) => Act::Other,
-                (Kind::Run, _) => Act::Once,
+            act: match q.kind {
+                Kind::Run if q.lasts => Act::Session,
+                Kind::Run => Act::Once,
+                Kind::Other => Act::Other,
                 _ => Act::Change,
             },
         }
@@ -249,7 +248,18 @@ mod tests {
         let v = of("run, once per session");
         assert_eq!(v["askedBy"], "Claude Code session 7");
         assert_eq!(v["act"], "session");
-        assert_eq!(v["note"], "Later commands won't ask");
+        assert_eq!(v["note"], "Later commands ask only about a risk");
+        // Outside a session nothing stays open, whatever the level: the next command asks again.
+        for name in [
+            "run, once per session, outside Claude",
+            "run, always ask, outside Claude",
+        ] {
+            let v = of(name);
+            assert_eq!(v["askedBy"], "a program outside Claude Code");
+            assert_eq!(v["act"], "once", "{name}");
+            assert_eq!(v["yes"], "Run it once", "{name}");
+            assert_eq!(v["note"], "Asks again next time", "{name}");
+        }
         assert_eq!(of("remove")["act"], "change");
         assert_eq!(of("read the log")["act"], "other");
     }
