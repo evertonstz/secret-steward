@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/evertonstz/secret-steward/compare/v0.7.1...v0.7.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* ready for other people's Macs ([f50ab04](https://github.com/evertonstz/secret-steward/commit/f50ab0408cdc2cb8f8c82f2a4f5a0c694245eab4))
+
 ## [0.7.1](https://github.com/evertonstz/secret-steward/compare/v0.7.0...v0.7.1) (2026-12-21)
 
 
