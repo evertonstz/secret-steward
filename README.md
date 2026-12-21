@@ -151,3 +151,7 @@ just --list        # the rest
 ```
 
 [ARCHITECTURE.md](ARCHITECTURE.md) shows how the parts fit together, [docs/protocol.md](docs/protocol.md) how they talk, and [CONTRIBUTING.md](CONTRIBUTING.md) covers setup and releases.
+
+## License
+
+[MIT](LICENSE)

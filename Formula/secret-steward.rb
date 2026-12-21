@@ -4,7 +4,7 @@ class SecretSteward < Formula
   # Private repo: cloned over SSH with the user's key. Do not pin `revision:` (needs a second commit).
   url "ssh://git@github.com/evertonstz/secret-steward.git",
       tag: "v0.7.1" # x-release-please-version
-  license :cannot_represent
+  license "MIT"
   head "ssh://git@github.com/evertonstz/secret-steward.git", branch: "main"
 
   depends_on "rust" => :build

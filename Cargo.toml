@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "0.7.1" # bumped by release-please (release-please-config.json)
 edition = "2024"
 rust-version = "1.95"
-license = "UNLICENSED"
+license = "MIT"
 publish = false
 repository = "https://github.com/evertonstz/secret-steward"
 
