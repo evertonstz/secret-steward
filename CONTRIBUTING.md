@@ -15,11 +15,12 @@ Work on `main`. `just ci` before every push. Conventional commits: `feat` (minor
 
 One version for the workspace, the plugin manifest and the formula's tag. Before 1.0.0 a `feat` or a breaking change raises the middle number, a `fix` the last one.
 
-release-please is set up to open a release PR, but this repository does not let Actions open one, so its job fails and a release is made by hand, on the maintainer's word:
+A release, on the maintainer's word:
 1. Run the `audit` skill and `just try-window`.
-2. Set the version in `Cargo.toml` (then `cargo update -w`), `plugin/.claude-plugin/plugin.json`, the tag in `Formula/secret-steward.rb` and `.release-please-manifest.json`. Write the entry in `CHANGELOG.md`.
-3. `just ci`, commit as `chore: release X.Y.Z`, push, and wait for CI.
-4. Tag that commit `vX.Y.Z` and push the tag.
+2. Push to `main`. release-please opens or updates a release PR from the conventional commits: the version in `Cargo.toml`, `Cargo.lock`, `plugin/.claude-plugin/plugin.json` and the formula's tag, and the entry in `CHANGELOG.md`. The repository lets Actions open pull requests for this (Settings, Actions, General).
+3. Read the PR. CI does not run on it while it is opened with `GITHUB_TOKEN`: run `just ci` on its branch.
+4. The maintainer merges it. That tags `vX.Y.Z`.
+5. `brew update`, `brew upgrade evertonstz/secret-steward/secret-steward`, then `setup` in a terminal and `/reload-plugins`.
 
 The formula names a tag without `revision:`, because the commit of a tag is not known before tagging.
 
