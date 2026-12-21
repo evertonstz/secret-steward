@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.0](https://github.com/evertonstz/secret-steward/compare/v0.6.0...v0.7.0) (2026-12-21)
+
+
+### Features
+
+* **cli:** a checker's key is typed with a command that names the checker ([7eba85d](https://github.com/evertonstz/secret-steward/commit/7eba85d7d9bad65f8285ecc5fdbd34a8930e1d62))
+
+
+### Bug Fixes
+
+* **plugin:** the guard stops Claude from running the new checker command itself ([e62f4b7](https://github.com/evertonstz/secret-steward/commit/e62f4b7526c54b2454601a87e1f0e43360b4a972))
+
 ## [0.6.0](https://github.com/evertonstz/secret-steward/compare/v0.5.1...v0.6.0) (2026-12-21)
 
 
