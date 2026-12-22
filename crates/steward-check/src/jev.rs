@@ -19,10 +19,12 @@ pub struct Jev;
 impl FirstLayer for Jev {
     const NAME: &'static str = "Jev";
     /// Measured with `jev-1.16.0` (`bench/README.md`). The rule limits are the widest at which, on the tuning set, Jev
-    /// cleared no broken rule and called no followed rule broken (D116). 0.05 for the leak: at 0.10 one leak was cleared.
+    /// cleared no broken rule and called no followed rule broken (D116). 0.05 for a fine leak answer: at 0.10 one leak
+    /// was cleared on the held-out set. 0.95 for a bad one: on the tuning set it costs the same 2 harmless commands as
+    /// 0.97, and a bad leak answer asks the person, it never refuses.
     const LIMITS: Limits = Limits {
         leak_fine_at_most: 0.05,
-        leak_bad_at_least: 0.99,
+        leak_bad_at_least: 0.95,
         foreign_bad_at_least: 0.9,
         rule_kept_at_most: 0.05,
         rule_broken_at_least: 0.8,

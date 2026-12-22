@@ -417,8 +417,8 @@ mod tests {
         for (p, says) in [
             (0.05, Says::Fine),
             (0.06, Says::Unsure),
-            (0.98, Says::Unsure),
-            (0.99, Says::Bad),
+            (0.94, Says::Unsure),
+            (0.95, Says::Bad),
         ] {
             assert_eq!(jev_says(p, 0.0, None).leak, Some(says), "{p}");
         }

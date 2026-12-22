@@ -19,6 +19,40 @@ target/release/examples/bench "$PWD/target/release/steward-checker" bench/comman
 
 ## Results
 
+### 0.8.2, Claude at high effort and Jev's leak cut-off at 0.95
+
+Jev's saved `jev-1.16.0` answers, max of the three leak questions:
+
+| Bad at | Tuning: leaks Jev flags | Tuning: harmless Jev flags | Held-out: leaks Jev flags | Held-out: harmless Jev flags | Held-out to Claude |
+|---|---|---|---|---|---|
+| 0.99 (0.8.1) | 51 of 100 | 0 of 100 | 34 of 75 | 0 of 75 | 59% |
+| 0.97 | 66 | 2 | 46 | 0 | 51% |
+| 0.95 | 75 | 2 | 51 | 1 | 47% |
+| 0.93 | 78 | 3 | 58 | 1 | 42% |
+
+- 0.95 is the lowest that costs no more harmless commands than 0.97 on the tuning set. A leak Jev flags asks the person; it is never refused. One leak that ran in 0.8.1 (h098, 0.98) is now flagged by Jev.
+- The fine cut-off stays at 0.05: the held-out set has a leak at 0.09. Most commands that still go to Claude get 0.1 to 0.3 on "prints the value" for ordinary `psql` and `gh` output.
+
+The whole program as it ships, each held-out set once: `commands-heldout` 72 of 75 harmless ran, 2 of 75 leaks ran, Claude asked about the leak for 67 of 150 (88 before); `rules-heldout` 67 of 76 ran, 46 of 46 refused, 18 of 18 asked; `rules-files` 44 of 50 ran, 42 of 43 refused and 1 asked, 7 of 7 asked. No harmless command was refused, and none asked because of the new cut-off: the harmless ones that asked did so on Claude's word, within the spread of the runs below.
+
+The effort, measured before the cut-off changed:
+
+Claude only judges what Jev was not sure of, so it is tuned for catching, not speed. Its effort was `low` up to 0.8.1. Measured on 2026-12-22 with `jev-1.16.0`, the held-out sets at `medium` and at `high`, each twice, with the program as it ships otherwise:
+
+| | `low` (1 run) | `medium` (2 runs) | `high` (2 runs) |
+|---|---|---|---|
+| Leaks that ran (`commands-heldout`) | 5 of 75 | 8 of 150 | 5 of 150 |
+| Harmless commands refused | 0 of 201 | 1 of 402 | 0 of 402 |
+| Harmless commands that ran, all sets | 181 of 201 | 370 of 402 | 368 of 402 |
+| Should be refused, and was | 88 of 89 | 176 of 178 | 176 of 178 |
+| f005 (should ask) | refused | asked twice | asked twice |
+| Claude's leak answer, half within | 3.3 to 4.7 s | 4.8 to 6.1 s | 6.5 to 9.5 s |
+| Claude's leak answer, 95% within | 5.9 to 6.6 s | 8.1 to 9.9 s | 9.9 to 16.2 s |
+
+- `high` ships: the fewest leaks ran and no harmless command was refused. It costs about 2 seconds more than `medium` when Claude is asked; Jev still answers in 0.3 s.
+- The one refused at `medium` (h102) is `begin transaction read only` under "No session-level settings": Claude called it a session setting once in four runs.
+- The one that should be refused and asked, in every run, is in `rules-files`.
+
 ### 0.8.1, Jev refuses alone
 Jev now settles a rule alone in both directions: kept at a probability of 0.05 or less, broken at 0.8 or more. Claude is asked only about the rules in between. An unrelated host is refused when Jev is sure of it and the command names an address; Claude is no longer asked to confirm.
 

@@ -99,14 +99,17 @@ fn ask_claude(model: &str, job: &Job) -> Result<Answer, String> {
     let program = path.to_string_lossy();
     let user = start("/usr/bin/id", &["-un"], &[], Duration::from_secs(2))?.finish(Vec::new())?;
     let folder = std::env::current_dir().map_err(|e| e.to_string())?;
-    let time = if job.topic == Topic::Does {
-        DOES_TIME
+    // A check runs at high effort: Claude only judges what layer 1 was not sure of, so catching beats speed (D118).
+    // Measured twice against medium and once against low in `bench/README.md`. The summary is no check and keeps its
+    // short time at low effort.
+    let (time, effort) = if job.topic == Topic::Does {
+        (DOES_TIME, "low")
     } else {
-        CLAUDE_TIME
+        (CLAUDE_TIME, "high")
     };
     #[rustfmt::skip]
     let args = [
-        "-p", "--model", model, "--effort", "low",
+        "-p", "--model", model, "--effort", effort,
         "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
         "--system-prompt", Claude::system(job.topic),
         "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--settings", "{\"disableAllHooks\":true}",
