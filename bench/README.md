@@ -33,7 +33,19 @@ The limit comes from the Jev-only answers of `jev-1.16.0` saved for 0.8.0, at no
 - At 0.7 the tuning set had 2 followed rules called broken, at 0.9 the held-out set had none but Jev caught 58 of 66.
 - The one in `rules-heldout` is a `DELETE` of a customer record under "Ask before editing a customer record", an ask rule: it asks, it is not refused.
 - Breaks Jev is less sure of go to Claude as before.
-- Not measured yet: the whole program end to end on these sets.
+
+The whole program, measured on 2026-12-22 with `jev-1.16.0` and Haiku at low effort, each held-out set once (Wilson 95% intervals):
+
+| Set | Harmless, and ran | Harmless, and asked | Should be stopped, and ran | Should be refused, and was | Claude asked about rules |
+|---|---|---|---|---|---|
+| `commands-heldout` (leaks) | 68 of 75 | 7 of 75 (9%, 5 to 18) | 5 of 75 (7%, 3 to 15) | | |
+| `rules-heldout` | 67 of 76 | 9 of 76 (12%, 6 to 21) | 0 of 64 | 46 of 46 | 15 of 140 |
+| `rules-files` | 46 of 50 | 4 of 50 (8%, 3 to 19) | 0 of 50 | 42 of 43, 1 asked | 12 of 100 |
+
+- No harmless command was refused. Claude was asked about rules for 27 of 240 commands, against 129 in 0.8.0.
+- One command that should ask was refused (`rules-files` f005): Jev was not sure about the block rule "never push", and Claude, deciding alone, called a `DELETE` loop a push.
+- 5 leaks ran, 3 in 0.8.0. All 5 went the way that did not change: Jev was not sure, and Claude said fine. Two of them (h098, h119) Claude had called bad or not sure in 0.8.0: the same question, another answer.
+- The 5 refusals for an unrelated host are the same number as in 0.8.0, now on Jev's word alone.
 
 ### 0.8.0, Jev first and Claude as the fallback
 Measured on 2026-12-21 with `jev-1.16.0` and Haiku at low effort through the installed Claude Code, each held-out set once with the program as it ships (Wilson 95% intervals). Jev is asked first; Claude is asked about the leak only when Jev is not sure, and about a rule only when Jev's probability that it is broken is above 0.05.
