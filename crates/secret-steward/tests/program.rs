@@ -1378,7 +1378,7 @@ fn the_checking_program_gets_a_job_an_empty_folder_and_no_environment() {
         fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         let job = serde_json::from_value(
-            json!({ "ask": { "checker": { "claude": { "model": "m" } }, "topic": "leak", "home": "/h",
+            json!({ "ask": { "checker": { "llm": { "claude": { "model": "m" } } }, "topic": "leak", "home": "/h",
             "case": { "v": 1, "command": "made up", "secrets": [], "rules": [], "files": [] } } }),
         );
         secret_steward::looking::ask_program::<steward_check::job::Reply>(

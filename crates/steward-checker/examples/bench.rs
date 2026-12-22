@@ -23,10 +23,10 @@ use std::{
 use serde_json::{Value, json};
 use steward_check::{
     case::{Answer, Case, CaseRule, File, Topic, Used, VERSION, service_of},
-    claude,
-    decide::{Heard, decide, needs_second_look, open_rules},
+    decide::{Failed, Heard, decide},
     files,
-    job::{Checker, Job, Reply, Request},
+    job::{Checker, FirstLayer, Job, Llm, Reply, Request},
+    layers::fallback,
 };
 use steward_checker::plan::plan;
 use steward_core::{check::Verdict, model::RuleKind};
@@ -165,30 +165,31 @@ impl Bench {
         once().or_else(|_| once())
     }
 
-    fn claude(&self, topic: Topic, case: &Case) -> Result<Answer, String> {
-        let model = claude::MODEL.to_owned();
-        self.ask(Checker::Claude { model }, topic, case)
+    fn llm(&self, topic: Topic, case: &Case) -> Result<Answer, String> {
+        self.ask(Checker::Llm(Llm::default()), topic, case)
     }
 
     /// As the helper asks (`looking.rs`).
     fn hear(&self, case: &Case) -> Heard {
         let first = self.key.as_ref().map(|key| {
-            let key = key.clone();
-            self.ask(Checker::Jev { key }, Topic::Leak, case)
+            let p = FirstLayer::Jev { key: key.clone() };
+            let name = p.name().to_owned();
+            let asked = self.ask(Checker::FirstLayer(p), Topic::Leak, case);
+            asked.map_err(|why| Failed { name, why })
         });
         let (first, first_failed) = match first {
             Some(Ok(a)) => (Some(a), None),
-            Some(Err(why)) => (None, Some(why)),
+            Some(Err(failed)) => (None, Some(failed)),
             None => (None, None),
         };
-        let open = open_rules(case, first.as_ref());
-        let open = Case {
-            rules: open,
+        let open = fallback(case, first.as_ref());
+        let rules = Case {
+            rules: open.rules,
             ..case.clone()
         };
         Heard {
-            leak: needs_second_look(first.as_ref()).then(|| self.claude(Topic::Leak, case)),
-            rules: (!open.rules.is_empty()).then(|| self.claude(Topic::Rules, &open)),
+            leak: open.leak.then(|| self.llm(Topic::Leak, case)),
+            rules: (!rules.rules.is_empty()).then(|| self.llm(Topic::Rules, &rules)),
             first,
             first_failed,
             others: Vec::new(),

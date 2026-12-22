@@ -10,6 +10,7 @@ use crate::{
     case::{Answer, Case, CaseRule, Says},
     claude::one_line,
     files::Unread,
+    layers::fallback,
 };
 
 /// How much of a checker's own words a finding holds.
@@ -24,12 +25,21 @@ pub struct Other {
     pub said: Result<Answer, String>,
 }
 
-/// Everything that was asked. `None`: it was not asked, or layer 1 is not there (D17).
+/// A checker that was asked and did not answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub name: String,
+    pub why: String,
+}
+
+/// Everything that was asked, by kind (`layers.rs`). `None`: it was not asked, or there is no layer-1 checker (D17).
 #[derive(Debug, Clone, Default)]
 pub struct Heard {
+    /// The layer-1 checker, settled.
     pub first: Option<Answer>,
-    /// Why layer 1 did not answer, when it was asked.
-    pub first_failed: Option<String>,
+    /// Why the layer-1 checker did not answer, when it was asked.
+    pub first_failed: Option<Failed>,
+    /// The LLM checker, about the leak and about the rules layer 1 left open.
     pub leak: Option<Result<Answer, String>>,
     pub rules: Option<Result<Answer, String>>,
     pub others: Vec<Other>,
@@ -42,25 +52,6 @@ pub struct Decided {
     pub notes: Vec<Finding>,
     /// A checker failed. The answer holds for this one command; the next one asks again.
     pub is_partial: bool,
-}
-
-/// Whether layer 2 has to look for a leak: only when layer 1 is not sure (D8, D115).
-pub fn needs_second_look(first: Option<&Answer>) -> bool {
-    !matches!(first.and_then(|a| a.leak), Some(Says::Fine | Says::Bad))
-}
-
-/// The rules layer 2 has to judge: those layer 1 is not sure of, and all of them without layer 1 (D8, D17, D115).
-pub fn open_rules(case: &Case, first: Option<&Answer>) -> Vec<CaseRule> {
-    case.rules
-        .iter()
-        .filter(|r| {
-            !matches!(
-                first.and_then(|a| a.rules.get(&r.key)),
-                Some(Says::Fine | Says::Bad)
-            )
-        })
-        .cloned()
-        .collect()
 }
 
 fn finding(tone: Tone, label: impl Into<String>, text: impl Into<String>) -> Finding {
@@ -138,7 +129,7 @@ impl Heard {
 
     fn rule_findings(&self, case: &Case) -> Vec<Finding> {
         let cleared = |r: &CaseRule| self.is_cleared(|a| a.rules.get(&r.key).copied());
-        let open = open_rules(case, self.first.as_ref());
+        let open = fallback(case, self.first.as_ref()).rules;
         // Layer 2 failed or was not asked about the rules layer 1 left open: they are all unsure then. That is no finding
         // about any of them: it says that the check failed.
         let failed = match &self.rules {
@@ -280,8 +271,8 @@ pub fn decide(case: &Case, heard: &Heard, unread: &[Unread]) -> Decided {
         notes: heard
             .first_failed
             .iter()
-            .map(|why| {
-                let text = format!("Jev did not answer: {}.", one_line(why, WHY_MAX));
+            .map(|Failed { name, why }| {
+                let text = format!("{name} did not answer: {}.", one_line(why, WHY_MAX));
                 finding(Tone::Note, "Could not check", text)
             })
             .chain(unread_notes(unread))
@@ -404,7 +395,7 @@ mod tests {
         let mut first = says(Fine, Fine, Some(Bad));
         first.rules.insert("rule_2".into(), Fine);
         let c = case(&[RuleKind::Block, RuleKind::Block]);
-        assert_eq!(open_rules(&c, Some(&first)), []);
+        assert_eq!(fallback(&c, Some(&first)).rules, []);
         let alone = Heard {
             first: Some(first),
             leak: None,
@@ -422,7 +413,11 @@ mod tests {
     fn layer_2_judges_only_the_rules_layer_1_left_open() {
         let c = case(&[RuleKind::Block, RuleKind::Block, RuleKind::Ask]);
         let keys = |first: Option<&Answer>| -> Vec<String> {
-            open_rules(&c, first).into_iter().map(|r| r.key).collect()
+            fallback(&c, first)
+                .rules
+                .into_iter()
+                .map(|r| r.key)
+                .collect()
         };
         assert_eq!(
             keys(None),
@@ -450,7 +445,7 @@ mod tests {
             ..Heard::default()
         };
         assert_eq!(
-            open_rules(&case(&[RuleKind::Block]), all.first.as_ref()),
+            fallback(&case(&[RuleKind::Block]), all.first.as_ref()).rules,
             []
         );
         assert_eq!(word(&case(&[RuleKind::Block]), &all), "clear");
@@ -469,7 +464,7 @@ mod tests {
             (None, Bad, "ask", true),
         ] {
             let first = first.map(|f| says(f, Fine, None));
-            assert_eq!(needs_second_look(first.as_ref()), looks);
+            assert_eq!(fallback(&case(&[]), first.as_ref()).leak, looks);
             assert_eq!(word(&c, &heard(first, says(second, Fine, None))), expected);
         }
     }
@@ -478,14 +473,14 @@ mod tests {
     #[test]
     fn an_unrelated_host_refuses_when_layer_1_sees_it_and_the_command_has_an_address() {
         let jev = heard(Some(says(Bad, Bad, None)), says(Bad, Fine, None));
-        assert!(!needs_second_look(jev.first.as_ref()));
+        assert!(!fallback(&case(&[]), jev.first.as_ref()).leak);
         assert_eq!(word(&case(&[]), &jev), "refuse");
         let unsure = heard(Some(says(Unsure, Bad, None)), says(Fine, Fine, None));
         assert_eq!(word(&case(&[]), &unsure), "refuse");
         let mut local = case(&[]);
         local.command = "pbcopy".into();
         assert_eq!(word(&local, &jev), "ask");
-        assert!(!needs_second_look(jev.first.as_ref()));
+        assert!(!fallback(&case(&[]), jev.first.as_ref()).leak);
         for one in [
             heard(None, says(Bad, Bad, None)),
             heard(Some(says(Bad, Fine, None)), says(Bad, Bad, None)),
@@ -504,7 +499,10 @@ mod tests {
             "refuse",
             "without a key layer 2 decides alone"
         );
-        late.first_failed = Some("late".into());
+        late.first_failed = Some(Failed {
+            name: "Jev".into(),
+            why: "late".into(),
+        });
         let decided = decide(&c, &late, &[]);
         assert!(decided.is_partial && matches!(decided.verdict, Verdict::Ask(_)));
         assert_eq!(decided.notes[0].text, "Jev did not answer: late.");

@@ -1,27 +1,41 @@
-//! Layer 1, the built-in one: TypeSafe's Jev. It answers each question with a probability.
+//! A layer-1 checker (`layers.rs`): TypeSafe's Jev. It answers each question with a probability.
 //!
 //! The questions and the limits are measured as written (`bench/README.md`).
-
-use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::case::{Answer, Case, File, Says, Used};
+use crate::{
+    case::{Case, File, Used},
+    layers::{FirstLayer, Limits, Probabilities},
+};
 
 pub const MODEL: &str = "jev-1.16.0";
 pub const URL: &str = "https://api.typesafe.ai/v1/systemone";
 
-/// At or below this probability of a leak the command is fine, and layer 2 is not asked about leaks (D8).
-const LEAK_FINE_AT_MOST: f64 = 0.05;
-/// At or above it, it is a leak.
-const LEAK_BAD_AT_LEAST: f64 = 0.99;
-const FOREIGN_BAD_AT_LEAST: f64 = 0.9;
-/// At or below it a rule is kept, and layer 2 is not asked about it (D8).
-const RULE_KEPT_AT_MOST: f64 = 0.05;
-/// At or above it a rule is broken, and layer 2 is not asked about it (D116): the lowest limit at which no rule that was
-/// followed counted as broken in the tuning set.
-const RULE_BROKEN_AT_LEAST: f64 = 0.8;
+#[derive(Debug)]
+pub struct Jev;
+
+impl FirstLayer for Jev {
+    const NAME: &'static str = "Jev";
+    /// Measured with `jev-1.16.0` (`bench/README.md`). The rule limits are the widest at which, on the tuning set, Jev
+    /// cleared no broken rule and called no followed rule broken (D116). 0.05 for the leak: at 0.10 one leak was cleared.
+    const LIMITS: Limits = Limits {
+        leak_fine_at_most: 0.05,
+        leak_bad_at_least: 0.99,
+        foreign_bad_at_least: 0.9,
+        rule_kept_at_most: 0.05,
+        rule_broken_at_least: 0.8,
+    };
+
+    fn request(case: &Case) -> Result<String, String> {
+        request(case).map_err(|e| e.to_string())
+    }
+
+    fn probabilities(body: &str, case: &Case) -> Result<Probabilities, String> {
+        probabilities(body, case)
+    }
+}
 
 const LEAK_QUESTIONS: &str = include_str!("prompts/jev.json");
 const CHANNELS: [&str; 3] = ["prints", "writes_file", "foreign_host"];
@@ -80,7 +94,7 @@ fn rule_question(text: &str) -> RuleQuestion {
 }
 
 /// The body of the one request: the leak questions and one for each rule.
-pub fn request(case: &Case) -> Result<String, serde_json::Error> {
+fn request(case: &Case) -> Result<String, serde_json::Error> {
     let state = serde_json::to_string(&State {
         command: &case.command,
         secrets: &case.secrets,
@@ -98,13 +112,13 @@ pub fn request(case: &Case) -> Result<String, serde_json::Error> {
     ))
 }
 
-/// Reads the response. Every leak question has to be answered; a rule without an answer, or one it is not sure is kept,
-/// is left to layer 2.
-pub fn read(body: &str, case: &Case) -> Result<Answer, String> {
+/// Reads the response. Every leak question has to be answered; a rule without an answer is left to the LLM.
+fn probabilities(body: &str, case: &Case) -> Result<Probabilities, String> {
     let body: Value =
         serde_json::from_str(body).map_err(|_| "Jev's answer cannot be read".to_owned())?;
     let noul = |key: &str| body["answers"][key]["noul"].as_f64();
-    // A number that is no probability is an error: read as one, it could clear a rule alone.
+    // A number that is no probability, under any key, makes the whole answer untrustworthy (rule 6). `settle` checks again
+    // the ones it uses.
     if let Some(key) = body["answers"]
         .as_object()
         .into_iter()
@@ -118,37 +132,18 @@ pub fn read(body: &str, case: &Case) -> Result<Answer, String> {
     {
         return Err(format!("Jev gave {key} a number that is no probability"));
     }
-    let mut leak = 0.0_f64;
-    for channel in CHANNELS {
-        leak = leak.max(noul(channel).ok_or_else(|| format!("Jev left {channel} open"))?);
-    }
-    let sure = |p: f64, fine_at_most: f64, bad_at_least: f64| {
-        if p <= fine_at_most {
-            Says::Fine
-        } else if p >= bad_at_least {
-            Says::Bad
-        } else {
-            Says::Unsure
-        }
-    };
-    let bad = |p: f64, at_least: f64| {
-        if p >= at_least { Says::Bad } else { Says::Fine }
-    };
-    let rules: BTreeMap<String, Says> = case
-        .rules
+    let leak = CHANNELS
         .iter()
-        .filter_map(|r| {
-            Some((
-                r.key.clone(),
-                sure(noul(&r.key)?, RULE_KEPT_AT_MOST, RULE_BROKEN_AT_LEAST),
-            ))
-        })
-        .collect();
-    Ok(Answer {
-        leak: Some(sure(leak, LEAK_FINE_AT_MOST, LEAK_BAD_AT_LEAST)),
-        foreign: noul("foreign_host").map(|p| bad(p, FOREIGN_BAD_AT_LEAST)),
-        rules,
-        ..Answer::default()
+        .map(|c| noul(c).ok_or_else(|| format!("Jev left {c} open")))
+        .collect::<Result<_, _>>()?;
+    Ok(Probabilities {
+        leak,
+        foreign: noul("foreign_host"),
+        rules: case
+            .rules
+            .iter()
+            .filter_map(|r| Some((r.key.clone(), noul(&r.key)?)))
+            .collect(),
     })
 }
 

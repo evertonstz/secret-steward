@@ -1,4 +1,4 @@
-//! Layer 2, the built-in one: a small model of Claude through the person's own Claude Code (D78, D90).
+//! An LLM checker (`layers.rs`): a small model of Claude through the person's own Claude Code (D78, D90).
 //!
 //! The prompts are measured as written (`bench/README.md`).
 
@@ -7,9 +7,31 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 use steward_core::sheet;
 
-use crate::case::{Answer, Case, File, Says, Topic};
+use crate::{
+    case::{Answer, Case, File, Says, Topic},
+    layers::Llm,
+};
 
 pub const MODEL: &str = "haiku";
+
+#[derive(Debug)]
+pub struct Claude;
+
+impl Llm for Claude {
+    const NAME: &'static str = "Claude";
+
+    fn system(topic: Topic) -> &'static str {
+        system(topic)
+    }
+
+    fn prompt(topic: Topic, case: &Case) -> String {
+        prompt(topic, case)
+    }
+
+    fn read(topic: Topic, text: &str, case: &Case) -> Result<Answer, String> {
+        read(topic, text, case)
+    }
+}
 
 const LEAK: &str = include_str!("prompts/leak.txt");
 const RULES: &str = include_str!("prompts/rules.txt");
@@ -18,7 +40,7 @@ const DOES: &str = include_str!("prompts/does.txt");
 /// The prompt asks for 120 characters; this stops a runaway answer.
 const DOES_MAX: usize = 300;
 
-pub fn system(topic: Topic) -> &'static str {
+fn system(topic: Topic) -> &'static str {
     match topic {
         Topic::Leak => LEAK,
         Topic::Rules => RULES,
@@ -96,7 +118,7 @@ fn about_rules(case: &Case) -> String {
     format!("{base}\n{}", files_of(case, &tags))
 }
 
-pub fn prompt(topic: Topic, case: &Case) -> String {
+fn prompt(topic: Topic, case: &Case) -> String {
     match topic {
         Topic::Leak | Topic::Does => about_secrets(case),
         Topic::Rules => about_rules(case),
@@ -144,7 +166,7 @@ pub fn answer_in(out: &str) -> Result<String, String> {
     }
 }
 
-pub fn read(topic: Topic, text: &str, case: &Case) -> Result<Answer, String> {
+fn read(topic: Topic, text: &str, case: &Case) -> Result<Answer, String> {
     match topic {
         Topic::Leak => read_leak(text),
         Topic::Rules => read_rules(text, case),
@@ -251,7 +273,10 @@ mod tests {
     use steward_core::model::{Level, Meta, Rule, RuleKind, Who};
 
     use super::*;
-    use crate::jev;
+    use crate::{
+        jev::{self, Jev},
+        layers::{FirstLayer as _, settle},
+    };
 
     #[test]
     fn why_claude_code_could_not_answer_is_in_its_own_words() {
@@ -368,7 +393,7 @@ mod tests {
 
     #[test]
     fn the_request_to_jev_is_json_with_every_question() {
-        let body: Value = serde_json::from_str(&jev::request(&case(vec![])).unwrap()).unwrap();
+        let body: Value = serde_json::from_str(&Jev::request(&case(vec![])).unwrap()).unwrap();
         let questions = body["questions"].as_object().unwrap();
         assert_eq!(questions.len(), 4, "{body}");
         assert!(questions["rule_1"]["criteria"]["true"].is_object());
@@ -380,7 +405,7 @@ mod tests {
         if let Some(p) = rule {
             answers["rule_1"] = serde_json::json!({ "noul": p });
         }
-        jev::read(
+        settle::<Jev>(
             &serde_json::json!({ "answers": answers }).to_string(),
             &case(vec![]),
         )
@@ -420,7 +445,7 @@ mod tests {
             "{\"answers\":{\"prints\":{\"noul\":0}}}",
             "{\"answers\":{\"prints\":{\"noul\":\"0\"}}}",
         ] {
-            assert!(jev::read(bad, &c).is_err(), "{bad}");
+            assert!(settle::<Jev>(bad, &c).is_err(), "{bad}");
         }
         // A probability that is no probability is an error, never a sure "fine" (rule 6).
         let whole = |prints: &str, rule: &str| {
@@ -428,7 +453,12 @@ mod tests {
                 "{{\"answers\":{{\"prints\":{{\"noul\":{prints}}},\"writes_file\":{{\"noul\":0}},\"foreign_host\":{{\"noul\":0}},\"rule_1\":{{\"noul\":{rule}}}}}}}"
             )
         };
-        assert!(jev::read(&whole("0", "0"), &c).is_ok());
+        assert!(settle::<Jev>(&whole("0", "0"), &c).is_ok());
+        // Under any key, also one the case does not use: the answer as a whole is not to be trusted.
+        for extra in ["\"rule_99\":{\"noul\":7}", "\"junk\":{\"noul\":-3}"] {
+            let body = whole("0", "0").replacen("{\"prints\"", &format!("{{{extra},\"prints\""), 1);
+            assert!(settle::<Jev>(&body, &c).is_err(), "{body}");
+        }
         for (prints, rule) in [
             ("-1", "0"),
             ("1.5", "0"),
@@ -437,7 +467,7 @@ mod tests {
             ("0", "1.01"),
         ] {
             assert!(
-                jev::read(&whole(prints, rule), &c).is_err(),
+                settle::<Jev>(&whole(prints, rule), &c).is_err(),
                 "{prints} {rule}"
             );
         }

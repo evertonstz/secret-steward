@@ -18,12 +18,12 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
 use steward_check::{
     case::{Answer, Case, Topic},
-    claude,
-    decide::{Heard, Other, decide, needs_second_look, open_rules, unread_notes},
+    decide::{Failed, Heard, Other, decide, unread_notes},
     files::{
         self, CHECKER_BYTES_MAX, FILE_BYTES_MAX, FILES_MAX, Planned, Use, cut_file, is_source_path,
     },
-    job::{Checker, Job, Read, Request},
+    job::{Checker, FirstLayer, Job, Llm, Read, Request},
+    layers::fallback,
 };
 use steward_core::{
     check::{Looked, Verdict},
@@ -184,15 +184,14 @@ impl Asking<'_> {
         }
     }
 
-    fn claude(&self, case: Case, topic: Topic) -> Result<Answer, String> {
-        let checker = Checker::Claude {
-            model: claude::MODEL.to_owned(),
-        };
+    /// The LLM checker. It is always there (D117).
+    fn llm(&self, case: Case, topic: Topic) -> Result<Answer, String> {
+        let checker = Checker::Llm(Llm::default());
         ask_twice(self.host, &self.job_on(case, checker, topic)).map(|(answer, _)| answer)
     }
 
-    /// Layer 1 first, and layer 2 only about what it was not sure of: the leak, and each rule it did not keep (D8). The
-    /// outside checkers run beside them.
+    /// The order of `layers.rs`: the layer-1 checker first, and the LLM only about what it was not sure of (D8, D117).
+    /// The outside checkers run beside them.
     fn all(&self, checkers: &Checkers) -> Heard {
         thread::scope(|s| {
             let others: Vec<_> = checkers
@@ -204,26 +203,30 @@ impl Asking<'_> {
                     (c, s.spawn(move || ask_twice(self.host, &job)))
                 })
                 .collect();
-            let asked = checkers.jev_key.as_ref().map(|key| {
-                let key = key.0.clone();
-                ask_twice(self.host, &self.job(Checker::Jev { key }, Topic::Leak))
+            let first_layer = checkers
+                .jev_key
+                .as_ref()
+                .map(|key| FirstLayer::Jev { key: key.0.clone() });
+            let asked = first_layer.map(|p| {
+                let name = p.name().to_owned();
+                let job = self.job(Checker::FirstLayer(p), Topic::Leak);
+                ask_twice(self.host, &job).map_err(|why| Failed { name, why })
             });
-            // Without layer 1, layer 2 decides alone (D17).
+            // Without layer 1, the LLM decides alone (D17).
             let (first, first_failed) = match asked {
                 Some(Ok((answer, _))) => (Some(answer), None),
-                Some(Err(why)) => (None, Some(why)),
+                Some(Err(failed)) => (None, Some(failed)),
                 None => (None, None),
             };
-            let open = open_rules(self.case, first.as_ref());
-            let rules = (!open.is_empty()).then(|| {
+            let open = fallback(self.case, first.as_ref());
+            let rules = (!open.rules.is_empty()).then(|| {
                 let case = Case {
-                    rules: open,
+                    rules: open.rules,
                     ..self.case.clone()
                 };
-                s.spawn(move || self.claude(case, Topic::Rules))
+                s.spawn(move || self.llm(case, Topic::Rules))
             });
-            let leak = needs_second_look(first.as_ref())
-                .then(|| self.claude(self.case.clone(), Topic::Leak));
+            let leak = open.leak.then(|| self.llm(self.case.clone(), Topic::Leak));
             let gone = || "it stopped".to_owned();
             Heard {
                 first,
@@ -322,7 +325,7 @@ impl Looking {
         let heard = asking.all(&checkers);
         let decided = decide(&case, &heard, &files::unread(&plan, &shown));
         let does = matches!(decided.verdict, Verdict::Ask(_))
-            .then(|| asking.claude(asking.case.clone(), Topic::Does).ok()?.does)
+            .then(|| asking.llm(asking.case.clone(), Topic::Does).ok()?.does)
             .flatten();
         let looked = Looked {
             verdict: decided.verdict,

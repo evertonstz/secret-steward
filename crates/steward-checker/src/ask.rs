@@ -4,10 +4,11 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use steward_check::{
     case::{Answer, Case, Topic},
-    claude,
+    claude::{self, Claude},
     files::CHECKER_BYTES_MAX,
-    jev,
-    job::{Checker, Job, Reply},
+    jev::{self, Jev},
+    job::{Checker, FirstLayer, Job, Llm, Reply},
+    layers::{self, FirstLayer as _, Llm as _},
 };
 
 use crate::child::start;
@@ -21,8 +22,8 @@ const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 pub fn ask(job: &Job) -> Reply {
     let (answer, sha256) = match &job.checker {
-        Checker::Jev { key } => (ask_jev(key, &job.case), None),
-        Checker::Claude { model } => (ask_claude(model, job), None),
+        Checker::FirstLayer(FirstLayer::Jev { key }) => (ask_jev(key, &job.case), None),
+        Checker::Llm(Llm::Claude { model }) => (ask_claude(model, job), None),
         Checker::Program { path } => ask_program(path, job),
     };
     Reply { answer, sha256 }
@@ -53,7 +54,7 @@ fn ask_jev(key: &str, case: &Case) -> Result<Answer, String> {
     if key.is_empty() || !key.chars().all(|c| c.is_ascii_graphic() && c != '"') {
         return Err("Jev's key has a character that no key has".to_owned());
     }
-    let body = jev::request(case).map_err(|e| e.to_string())?;
+    let body = Jev::request(case)?;
     let config = format!(
         "url = {}\nheader = {}\nheader = \"content-type: application/json\"\ndata-raw = {}\nwrite-out = \"\\n%{{http_code}}\"\n",
         in_quotes(jev::URL),
@@ -81,7 +82,7 @@ fn ask_jev(key: &str, case: &Case) -> Result<Answer, String> {
     if code != "200" {
         return Err(format!("Jev answered {code}"));
     }
-    jev::read(body, case)
+    layers::settle::<Jev>(body, case)
 }
 
 fn find_claude(home: &str) -> Result<PathBuf, String> {
@@ -107,7 +108,7 @@ fn ask_claude(model: &str, job: &Job) -> Result<Answer, String> {
     let args = [
         "-p", "--model", model, "--effort", "low",
         "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-        "--system-prompt", claude::system(job.topic),
+        "--system-prompt", Claude::system(job.topic),
         "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--settings", "{\"disableAllHooks\":true}",
         "--disable-slash-commands", "--no-chrome", "--safe-mode", "--no-session-persistence",
     ];
@@ -136,7 +137,7 @@ fn ask_claude(model: &str, job: &Job) -> Result<Answer, String> {
     )?
     .finish(Vec::new())
     .map_err(|_| "the installed Claude Code is not signed by Anthropic".to_owned())?;
-    let message = json!({ "type": "user", "message": { "role": "user", "content": claude::prompt(job.topic, &job.case) } });
+    let message = json!({ "type": "user", "message": { "role": "user", "content": Claude::prompt(job.topic, &job.case) } });
     let (out, is_well) = claude
         .end(format!("{message}\n").into_bytes())
         .map_err(|e| format!("Claude Code gave no answer: {e}"))?;
@@ -144,7 +145,7 @@ fn ask_claude(model: &str, job: &Job) -> Result<Answer, String> {
     if !is_well {
         return Err("Claude Code gave no answer: it failed".to_owned());
     }
-    claude::read(job.topic, &text, &job.case)
+    Claude::read(job.topic, &text, &job.case)
 }
 
 fn fingerprint(path: &str) -> Result<String, String> {

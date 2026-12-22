@@ -200,9 +200,9 @@ impl Host for Fake {
                     sha256: None,
                 });
             }
-            (Checker::Jev { .. }, _) => ("jev", None),
-            (Checker::Claude { .. }, Topic::Leak) => ("claude-leak", None),
-            (Checker::Claude { .. }, _) => ("claude-rules", None),
+            (Checker::FirstLayer(_), _) => ("jev", None),
+            (Checker::Llm(_), Topic::Leak) => ("claude-leak", None),
+            (Checker::Llm(_), _) => ("claude-rules", None),
             (Checker::Program { path }, _) => ("program", fingerprint(path)),
         };
         let mut cases = fs::OpenOptions::new()

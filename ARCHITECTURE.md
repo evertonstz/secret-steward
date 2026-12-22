@@ -8,7 +8,7 @@ One pure core holds every rule. Where the person is asked (a place, D81), how by
 | Part | Job |
 |---|---|
 | `steward-core` | Every question and what its yes needs (`question`, `asks`), the request text, what a place shows of it (`Sheet`), approvals, sealing, sessions, plain calls, masking, and `Service`, which decides what runs |
-| `steward-check` | What each checker is asked, which scripts it is shown, and what the answers come to. Pure |
+| `steward-check` | The two kinds of checker and their order (`layers.rs`), what each provider is asked, which scripts it is shown, and what the answers come to. Pure |
 | `steward-checker` | The program that finds the scripts of a command (`brush-parser` reads the shell text, D102) and asks one checker: it reads text that others wrote, uses the network and starts other programs. It never decides |
 | `steward-store` | One item in the login Keychain that only this signed program can read |
 | `steward-run` | Runs the command in a shell, or a plain call without one, and streams masked output |
@@ -26,7 +26,7 @@ One pure core holds every rule. Where the person is asked (a place, D81), how by
 ## One protected run
 1. The plugin wraps the command. Any other caller may send one too.
 2. `run` sends the command to the agent. The service checks the folder and the program list.
-3. The agent masks the command, lets the checking program find the scripts it runs, reads and masks those, and asks the checkers (`looking.rs`): Jev first when it has a key, then Claude only about what Jev was not sure of, with the outside checkers beside them. `steward_check::decide` combines the answers: clear, ask with findings, or refuse.
+3. The agent masks the command, lets the checking program find the scripts it runs, reads and masks those, and asks the checkers (`looking.rs`) in the order of the two kinds below, with the outside checkers beside them. `steward_check::decide` combines the answers: clear, ask with findings, or refuse.
 4. The core writes one question with what was found. The place shows it and answers with the text's hash and a proof.
 5. The core checks the answer and makes an approval. The lock uses it up and opens one key; the key opens one value.
 6. The command process gets the approved text's command and the value, runs it and masks the output. The command goes into the sealed log.
@@ -34,6 +34,19 @@ One pure core holds every rule. Where the person is asked (a place, D81), how by
 A `session` secret that is open and an `open` one skip 4 and 5 when nothing was found; with a finding they ask for a click.
 
 A change goes the same way. Its question says what a yes does, and one table in the core says what that needs (D80): a click, or a touch. Where a touch opens no value, the lock opens a fresh key instead: a yes that only says yes, as a transport could forge it, changes nothing.
+
+## Checkers: two kinds
+A checker is one of two kinds, each a contract in `crates/steward-check/src/layers.rs` (D117). A provider implements the contract of its kind; the order and what the answers come to are written there once, and no provider changes them.
+
+| Kind | Contract | What it is | When it is asked | What it settles | Today |
+|---|---|---|---|---|---|
+| Layer 1 | `FirstLayer` | Fast, cheap, gives a probability for each question, with limits measured on `bench/` | First, once, about everything, when the person set one up | What its limits say it is sure of, kept or broken, refusals included (`settle`) | Jev |
+| LLM | `Llm` | A language model answering in words, one topic at a time | Only about what layer 1 is not sure of (`fallback`); about everything without layer 1 or when it failed. Always on | What it was asked. When layer 1 failed, a break only it sees asks | Claude Haiku |
+
+- A question layer 1 leaves out counts as not sure. A failure, or a number that is no probability, is no answer at all: the LLM checks everything. Neither is ever fine.
+- One provider of each kind is asked. The job names the kind and the provider (`job::Checker`); the transport is the checking program's (`steward-checker/src/ask.rs`).
+- An outside checker of the person's own is neither kind. It runs beside them, can stop a command and, when trusted, clear what the two kinds are not sure of (D79).
+- A new provider: implement the contract of its kind, add it to `job::FirstLayer` or `job::Llm` and its transport, measure its limits or prompts on `bench/`, and write them down in `bench/README.md`.
 
 ## Storage
 Each value is sealed with its own random key (XChaCha20-Poly1305). For `session` and `always` the key is stored only sealed, once per lock. The Mac lock's copies open only in this Mac's Secure Enclave with a person present. For `open` the key lies beside the value: the Keychain item is the protection. The whole store is one item in the login Keychain, opened by its file and not through the search list, so descriptions, rules, levels, grants, Jev's key and the settings of the checkers have the same protection (D63). The log is a file beside the agent's socket, sealed with a key from the store (D97).

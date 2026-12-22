@@ -104,7 +104,7 @@ For every question the core writes one text: JSON with `v` (2), a `nonce`, the t
 An answer names the SHA-256 of the exact text. It counts once, before `expires`, for that text only.
 
 ## Checkers
-The helper starts `steward-checker`, which lies beside it, once for each request: `{"plan": ...}` asks which scripts a command runs, `{"ask": ...}` asks one checker. That program has no access to the store and is not signed like the helper. It gets the request on stdin and prints a reply. A plan that takes more than three seconds counts as a command nobody could read. An outside checker (`/secret checker add`) is started by it with no argument, an empty environment but `HOME` and `PATH`, and 20 seconds. It reads one case on stdin:
+The helper starts `steward-checker`, which lies beside it, once for each request: `{"plan": ...}` asks which scripts a command runs, `{"ask": ...}` asks one checker. A built-in checker is a layer-1 checker (Jev) or an LLM checker (Claude), asked in the order `ARCHITECTURE.md` gives: layer 1 first, the LLM only about what layer 1 is not sure of, and about everything without it. That program has no access to the store and is not signed like the helper. It gets the request on stdin and prints a reply. A plan that takes more than three seconds counts as a command nobody could read. An outside checker (`/secret checker add`) is started by it with no argument, an empty environment but `HOME` and `PATH`, and 20 seconds. It reads one case on stdin:
 
 ```json
 { "v": 1, "command": "psql -f q.sql",

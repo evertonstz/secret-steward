@@ -129,7 +129,7 @@ fn without_claude_code_it_says_so() {
         eprintln!("not checked: this Mac has Claude Code for all users");
         return;
     }
-    let a = f.job(json!({ "claude": { "model": "haiku" } }));
+    let a = f.job(json!({ "llm": { "claude": { "model": "haiku" } } }));
     assert!(
         a["answer"]["Err"].as_str().unwrap().contains("not found"),
         "{a}"
@@ -139,7 +139,7 @@ fn without_claude_code_it_says_so() {
     let fake = f.0.join(".local/bin/claude");
     fs::write(&fake, "#!/bin/sh\ncat > \"$HOME/heard\"\n").unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-    let a = f.job(json!({ "claude": { "model": "haiku" } }));
+    let a = f.job(json!({ "llm": { "claude": { "model": "haiku" } } }));
     assert!(
         a["answer"]["Err"]
             .as_str()

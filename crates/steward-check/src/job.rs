@@ -2,30 +2,58 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::case::{Answer, Case, Topic};
+use crate::{
+    case::{Answer, Case, Topic},
+    claude,
+    jev::Jev,
+    layers,
+};
 
-#[derive(Clone, Serialize, Deserialize)]
+/// One checker of a kind (`layers.rs`), or an outside program of the person's own.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Checker {
-    Jev {
-        key: String,
-    },
-    Claude {
-        model: String,
-    },
+    FirstLayer(FirstLayer),
+    Llm(Llm),
     /// A program of the person's own.
     Program {
         path: String,
     },
 }
 
+/// The providers of a layer-1 checker.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FirstLayer {
+    Jev { key: String },
+}
+
 /// The key is on its way to the checking program, and to nothing that prints.
-impl std::fmt::Debug for Checker {
+impl std::fmt::Debug for FirstLayer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl FirstLayer {
+    pub fn name(&self) -> &'static str {
         match self {
-            Self::Jev { .. } => f.write_str("Jev"),
-            Self::Claude { model } => write!(f, "Claude({model})"),
-            Self::Program { path } => write!(f, "Program({path})"),
+            Self::Jev { .. } => <Jev as layers::FirstLayer>::NAME,
+        }
+    }
+}
+
+/// The providers of an LLM checker. One is always there (D117).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Llm {
+    Claude { model: String },
+}
+
+impl Default for Llm {
+    fn default() -> Self {
+        Self::Claude {
+            model: claude::MODEL.to_owned(),
         }
     }
 }
