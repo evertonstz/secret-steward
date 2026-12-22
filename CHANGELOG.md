@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.2](https://github.com/evertonstz/secret-steward/compare/v0.8.1...v0.8.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* Claude checks at high effort, and Jev flags a leak from 0.95 ([8e9c8f8](https://github.com/evertonstz/secret-steward/commit/8e9c8f8bd20a6277debad53c557baf4b13ad19d4))
+
 ## [0.8.1](https://github.com/evertonstz/secret-steward/compare/v0.8.0...v0.8.1) (2026-12-22)
 
 
