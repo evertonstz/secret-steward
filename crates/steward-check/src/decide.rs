@@ -44,23 +44,21 @@ pub struct Decided {
     pub is_partial: bool,
 }
 
-/// Whether layer 2 has to look for a leak. A clear case is settled by layer 1 (D8); a refusal for an unrelated host needs
-/// both.
-pub fn needs_second_look(case: &Case, first: Option<&Answer>) -> bool {
-    match first.and_then(|a| a.leak) {
-        Some(Says::Fine) => false,
-        Some(Says::Bad) => {
-            case.command.contains("://") && first.and_then(|a| a.foreign) == Some(Says::Bad)
-        }
-        Some(Says::Unsure) | None => true,
-    }
+/// Whether layer 2 has to look for a leak: only when layer 1 is not sure (D8, D115).
+pub fn needs_second_look(first: Option<&Answer>) -> bool {
+    !matches!(first.and_then(|a| a.leak), Some(Says::Fine | Says::Bad))
 }
 
-/// The rules layer 2 has to judge: those layer 1 is not sure are kept, and all of them without layer 1 (D8, D17).
+/// The rules layer 2 has to judge: those layer 1 is not sure of, and all of them without layer 1 (D8, D17, D115).
 pub fn open_rules(case: &Case, first: Option<&Answer>) -> Vec<CaseRule> {
     case.rules
         .iter()
-        .filter(|r| first.and_then(|a| a.rules.get(&r.key)) != Some(&Says::Fine))
+        .filter(|r| {
+            !matches!(
+                first.and_then(|a| a.rules.get(&r.key)),
+                Some(Says::Fine | Says::Bad)
+            )
+        })
         .cloned()
         .collect()
 }
@@ -77,21 +75,20 @@ fn finding(tone: Tone, label: impl Into<String>, text: impl Into<String>) -> Fin
 enum OfRule {
     Kept,
     Broken,
-    /// One checker says yes, the other does not.
+    /// Layer 2 alone says broken while layer 1 failed: it asks.
     MayBreak,
     Unclear,
 }
 
-/// Layer 1 keeps a rule alone when it is sure; layer 2 judges the rest, and layer 1, when it answered, has to agree for
-/// a `Broken` to stand (D8, D28).
+/// Layer 1 settles a rule alone when it is sure, kept or broken; layer 2 judges the rest (D8, D115, D116). The limits at which
+/// layer 1 is sure were measured (`bench/README.md`).
 fn of_rule(first: Option<Says>, second: Option<Says>) -> OfRule {
-    match (second, first) {
-        (_, Some(Says::Fine)) => OfRule::Kept,
-        (Some(Says::Bad), None | Some(Says::Bad)) => OfRule::Broken,
-        (Some(Says::Bad), _) | (_, Some(Says::Bad)) => OfRule::MayBreak,
-        (Some(Says::Fine), _) => OfRule::Kept,
-        (Some(Says::Unsure) | None, _) => OfRule::Unclear,
-    }
+    let sure = |says: Option<Says>| match says {
+        Some(Says::Fine) => Some(OfRule::Kept),
+        Some(Says::Bad) => Some(OfRule::Broken),
+        Some(Says::Unsure) | None => None,
+    };
+    sure(first).or(sure(second)).unwrap_or(OfRule::Unclear)
 }
 
 fn rule_label(r: &CaseRule) -> String {
@@ -140,29 +137,15 @@ impl Heard {
     }
 
     fn rule_findings(&self, case: &Case) -> Vec<Finding> {
-        let open = open_rules(case, self.first.as_ref());
-        if open.is_empty() {
-            return Vec::new();
-        }
         let cleared = |r: &CaseRule| self.is_cleared(|a| a.rules.get(&r.key).copied());
-        let second = match &self.rules {
-            Some(Ok(a)) => a,
-            failed => {
-                // The open rules are all unsure then. That is no finding about any of them: it says that the check
-                // failed.
-                if open.iter().all(cleared) {
-                    return Vec::new();
-                }
-                let why = match failed {
-                    Some(Err(why)) => why.as_str(),
-                    _ => "nobody looked",
-                };
-                return vec![finding(
-                    Tone::Unsure,
-                    "Could not check",
-                    format!("Whether it follows the rules: {}.", one_line(why, WHY_MAX)),
-                )];
-            }
+        let open = open_rules(case, self.first.as_ref());
+        // Layer 2 failed or was not asked about the rules layer 1 left open: they are all unsure then. That is no finding
+        // about any of them: it says that the check failed.
+        let failed = match &self.rules {
+            Some(Ok(_)) => None,
+            _ if open.iter().all(cleared) => None,
+            Some(Err(why)) => Some(why.as_str()),
+            None => Some("nobody looked"),
         };
         let text = |r: &CaseRule| {
             if case.secrets.len() > 1 {
@@ -171,37 +154,53 @@ impl Heard {
                 r.text.clone()
             }
         };
-        case.rules
+        let mut found: Vec<Finding> = case
+            .rules
             .iter()
             .filter_map(|r| {
-                let (tone, label) = match self.of(r, second) {
+                let (tone, label) = match self.of(r) {
                     OfRule::Kept => return None,
-                    OfRule::Unclear if cleared(r) => return None,
+                    OfRule::Unclear if cleared(r) || failed.is_some() => return None,
                     OfRule::Unclear => (Tone::Unsure, "May not follow"),
                     OfRule::Broken | OfRule::MayBreak => (Tone::Bad, "May break"),
                 };
                 let text = format!("{}: {}", rule_label(r), text(r));
                 Some(finding(tone, label, text))
             })
-            .collect()
+            .collect();
+        found.extend(failed.map(|why| {
+            finding(
+                Tone::Unsure,
+                "Could not check",
+                format!("Whether it follows the rules: {}.", one_line(why, WHY_MAX)),
+            )
+        }));
+        found
     }
 
-    fn of(&self, r: &CaseRule, second: &Answer) -> OfRule {
-        let first = self.first.as_ref().and_then(|a| a.rules.get(&r.key));
-        let of = of_rule(first.copied(), second.rules.get(&r.key).copied());
-        // It was asked and said nothing: there is no second voice to refuse with.
-        if of == OfRule::Broken && self.first_failed.is_some() {
+    fn of(&self, r: &CaseRule) -> OfRule {
+        let first = self
+            .first
+            .as_ref()
+            .and_then(|a| a.rules.get(&r.key))
+            .copied();
+        let second = match &self.rules {
+            Some(Ok(a)) => a.rules.get(&r.key).copied(),
+            _ => None,
+        };
+        let of = of_rule(first, second);
+        // Layer 1 was asked and said nothing: layer 2 alone does not refuse then, it asks.
+        if of == OfRule::Broken && first.is_none() && self.first_failed.is_some() {
             return OfRule::MayBreak;
         }
         of
     }
 
     fn refusal(&self, case: &Case) -> Option<Refusal> {
-        if let Some(Ok(second)) = &self.rules
-            && let Some(r) = case
-                .rules
-                .iter()
-                .find(|r| r.kind == RuleKind::Block && self.of(r, second) == OfRule::Broken)
+        if let Some(r) = case
+            .rules
+            .iter()
+            .find(|r| r.kind == RuleKind::Block && self.of(r) == OfRule::Broken)
         {
             return Some(Refusal::Rule {
                 name: r.secret.clone(),
@@ -209,13 +208,13 @@ impl Heard {
                 text: r.text.clone(),
             });
         }
-        // An unrelated host needs no rule, but only a clear case refuses: an address in the command, and both checkers.
-        // Copying to the clipboard looks the same to layer 1, and the person does it on purpose.
-        let is_foreign = |a: &Answer| a.foreign == Some(Says::Bad);
-        let second = self.leak.as_ref().and_then(|l| l.as_ref().ok());
+        // An unrelated host needs no rule, but only a clear case refuses: an address in the command, and layer 1 sure of
+        // it (D116). Copying to the clipboard looks the same to layer 1, and the person does it on purpose.
         (case.command.contains("://")
-            && self.first.as_ref().is_some_and(is_foreign)
-            && second.is_some_and(is_foreign))
+            && self
+                .first
+                .as_ref()
+                .is_some_and(|a| a.foreign == Some(Says::Bad)))
         .then(|| Refusal::Foreign {
             names: case.secrets.iter().map(|s| s.name.clone()).collect(),
         })
@@ -361,20 +360,20 @@ mod tests {
 
     use Says::{Bad, Fine, Unsure};
 
-    /// Every pair of answers (D8, D28).
+    /// Every pair of answers: layer 1 settles what it is sure of alone, layer 2 judges the rest (D8, D115, D116).
     #[test]
-    fn a_rule_refuses_only_when_both_agree_and_layer_1_clears_alone() {
+    fn layer_1_settles_a_rule_alone_and_layer_2_judges_what_it_left_open() {
         for (first, second, expected) in [
             (None, Bad, "refuse"),
             (None, Fine, "clear"),
             (None, Unsure, "ask"),
-            (Some(Bad), Bad, "refuse"),
-            (Some(Bad), Fine, "ask"),
-            (Some(Bad), Unsure, "ask"),
-            (Some(Unsure), Bad, "ask"),
+            (Some(Unsure), Bad, "refuse"),
             (Some(Unsure), Fine, "clear"),
             (Some(Unsure), Unsure, "ask"),
-            // Layer 1 is sure: layer 2 is not asked about the rule, and what it would say does not count (D8).
+            // Layer 1 is sure: layer 2 is not asked about the rule, and what it would say does not count.
+            (Some(Bad), Bad, "refuse"),
+            (Some(Bad), Fine, "refuse"),
+            (Some(Bad), Unsure, "refuse"),
             (Some(Fine), Bad, "clear"),
             (Some(Fine), Fine, "clear"),
             (Some(Fine), Unsure, "clear"),
@@ -399,6 +398,26 @@ mod tests {
         }
     }
 
+    /// Layer 2 is not asked when layer 1 settled every rule, and a rule layer 1 calls broken still refuses.
+    #[test]
+    fn a_rule_layer_1_calls_broken_refuses_without_layer_2() {
+        let mut first = says(Fine, Fine, Some(Bad));
+        first.rules.insert("rule_2".into(), Fine);
+        let c = case(&[RuleKind::Block, RuleKind::Block]);
+        assert_eq!(open_rules(&c, Some(&first)), []);
+        let alone = Heard {
+            first: Some(first),
+            leak: None,
+            rules: None,
+            ..Heard::default()
+        };
+        assert_eq!(word(&c, &alone), "refuse");
+        assert_eq!(
+            word(&case(&[RuleKind::Ask, RuleKind::Block]), &alone),
+            "ask"
+        );
+    }
+
     #[test]
     fn layer_2_judges_only_the_rules_layer_1_left_open() {
         let c = case(&[RuleKind::Block, RuleKind::Block, RuleKind::Ask]);
@@ -413,7 +432,11 @@ mod tests {
         let mut first = says(Fine, Fine, Some(Fine));
         first.rules.insert("rule_2".into(), Unsure);
         first.rules.insert("rule_3".into(), Bad);
-        assert_eq!(keys(Some(&first)), ["rule_2", "rule_3"]);
+        assert_eq!(
+            keys(Some(&first)),
+            ["rule_2"],
+            "a rule layer 1 is sure of is settled"
+        );
         let mut partial = says(Fine, Fine, Some(Fine));
         partial.rules.clear();
         assert_eq!(
@@ -446,23 +469,25 @@ mod tests {
             (None, Bad, "ask", true),
         ] {
             let first = first.map(|f| says(f, Fine, None));
-            assert_eq!(needs_second_look(&c, first.as_ref()), looks);
+            assert_eq!(needs_second_look(first.as_ref()), looks);
             assert_eq!(word(&c, &heard(first, says(second, Fine, None))), expected);
         }
     }
 
+    /// Layer 1 refuses an unrelated host alone when the command has an address; layer 2 alone never does (D116).
     #[test]
-    fn an_unrelated_host_refuses_only_when_both_see_it_and_the_command_has_an_address() {
-        let both = heard(Some(says(Bad, Bad, None)), says(Bad, Bad, None));
-        assert!(needs_second_look(&case(&[]), both.first.as_ref()));
-        assert_eq!(word(&case(&[]), &both), "refuse");
+    fn an_unrelated_host_refuses_when_layer_1_sees_it_and_the_command_has_an_address() {
+        let jev = heard(Some(says(Bad, Bad, None)), says(Bad, Fine, None));
+        assert!(!needs_second_look(jev.first.as_ref()));
+        assert_eq!(word(&case(&[]), &jev), "refuse");
+        let unsure = heard(Some(says(Unsure, Bad, None)), says(Fine, Fine, None));
+        assert_eq!(word(&case(&[]), &unsure), "refuse");
         let mut local = case(&[]);
         local.command = "pbcopy".into();
-        assert_eq!(word(&local, &both), "ask");
-        assert!(!needs_second_look(&local, both.first.as_ref()));
+        assert_eq!(word(&local, &jev), "ask");
+        assert!(!needs_second_look(jev.first.as_ref()));
         for one in [
             heard(None, says(Bad, Bad, None)),
-            heard(Some(says(Bad, Bad, None)), says(Bad, Fine, None)),
             heard(Some(says(Bad, Fine, None)), says(Bad, Bad, None)),
         ] {
             assert_eq!(word(&case(&[]), &one), "ask");

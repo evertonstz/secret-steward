@@ -608,7 +608,7 @@ fn a_finding_on_a_protected_secret_is_in_the_one_question_for_the_touch() {
 }
 
 #[test]
-fn a_block_rule_refuses_when_both_layers_see_it_broken() {
+fn a_block_rule_refuses_when_the_layer_that_decides_sees_it_broken() {
     let w = World::with_rule("open");
     w.put("claude-rules", "bad");
     let message = w.refused(DB, "true");
@@ -624,13 +624,28 @@ fn a_block_rule_refuses_when_both_layers_see_it_broken() {
     let w = w.with_jev();
     w.put("jev", "unsure");
     assert_eq!(
-        w.tries("echo a", "no"),
-        (false, 1),
-        "layer 1 is not sure, so the break layer 2 sees asks"
+        w.tries("echo a", "yes"),
+        (false, 0),
+        "layer 1 is not sure, so layer 2 decides and refuses"
     );
     w.put("jev", "bad");
     w.put("claude-leak", "bad");
     assert_eq!(w.tries("echo b", "yes"), (false, 0));
+}
+
+/// Layer 1 sure a rule is broken refuses alone: layer 2 is not asked about it, and its yes would not count (D116).
+#[test]
+fn a_rule_layer_1_sees_broken_refuses_without_layer_2() {
+    let w = World::with_rule("open").with_jev();
+    w.put(
+        "jev",
+        &json!({ "leak": "fine", "foreign": "fine", "rules": { "rule_1": "bad" } }).to_string(),
+    );
+    w.put("claude-rules", "fine");
+    let message = w.refused(DB, "true");
+    assert!(message.contains(RULE), "{message}");
+    assert_eq!(w.asked(), 0, "a refusal asks nobody");
+    assert_eq!(rule_cases(&w), [] as [Value; 0], "{}", w.read("cases"));
 }
 
 /// Layer 1 first, layer 2 only for what it leaves open (D8).

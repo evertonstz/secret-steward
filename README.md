@@ -107,9 +107,10 @@ Two AI checkers are built in. They look for two things: whether a command may le
 
 Haiku works alone. With Jev, Jev checks first and Haiku is the fallback:
 
-- **Jev answers first.** What Jev is sure about is settled at once: in our tests, the leak question for about 2 commands in 5, and the rules for about half of the commands. Haiku is asked only about what Jev left open, so most commands wait less and use less of your plan.
-- **A refusal needs both.** A block rule refuses a command only when Haiku says it breaks the rule and Jev agrees. If they disagree, or Jev does not answer, the window asks you.
-- **Unrelated hosts are refused.** When both see the value going to a host that is not its own service, the command does not run.
+- **Jev answers first.** What Jev is sure about is settled at once: in our tests of 0.8.0, the leak question for about 2 commands in 5, and the rules for about half of the commands, counting only rules it was sure were kept. Haiku is asked only about what Jev left open, so most commands wait less and use less of your plan.
+- **Jev refuses alone too.** When Jev is sure a block rule is broken, the command is refused without asking Haiku. In our tests no command that followed its rules was refused that way in the tuning set, and 1 of 176 in the held-out set (an ask rule, so it asked).
+- **Haiku decides what Jev is not sure of.** Without a key for Jev, Haiku decides alone. When Jev does not answer, a break Haiku sees makes the window ask you.
+- **Unrelated hosts are refused.** When Jev sees the value going to a host that is not its own service, and the command names an address, the command does not run.
 
 To add Jev, type `/secret checker key jev` and enter the key in the helper's window. `/secret checkers` shows what is in use.
 

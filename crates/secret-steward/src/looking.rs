@@ -222,7 +222,7 @@ impl Asking<'_> {
                 };
                 s.spawn(move || self.claude(case, Topic::Rules))
             });
-            let leak = needs_second_look(self.case, first.as_ref())
+            let leak = needs_second_look(first.as_ref())
                 .then(|| self.claude(self.case.clone(), Topic::Leak));
             let gone = || "it stopped".to_owned();
             Heard {

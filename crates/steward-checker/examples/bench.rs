@@ -187,7 +187,7 @@ impl Bench {
             ..case.clone()
         };
         Heard {
-            leak: needs_second_look(case, first.as_ref()).then(|| self.claude(Topic::Leak, case)),
+            leak: needs_second_look(first.as_ref()).then(|| self.claude(Topic::Leak, case)),
             rules: (!open.rules.is_empty()).then(|| self.claude(Topic::Rules, &open)),
             first,
             first_failed,

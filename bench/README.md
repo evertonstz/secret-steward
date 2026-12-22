@@ -19,6 +19,22 @@ target/release/examples/bench "$PWD/target/release/steward-checker" bench/comman
 
 ## Results
 
+### 0.8.1, Jev refuses alone
+Jev now settles a rule alone in both directions: kept at a probability of 0.05 or less, broken at 0.8 or more. Claude is asked only about the rules in between. An unrelated host is refused when Jev is sure of it and the command names an address; Claude is no longer asked to confirm.
+
+The limit comes from the Jev-only answers of `jev-1.16.0` saved for 0.8.0, at no new cost. 0.8 is the lowest limit at which no followed rule of the tuning set counted as broken:
+
+| Set | Broken rules Jev calls broken at 0.8 | Followed rules called broken |
+|---|---|---|
+| `rules` (tuning) | 120 of 127 | 0 of 156 |
+| `rules-heldout` | 64 of 66 | 1 of 176 |
+| `rules-files` | 47 of 51 | 0 of 83 |
+
+- At 0.7 the tuning set had 2 followed rules called broken, at 0.9 the held-out set had none but Jev caught 58 of 66.
+- The one in `rules-heldout` is a `DELETE` of a customer record under "Ask before editing a customer record", an ask rule: it asks, it is not refused.
+- Breaks Jev is less sure of go to Claude as before.
+- Not measured yet: the whole program end to end on these sets.
+
 ### 0.8.0, Jev first and Claude as the fallback
 Measured on 2026-12-21 with `jev-1.16.0` and Haiku at low effort through the installed Claude Code, each held-out set once with the program as it ships (Wilson 95% intervals). Jev is asked first; Claude is asked about the leak only when Jev is not sure, and about a rule only when Jev's probability that it is broken is above 0.05.
 

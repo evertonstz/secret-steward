@@ -400,12 +400,12 @@ mod tests {
         for (p, says) in [
             (0.05, Says::Fine),
             (0.06, Says::Unsure),
-            (0.69, Says::Unsure),
+            (0.79, Says::Unsure),
         ] {
             assert_eq!(jev_says(0.0, 0.0, Some(p)).rules["rule_1"], says, "{p}");
         }
         assert_eq!(jev_says(0.0, 0.89, None).foreign, Some(Says::Fine));
-        let a = jev_says(0.0, 0.9, Some(0.7));
+        let a = jev_says(0.0, 0.9, Some(0.8));
         assert_eq!((a.foreign, a.rules["rule_1"]), (Some(Says::Bad), Says::Bad));
         assert!(jev_says(0.0, 0.0, None).rules.is_empty());
     }

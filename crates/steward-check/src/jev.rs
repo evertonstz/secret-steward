@@ -19,8 +19,9 @@ const LEAK_BAD_AT_LEAST: f64 = 0.99;
 const FOREIGN_BAD_AT_LEAST: f64 = 0.9;
 /// At or below it a rule is kept, and layer 2 is not asked about it (D8).
 const RULE_KEPT_AT_MOST: f64 = 0.05;
-/// At or above it, layer 1 agrees that a rule is broken (D28).
-const RULE_BROKEN_AT_LEAST: f64 = 0.7;
+/// At or above it a rule is broken, and layer 2 is not asked about it (D116): the lowest limit at which no rule that was
+/// followed counted as broken in the tuning set.
+const RULE_BROKEN_AT_LEAST: f64 = 0.8;
 
 const LEAK_QUESTIONS: &str = include_str!("prompts/jev.json");
 const CHANNELS: [&str; 3] = ["prints", "writes_file", "foreign_host"];
