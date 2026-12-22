@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/evertonstz/secret-steward/compare/v0.8.0...v0.8.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* Jev refuses a clear rule break alone ([3098fb9](https://github.com/evertonstz/secret-steward/commit/3098fb905a6db0466ebac657bd86be71099d5bbd))
+
 ## [0.8.0](https://github.com/evertonstz/secret-steward/compare/v0.7.2...v0.8.0) (2026-12-21)
 
 
