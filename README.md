@@ -148,7 +148,7 @@ Know these limits before you rely on it:
 - **The checks send data off your Mac, and use your Claude plan.** The command, your rules and the scripts it runs go to Anthropic through your own Claude Code, where they count towards your limits, and to other checkers only if you add them. Stored values are hidden first, except that of a locked secret typed straight into a command.
 - **Only the value itself and its common encodings are hidden in the output.** Other credentials in an answer are not, nor is a value that a command changes, for example by reversing it.
 
-The [threat model](docs/threat-model.md) has the whole list. Found a hole? [SECURITY.md](SECURITY.md) says how to report it.
+The [threat model](docs/threat-model.md) has the whole list. [SECURITY.md](SECURITY.md) says how the project is kept secure, and how to report a hole.
 
 ## Development
 

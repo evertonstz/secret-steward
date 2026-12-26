@@ -32,6 +32,7 @@
 - **Claude Code's built-in guard.** Setup's settings file counts for the whole Mac and leaves the guard out when the person's own plan is a personal one. Another user with a Team or Enterprise login, or a later change of plan, is without the guard until setup runs again.
 - **A short passphrase.** The public certificate is in the signed program, so a guess can be checked offline. The derivation is slow on purpose (Argon2id); use a long passphrase.
 - **A deleted or replaced store.** Another program of the user can delete the Keychain item. That loses the secrets and reveals none.
+- **A value a command writes to a file.** The output is masked, a file is not. After `echo $X > f`, a later `Read`, `Grep` or `cat f` that uses no secret shows the value to Claude. The checks ask whether a command writes a value to a file, and a block rule can refuse it.
 - **Transformed output.** A value that a command reverses, splits or encrypts is not recognised.
 - **Other credentials in an answer.** The helper masks the values it holds. A password inside a response that a command fetched is not one of them: Claude is told to keep such a response in a pipe or a variable, and a block rule on the secret can refuse to save it.
 - **The log and a locked secret.** The log hides every value that is open. A value of a secret that stayed locked, typed straight into the command, cannot be found, so it stands in the log (D109). The log is encrypted, and reading it takes a touch.

@@ -18,7 +18,7 @@ Read-only until the maintainer has seen the findings.
    - Setup and the supply chain: signing, root, `Formula/`, CI, git hooks.
    - The plugin: parsing, wrapping, texts, other tools than Bash.
    - The checks: plant a violation of each rule in a copy and see whether its check fails, for the right reason. A check that passes is a finding.
-   - Drift: each sentence of the docs, rules and skills against the code. `plugin/guide/guide.md` first: people and Claude act on it.
+   - Drift: each sentence of the docs, rules and skills against the code. `plugin/guide/guide.md` first: people and Claude act on it. Then `docs/threat-model.md` and `SECURITY.md`: a limit or a practice they do not name, or one that no longer holds, is a finding.
    - What can go: dead code, copies, files with several jobs. Two agents: Rust and Swift, plugin.
 3. **Tell each agent** what it may not do (edit, commit, start the installed helper, open a window, touch the Keychain, pay for model calls), that probes go in a scratch folder, and to say for each finding whether it was run or read. An agent that was stopped or ran out has not checked its topic: say so, never count it as clean.
 4. **Verify** each finding in the code yourself before you report it. Drop what the threat model already concedes.

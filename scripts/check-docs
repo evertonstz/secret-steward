@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fails when top-level docs mention repo paths in backticks that do not exist.
 # Also when the docs or a comment name a `just` recipe that the justfile does not have.
-# Checked files: the top-level docs, docs/, bench/README.md, and the rules, skills and agents of .claude/.
+# Checked files: the top-level docs (SECURITY.md among them), docs/, bench/README.md, and the rules, skills and agents of .claude/.
 # A backticked token is treated as a repo path only when it has no spaces, no glob or
 # placeholder characters, no URL, and either its first segment is a known repo root
 # (ROOTS below) or it is a bare root-level name (upper-case *.md, Cargo.toml, justfile...).
@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 
 checked=0
 missing=0
-files="plugin/guide/guide.md AGENTS.md ARCHITECTURE.md CONTRIBUTING.md README.md CLAUDE.md docs/*.md bench/README.md .claude/rules/*.md .claude/skills/*/SKILL.md .claude/agents/*.md"
+files="plugin/guide/guide.md AGENTS.md SECURITY.md ARCHITECTURE.md CONTRIBUTING.md README.md CLAUDE.md docs/*.md bench/README.md .claude/rules/*.md .claude/skills/*/SKILL.md .claude/agents/*.md"
 for file in $files; do
   [ -f "$file" ] || continue
   checked=$((checked + 1))
@@ -22,7 +22,7 @@ for file in $files; do
     BEGIN {
       n = split("crates plugin docs scripts bench .claude .github Formula src tests hooks skills agents commands context bin workflows", r, " ")
       for (i = 1; i <= n; i++) roots[r[i]] = 1
-      rootfile = "^((AGENTS|CLAUDE|ARCHITECTURE|CONTRIBUTING|README|CHANGELOG)\\.md|Cargo\\.(toml|lock)|justfile|lefthook\\.yml|deny\\.toml|rustfmt\\.toml|clippy\\.toml|rust-toolchain\\.toml|release-please-config\\.json|\\.release-please-manifest\\.json)$"
+      rootfile = "^((AGENTS|CLAUDE|ARCHITECTURE|CONTRIBUTING|README|CHANGELOG|SECURITY)\\.md|Cargo\\.(toml|lock)|justfile|lefthook\\.yml|deny\\.toml|rustfmt\\.toml|clippy\\.toml|rust-toolchain\\.toml|release-please-config\\.json|\\.release-please-manifest\\.json)$"
     }
     /^[ \t]*```/ { fence = !fence }
     fence || /check-docs:ignore/ { next }

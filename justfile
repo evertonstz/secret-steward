@@ -43,11 +43,11 @@ plugin:
 
 check-docs:
     scripts/check-docs
-    scripts/guide-needed --check
+    scripts/docs-needed --check
 
 # Each commit that is not on GitHub yet: what the commit hook saw may have been amended since.
 check-commits:
-    @if git rev-parse -q --verify origin/main >/dev/null; then scripts/guide-needed --commits origin/main..HEAD; else echo "check-commits: NOT CHECKED, this clone has no origin/main"; fi
+    @if git rev-parse -q --verify origin/main >/dev/null; then scripts/docs-needed --commits origin/main..HEAD; else echo "check-commits: NOT CHECKED, this clone has no origin/main"; fi
 
 actionlint:
     actionlint

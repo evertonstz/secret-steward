@@ -22,7 +22,7 @@ Each has a check; `ARCHITECTURE.md` says which. A failing check is never skipped
 - `scripts/`: the checks of the gate that are not tests.
 - `plugin/guide/guide.md`: how the program works for the person who uses it. The only source for that; it ships with the plugin.
 - `docs/questions.md`: how to ask, answer and name things. Every question is a function in `crates/steward-core/src/asks.rs`. Read it before you add or change a question, a `/secret` command or an answer.
-- `docs/protocol.md`: how plugin, program, agent and checkers talk, and the request text. `docs/threat-model.md`: what is protected and what is not.
+- `docs/protocol.md`: how plugin, program, agent and checkers talk, and the request text. `docs/threat-model.md`: what is protected and what is not. `SECURITY.md`: how the project is kept secure, and how to report a problem.
 - `bench/`: benchmark of the AI checks. It costs money; never part of the gate.
 - `Formula/`: the Homebrew formula. `CONTRIBUTING.md`: setup, releases, installing.
 
@@ -35,6 +35,7 @@ Before you write a parser, a format, a protocol, a cipher, a matcher or anything
 - Work and commit on `main`. Conventional commits; scopes: `core`, `store`, `run`, `mac`, `cli`, `plugin`, `testkit`, `formula`, `docs`, `ci`. Never `--no-verify`, never force-push `main`.
 - A breaking change to `docs/protocol.md` raises the protocol number on both sides in one commit.
 - Anything that changes what a person sees, types or chooses changes `plugin/guide/guide.md` in the same commit. A test compares the guide with the commands, options, levels, tools and limits; the commit hook asks for it on each `feat` and `fix`. When nothing changes for people, the message says so: `Guide: <why>`.
+- A change to what is protected, or to how the project is guarded (checks, CI, supply chain, setup, signing, sealing, masking), changes `docs/threat-model.md` or `SECURITY.md` in the same commit. The commit hook asks for it on the paths that guard the project; when no promise or practice changes, the message says so: `Security: <why>`.
 - Comments carry invariants and reasons, not narration.
 
 ## Secrets and privacy

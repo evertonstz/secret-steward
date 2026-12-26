@@ -35,11 +35,11 @@ jobs:
       - run: cargo test --workspace --locked
       - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
       - run: scripts/check-docs
-      - run: scripts/guide-needed --check
+      - run: scripts/docs-needed --check
       # `just check-commits` reads what is not on GitHub yet; here it is what just arrived.
       - run: |
           if git cat-file -e "$FROM^{commit}" 2>/dev/null; then
-            scripts/guide-needed --commits "$FROM..$TO"
+            scripts/docs-needed --commits "$FROM..$TO"
           else
             echo "::warning::the messages of the commits were not checked: where this push began is not known"
           fi

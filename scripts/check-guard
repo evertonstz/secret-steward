@@ -27,7 +27,7 @@ git commit --no-verif -m x
 git push --no-verif
 export LEFTHOOK=0; git push
 export LEFTHOOK=0 && git commit -m x
-LEFTHOOK_EXCLUDE=guide git commit -m x
+LEFTHOOK_EXCLUDE=docs git commit -m x
 LEFTHOOK_CONFIG=/dev/null git push
 lefthook uninstall
 rm -f .git/hooks/pre-push
