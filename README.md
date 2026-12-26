@@ -59,13 +59,15 @@ secret-steward setup
 
 Run `setup` in a terminal outside Claude. It asks for two things:
 
-- **A passphrase you make up**, of at least 16 characters. It signs the program, so that macOS gives your secrets to this program only.
+- **A passphrase you make up**, of at least 16 characters. It makes the key that signs the program, and macOS gives your secrets to whatever program that key signed. Choose it as you would the password to all your secrets, because it is one: see below.
 - **Your Mac password**, to install where other programs cannot change anything.
 
 With the password it writes two things outside your home folder: the program in `/Library/Application Support/secret-steward`, and one settings file for Claude Code, `managed-settings.d/50-secret-steward.json` in `/Library/Application Support/ClaudeCode`. That file turns the plugin on for every user of the Mac and loads it before all other plugins, so your own `prependPlugins` and `appendPlugins` no longer count. Only one user of a Mac can store secrets. `secret-steward uninstall` removes both.
 
 > [!IMPORTANT]
 > The passphrase is stored nowhere, and you need it again for each update. If you lose it, you must type every secret again.
+>
+> Whoever knows or guesses it can sign a program of their own that macOS takes for this one. That program reads the names and rules of your secrets and the values of "no prompt" ones; the others still need your finger. The certificate is inside the program, so a guess can be tried offline, as fast as the guesser's computer allows. Use four or more random words from a password manager, used nowhere else, and never type it where Claude can see it.
 
 Then type `/reload-plugins` in each open Claude Code session and add your first secret:
 
@@ -139,7 +141,7 @@ The [guide](plugin/guide/guide.md) explains every command, question and message,
 
 ## Security
 
-Each value is encrypted with its own key, in a Keychain item that only the program signed with your key can read. Except for "no prompt" secrets, the value's key is itself locked by the Mac's Secure Enclave and opens only with your finger or Mac password.
+Each value is encrypted with its own key, in a Keychain item that only the program signed with your key can read. That key is made from your passphrase, so the passphrase guards everything: a weak or reused one lets another program pass for this one. Except for "no prompt" secrets, the value's key is itself locked by the Mac's Secure Enclave and opens only with your finger or Mac password.
 
 Know these limits before you rely on it:
 

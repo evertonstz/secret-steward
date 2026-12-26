@@ -28,7 +28,7 @@ This page says how the project is built and released. What the program protects 
 - A maintained library is preferred to code of our own for parsing, formats, protocols, ciphers and matching. Every new dependency needs the maintainer's yes in `architecture.toml`, which also says which part may use what.
 - `cargo deny` checks every build: known advisories and yanked crates fail it, crates come only from crates.io, and licences are on a list. An advisory that is accepted says why in `deny.toml`.
 - GitHub Actions are pinned to a full commit, and CI reads the repository only. Dependabot proposes updates weekly, at least 3 days after their release.
-- A release is cut by release-please from the commits, read and gated by the maintainer, and installed through the maintainer's Homebrew tap ([CONTRIBUTING.md](CONTRIBUTING.md)). `secret-steward setup` signs the program on your Mac with a key of your own; the threat model says what that trusts.
+- A release is cut by release-please from the commits, read and gated by the maintainer, and installed through the maintainer's Homebrew tap ([CONTRIBUTING.md](CONTRIBUTING.md)). `secret-steward setup` signs the program on your Mac with a key made from your passphrase. That key is what macOS checks before it gives a program your secrets, so the protection is only as strong as the passphrase: setup refuses one under 16 characters and makes the key slowly (Argon2id), and the threat model says what a weak or seen one gives away.
 
 ### Work on the repository
 - No commit skips the git hooks and nothing is force-pushed to `main`. For Claude Code sessions a hook refuses both (`.claude/hooks/guard-git.sh`), and `just ci` tests that hook.
