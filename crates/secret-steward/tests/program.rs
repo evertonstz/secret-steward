@@ -790,6 +790,81 @@ fn a_script_is_shown_to_the_checkers_and_a_changed_one_is_checked_again() {
 }
 
 #[test]
+fn a_task_runners_recipe_and_what_its_target_runs_are_shown_to_the_checkers() {
+    let w = World::with("open");
+    fs::create_dir(w.root().join("scripts")).unwrap();
+    let makefile = w.root().join("Makefile");
+    fs::write(
+        &makefile,
+        "go:\n\t@sh scripts/go.sh\n\nwipe:\n\tsh scripts/wipe.sh\n",
+    )
+    .unwrap();
+    fs::write(
+        w.root().join("scripts/go.sh"),
+        format!("echo made-up-go {VALUE}\n"),
+    )
+    .unwrap();
+    fs::write(w.root().join("scripts/wipe.sh"), "echo made-up-wipe\n").unwrap();
+    assert_eq!(w.tries("make -s go", ""), (true, 0));
+    let cases = w.read("cases");
+    assert!(
+        cases.contains("sh scripts/wipe.sh"),
+        "the recipe file: {cases}"
+    );
+    assert!(
+        cases.contains("made-up-go [secret:DB_URL_a1b2c3]"),
+        "the script its target runs, masked: {cases}"
+    );
+    assert!(
+        !cases.contains("made-up-wipe"),
+        "not what another target runs: {cases}"
+    );
+    assert!(
+        !cases.contains("GNUmakefile"),
+        "a name make looks for that is not there: {cases}"
+    );
+    // A recipe name that leads to a file of another name is not opened, and that is said.
+    fs::remove_file(&makefile).unwrap();
+    fs::write(w.path("id_key"), "go:\n\techo made-up private text\n").unwrap();
+    std::os::unix::fs::symlink(w.path("id_key"), &makefile).unwrap();
+    w.put("claude-leak", "bad");
+    assert_eq!(w.tries("make -s go", "no"), (false, 1));
+    // On a disk that does not tell case, make finds it as `makefile` first, and so does the helper.
+    assert!(
+        w.read("asked")
+            .to_lowercase()
+            .contains("not read\",\"text\":\"makefile"),
+        "{}",
+        w.read("asked")
+    );
+    assert!(!w.read("cases").contains("private text"));
+}
+
+#[test]
+fn one_file_under_two_names_is_read_for_each_runner_that_takes_it() {
+    let w = World::with("open");
+    let root = w.root();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(
+        root.join("sub/Makefile"),
+        "build:\n\t@true\ndeploy:\n\t@sh ship.sh\n",
+    )
+    .unwrap();
+    fs::hard_link(root.join("sub/Makefile"), root.join("GNUmakefile")).unwrap();
+    fs::write(root.join("Makefile"), "deploy:\n\t@true\n").unwrap();
+    fs::write(root.join("ship.sh"), "echo made-up-shipped\n").unwrap();
+    assert_eq!(
+        w.tries("make -s -C sub build && make -s deploy", ""),
+        (true, 0)
+    );
+    let cases = w.read("cases");
+    assert!(
+        cases.contains("made-up-shipped"),
+        "make takes GNUmakefile in the root, which runs ship.sh there: {cases}"
+    );
+}
+
+#[test]
 fn claude_is_told_once_how_a_script_can_be_read() {
     let w = World::with("open");
     fs::write(w.root().join("plain"), "echo hello\n").unwrap();

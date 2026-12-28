@@ -1,5 +1,7 @@
 //! What the helper gives `steward-checker`, and what comes back. One job asks one checker one thing.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -81,6 +83,22 @@ pub struct Read {
     pub command: String,
     pub folder: String,
     pub home: String,
+    /// The recipe files of the command's task runners as the helper found them, by path: what their targets run is
+    /// planned too. Empty on the first ask.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recipes: BTreeMap<String, RecipeFile>,
+}
+
+/// A recipe file named by a plan, as the helper found it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecipeFile {
+    /// Read and masked.
+    Text(String),
+    /// There, but not read: a link to another name, too large, or a secret is locked. The runner would take it.
+    Unread,
+    /// Not there: the runner looks for the next name.
+    Absent,
 }
 
 /// What `steward-checker` gets: one of these, once.

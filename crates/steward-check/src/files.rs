@@ -1,14 +1,14 @@
 //! The local files a command runs or reads as code, as the checkers and the window get them. Which they are is found by
 //! `steward-checker`: it reads text that others wrote.
 //!
-//! Only files with a source ending are ever opened: never `.env`, `.json`, a key or a file without an ending, which may be
-//! a key (D74).
+//! Only files with a source ending are ever opened: never `.env`, other `.json`, a key or a file without an ending, which
+//! may be a key (D74). The one exception is a task runner's recipe file, by its exact name (`is_recipe_path`).
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::case::File;
+use crate::{case::File, job::RecipeFile};
 
 pub const FILE_MAX: usize = 16_000;
 pub const FILES_MAX: usize = 4;
@@ -58,6 +58,70 @@ impl Planned {
             usage: Use::Unresolved,
         }
     }
+}
+
+/// A task runner's recipe file: what `npm run`, `make`, `just` or `task` run is written there (D74 holds for the rest: a
+/// file without a source ending may be a key).
+pub fn is_recipe_path(path: &str) -> bool {
+    const NAMES: [&str; 11] = [
+        "package.json",
+        "GNUmakefile",
+        "makefile",
+        "Makefile",
+        "justfile",
+        "Justfile",
+        ".justfile",
+        "Taskfile.yml",
+        "taskfile.yml",
+        "Taskfile.yaml",
+        "taskfile.yaml",
+    ];
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| NAMES.contains(&name))
+}
+
+/// How often the planner is asked again with the recipes it named: a recipe that runs another runner names a new one.
+pub const RECIPE_ROUNDS: usize = 3;
+/// How many new recipe files one round looks at; the rest wait for the next round.
+pub const RECIPES_MAX: usize = 2 * FILES_MAX;
+
+/// Plans a command with what its task runners' recipe files say (`steward-checker`'s `recipe.rs`). `plan` asks the
+/// planner with the recipes known so far; `look` says what each new recipe path is on disk, and a path it leaves out
+/// counts as not read. Each recipe is looked at once. What is still new after the last round is said.
+pub fn plan_with_recipes<E>(
+    mut plan: impl FnMut(&BTreeMap<String, RecipeFile>) -> Result<Vec<Planned>, E>,
+    mut look: impl FnMut(&[String]) -> BTreeMap<String, RecipeFile>,
+) -> Result<Vec<Planned>, E> {
+    let mut recipes = BTreeMap::new();
+    let mut planned = plan(&recipes)?;
+    for round in 0..=RECIPE_ROUNDS {
+        let mut new: Vec<String> = Vec::new();
+        for p in &planned {
+            let is_new = matches!(p.usage, Use::Read | Use::Over)
+                && is_recipe_path(&p.path)
+                && !recipes.contains_key(&p.path)
+                && !new.contains(&p.path);
+            if is_new {
+                new.push(p.path.clone());
+            }
+        }
+        if new.is_empty() {
+            break;
+        }
+        if round == RECIPE_ROUNDS {
+            planned.insert(0, Planned::unresolved());
+            break;
+        }
+        new.truncate(RECIPES_MAX);
+        let mut found = look(&new);
+        for path in new {
+            let file = found.remove(&path).unwrap_or(RecipeFile::Unread);
+            recipes.insert(path, file);
+        }
+        planned = plan(&recipes)?;
+    }
+    Ok(planned)
 }
 
 /// A script of the command that no check read, and why.

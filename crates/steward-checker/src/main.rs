@@ -14,7 +14,7 @@ use std::{
 };
 
 use steward_check::job::Request;
-use steward_checker::plan::plan;
+use steward_checker::plan::plan_with;
 
 const JOB_MAX: u64 = 2_000_000;
 
@@ -30,7 +30,9 @@ fn main() -> ExitCode {
     };
     let reply = match request {
         Request::Ask(job) => serde_json::to_vec(&ask::ask(&job)),
-        Request::Plan(of) => serde_json::to_vec(&plan(&of.command, &of.folder, &of.home)),
+        Request::Plan(of) => {
+            serde_json::to_vec(&plan_with(&of.command, &of.folder, &of.home, &of.recipes))
+        }
     };
     let sent = reply.is_ok_and(|bytes| std::io::stdout().write_all(&bytes).is_ok());
     if sent {

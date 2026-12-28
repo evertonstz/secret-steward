@@ -28,7 +28,7 @@ use steward_check::{
     files::Planned,
     job::{Checker, Job, Read, Reply},
 };
-use steward_checker::plan::plan;
+use steward_checker::plan::plan_with;
 use steward_core::{
     model::{CheckersView, Data, Grant, Session, View},
     plug::{Answer, Approver, AskError, Clock, Proof, Random, Store, StoreError},
@@ -240,7 +240,7 @@ impl Host for Fake {
         if read("no-plan").is_some() {
             return Err("it took too long".into());
         }
-        Ok(plan(&of.command, &of.folder, &of.home))
+        Ok(plan_with(&of.command, &of.folder, &of.home, &of.recipes))
     }
     fn store_exists(&self) -> bool {
         dir().join("store.json").exists()

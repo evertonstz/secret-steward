@@ -9,7 +9,7 @@ One pure core holds every rule. Where the person is asked (a place, D81), how by
 |---|---|
 | `steward-core` | Every question and what its yes needs (`question`, `asks`), the request text, what a place shows of it (`Sheet`), approvals, sealing, sessions, plain calls, masking, and `Service`, which decides what runs |
 | `steward-check` | The two kinds of checker and their order (`layers.rs`), what each provider is asked, which scripts it is shown, and what the answers come to. Pure |
-| `steward-checker` | The program that finds the scripts of a command (`brush-parser` reads the shell text, D102) and asks one checker: it reads text that others wrote, uses the network and starts other programs. It never decides |
+| `steward-checker` | The program that finds the scripts of a command (`brush-parser` reads the shell text, D102), and what a task runner's recipe file runs (`recipe.rs`) and asks one checker: it reads text that others wrote, uses the network and starts other programs. It never decides |
 | `steward-store` | One item in the login Keychain that only this signed program can read |
 | `steward-run` | Runs the command in a shell, or a plain call without one, and streams masked output |
 | `steward-mac` | The window that asks and its colours, the window with the secrets, the Secure Enclave lock, signature checks. Swift in its `swift/` folder |
@@ -26,7 +26,7 @@ One pure core holds every rule. Where the person is asked (a place, D81), how by
 ## One protected run
 1. The plugin wraps the command. Any other caller may send one too.
 2. `run` sends the command to the agent. The service checks the folder and the program list.
-3. The agent masks the command, lets the checking program find the scripts it runs, reads and masks those, and asks the checkers (`looking.rs`) in the order of the two kinds below, with the outside checkers beside them. `steward_check::decide` combines the answers: clear, ask with findings, or refuse.
+3. The agent masks the command, lets the checking program find the scripts it runs (for a task runner, it reads and masks the recipe file and asks again, at most three more times), reads and masks those, and asks the checkers (`looking.rs`) in the order of the two kinds below, with the outside checkers beside them. `steward_check::decide` combines the answers: clear, ask with findings, or refuse.
 4. The core writes one question with what was found. The place shows it and answers with the text's hash and a proof.
 5. The core checks the answer and makes an approval. The lock uses it up and opens one key; the key opens one value.
 6. The command process gets the approved text's command and the value, runs it and masks the output. The command goes into the sealed log.

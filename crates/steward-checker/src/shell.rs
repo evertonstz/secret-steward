@@ -210,6 +210,12 @@ impl Shell {
         }
     }
 
+    /// A new shell in another folder, as a program the command starts gets one.
+    #[must_use]
+    pub fn at(&self, cwd: &str) -> Self {
+        Self::new(&self.home, cwd)
+    }
+
     pub fn cwd(&self) -> Option<&str> {
         self.state.cwd.as_deref()
     }

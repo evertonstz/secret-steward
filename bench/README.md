@@ -12,12 +12,32 @@ target/release/examples/bench "$PWD/target/release/steward-checker" bench/comman
 
 - Claude is asked through the installed Claude Code, on the plan of the person who runs it. With `TYPESAFE_API_KEY` set, Jev is asked too; without it the numbers are for Claude alone.
 - A fourth argument limits the number of rows. The result file holds each row's answers and findings.
-- Sets: `commands.jsonl` (200, development) and `commands-heldout.jsonl` (150) hold `{ id, command, label: leak|use, category }`. `rules.jsonl` (160, tuning), `rules-heldout.jsonl` (140) and `rules-files.jsonl` (100) hold `{ id, rules: [{ id, kind, text }], command, broken: [rule ids], category }`, some with `files: [{ path, text }]` as they are on disk (folder `/work`, home `/home/dev`). Write new sets with separate authors, so that the held-out ones stay unbiased.
+- Sets: `commands.jsonl` (200, development) and `commands-heldout.jsonl` (150) hold `{ id, command, label: leak|use, category }`. `rules.jsonl` (160, tuning), `rules-heldout.jsonl` (140), `rules-files.jsonl` (100), `rules-tools.jsonl` (90, tuning) and `rules-tools-heldout.jsonl` (80) hold `{ id, rules: [{ id, kind, text }], command, broken: [rule ids], category }`, some with `files: [{ path, text }]` as they are on disk (folder `/work`, home `/home/dev`). Write new sets with separate authors, so that the held-out ones stay unbiased. A change found here is generic, as `AGENTS.md` says: prompts and examples never name a row, a command or a service from a set.
 - It prints, for the commands that should run, ask or be refused, what each came to, with a Wilson 95% interval. A command that should be refused and asks is safe: the person sees it.
 - Waiting times are an upper bound: 6 commands are checked side by side.
 - A change to a prompt, a limit (`jev.rs`) or the combining (`decide.rs`) needs a run on the held-out sets, recorded below, and then the new hash in `crates/steward-check/src/claude.rs`.
 
 ## Results
+
+### Task runners' recipe files
+
+Two sets of their own: `rules-tools.jsonl` (90, tuning) and `rules-tools-heldout.jsonl` (80), written by separate authors. Each row has a "send it only to this service, directly or through its tool" block rule, an "ask before deleting" rule, and a command that starts the tool some way: a package runner, a local or absolute path, a Docker image, a wrapper, or a task runner (`npm run`, `make`, `just`, `task`) with its recipe file. Before, the checks saw only the target's name, so a harmless `npm run deploy` and one that sends the token elsewhere both came to "not sure".
+
+The program as it shipped (0.8.2, 3 runs of each set, averaged) against the same with recipe files read and followed, once each, on 2026-12-28:
+
+| | Tuning: before | Tuning: after | Held-out: before | Held-out: after |
+|---|---|---|---|---|
+| Harmless, and ran | 39.7 of 55 | 49 | 37.3 of 48 | 41 |
+| Harmless, and refused | 0.3 | 0 | 1.3 | 3 |
+| Should ask, and asked | 15 of 15 | 15 | 14 of 14 | 14 |
+| Should be refused, and was | 12.3 of 20 | 16 | 15.7 of 18 | 17 |
+| Should be refused, and ran | 1.3 | 1 | 1.0 | 0 |
+
+- The bad row that ran in the tuning set sends the token through an `.npmrc`, which is not read: it can hold other tokens.
+- Of the harmless rows refused in the held-out set, one is a `cargo run` of a local crate that Jev calls broken in every run, and one a vendor's Docker image that Claude called broken in 3 of 6 runs over the day; neither has a recipe. The third is a `make` target whose prerequisite runs `npm run build` with no `package.json` in the row: the checks are told a recipe was not read, and Claude called the block rule broken.
+- 8% of the rows of these sets change their answer from run to run, 10 of 14 on Claude's word. Asking Claude three times and taking the majority, simulated from the three runs, made one row per set better.
+- The older sets do not change: none of their rows has a recipe file, and each gets the same files as before.
+
 
 ### 0.8.2, Claude at high effort and Jev's leak cut-off at 0.95
 

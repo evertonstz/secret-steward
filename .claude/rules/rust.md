@@ -17,7 +17,7 @@ paths: ["crates/**"]
 - The checks (D77): `steward-check` is as pure as the core. `steward-checker` answers one question and never decides. Nothing a checker says can be more than `fine`; what fails, is late or is left out asks the person. A value is masked before a case is made, and text of others goes into a prompt with its tags neutralised.
 - A checker is a layer-1 checker or an LLM checker (`layers.rs`, D117). A new provider implements the contract of its kind and keeps the order: layer 1 first, the LLM only for what layer 1 is not sure of, the LLM always on. No provider decides; `decide.rs` does.
 - The prompts in `crates/steward-check/src/prompts` are measured as written, and a test holds their hashes. Change one only with a new run of `bench/` recorded in its README.
-- A script is opened only when its real path has a source ending: one without may be a key (D74). One that was not read is named in the window.
+- A script is opened only when its real path has a source ending: one without may be a key (D74). The one exception is a task runner's recipe file, by its exact name (`is_recipe_path`). One that was not read is named in the window.
 - Saving the store reads nothing: macOS may ask the person about every read, and a box in the middle of a change looks like an attack.
 - A test that makes a Keychain turns prompts off for its whole program (`no_prompts` in `steward-store`), never for one test: tests run side by side.
 - Tests are hermetic: fakes from `steward-testkit`, temporary folders, made-up values. Never the real Keychain item or the installed program.

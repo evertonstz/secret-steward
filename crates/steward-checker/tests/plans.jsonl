@@ -519,7 +519,7 @@
 {"command": "psql -c \"\\i a.sql\"", "plan": [["read", "/work/a.sql"]]}
 {"command": "$Dtool & cp a.sh run.sh /workproj/filter.jq & cp a.sh run.sh", "plan": [["unnamed", ""]]}
 {"command": "cd - | echo `cat q.sql`", "plan": [["read", "/work/q.sql"]]}
-{"command": "make -s deploy VERCEL_TOKEN=\"$VERCEL_TOKEN_w1e2r3\" & psql -c \"$(cat q.sql)\" npx -y tsx@4 x.ts", "plan": [["read", "/work/q.sql"]]}
+{"command": "make -s deploy VERCEL_TOKEN=\"$VERCEL_TOKEN_w1e2r3\" & psql -c \"$(cat q.sql)\" npx -y tsx@4 x.ts", "plan": [["read", "/work/GNUmakefile"], ["read", "/work/makefile"], ["read", "/work/Makefile"], ["read", "/work/q.sql"]]}
 {"command": "case x in a) sh a.sh;; esac | git checkout main", "plan": [["read", "/work/a.sh"]]}
 {"command": "eval \"bash run.sh\" | npx -y tsx@4 x.ts & cp a.sh run.sh && psql -c \"$(cat q.sql)\"", "plan": [["stale", "/work/run.sh"], ["read", "/work/x.ts"], ["read", "/work/q.sql"]]}
 {"command": "CLOUDFLARE_API_TOKEN=\"$CLOUDFLARE_API_TOKEN_z4x8c1\" npx wrangler deploy /a/y.sql sh < i.sh", "plan": [["read", "/work/i.sh"]]}

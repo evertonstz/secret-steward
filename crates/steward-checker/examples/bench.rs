@@ -25,10 +25,10 @@ use steward_check::{
     case::{Answer, Case, CaseRule, File, Topic, Used, VERSION, service_of},
     decide::{Failed, Heard, decide},
     files,
-    job::{Checker, FirstLayer, Job, Llm, Reply, Request},
+    job::{Checker, FirstLayer, Job, Llm, RecipeFile, Reply, Request},
     layers::fallback,
 };
-use steward_checker::plan::plan;
+use steward_checker::plan::plan_with;
 use steward_core::{check::Verdict, model::RuleKind};
 
 const CWD: &str = "/work";
@@ -70,7 +70,23 @@ fn case_of(row: &Value) -> Case {
             (f["path"].as_str().unwrap().to_owned(), text)
         })
         .collect();
-    let files: Vec<File> = files::shown(&plan(&command, CWD, HOME), &on_disk);
+    // A recipe a row does not carry is not there.
+    let planned = files::plan_with_recipes::<std::convert::Infallible>(
+        |recipes| Ok(plan_with(&command, CWD, HOME, recipes)),
+        |paths| {
+            paths
+                .iter()
+                .map(|p| {
+                    let found = on_disk
+                        .get(p)
+                        .map_or(RecipeFile::Absent, |t| RecipeFile::Text(t.clone()));
+                    (p.clone(), found)
+                })
+                .collect()
+        },
+    )
+    .unwrap_or_else(|never| match never {});
+    let files: Vec<File> = files::shown(&planned, &on_disk);
     Case {
         v: VERSION,
         rules: rules

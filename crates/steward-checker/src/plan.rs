@@ -7,11 +7,17 @@
 //! ever (some thirty `(` that never close). The helper ends this program when it is late, and says that nobody read the
 //! command.
 
-use std::thread;
+use std::{collections::BTreeMap, thread};
 
-use steward_check::files::{COMMAND_MAX, FILES_MAX, Planned, Use, is_source_path};
+use steward_check::{
+    files::{COMMAND_MAX, FILES_MAX, Planned, Use, is_source_path},
+    job::RecipeFile,
+};
 
-use crate::shell::{Policy, Shell, U, basename, meta_includes, normalise};
+use crate::{
+    recipe,
+    shell::{Policy, Shell, U, basename, meta_includes, normalise},
+};
 
 /// Enough for [`COMMAND_MAX`] characters of nothing but `{`. Only the part that is used takes memory.
 const STACK: usize = 1 << 30;
@@ -109,6 +115,8 @@ struct Facts {
     /// The paths that are not opened, empty for one the command does not say.
     unnamed: Vec<String>,
     depth: usize,
+    /// The recipe files as the helper found them, by path: what their targets run is planned too.
+    recipes: BTreeMap<String, RecipeFile>,
 }
 
 /// The value of the first of `flags`.
@@ -172,6 +180,68 @@ impl Facts {
             self.read(word, shell);
         } else {
             self.missing(known(word, shell));
+        }
+    }
+
+    /// A task runner: its recipe file is shown, and what the target runs is read like the command, once the helper sent
+    /// the recipe. Of the names a runner looks for, the first that is there counts.
+    fn runner(&mut self, program: &str, args: &[String], shell: &Shell) {
+        let Some(r) = recipe::of(program, args) else {
+            return;
+        };
+        if r.is_hidden {
+            self.missing(String::new());
+        }
+        for file in &r.files {
+            let Some(path) = shell.file(file) else {
+                self.missing(String::new());
+                return;
+            };
+            let found = self.recipes.get(&path).cloned();
+            if found == Some(RecipeFile::Absent) {
+                continue;
+            }
+            let is_stale = is_under(&normalise(&path), &self.dirty);
+            self.refs.push((path.clone(), is_stale));
+            let text = match found {
+                // Not looked at yet: the helper reads it and asks again. The names after it may be the one.
+                None | Some(RecipeFile::Absent) => continue,
+                // The helper names it as not read.
+                Some(RecipeFile::Unread) => return,
+                Some(RecipeFile::Text(text)) => text,
+            };
+            let own = path.rsplit_once('/').map_or("", |(d, _)| d);
+            let folder = match &r.runs_in {
+                Some(f) => shell.file(f),
+                None => Some(if own.is_empty() {
+                    "/".to_owned()
+                } else {
+                    own.to_owned()
+                }),
+            };
+            match (folder, recipe::lines(&path, &text, &r.targets)) {
+                (Some(folder), recipe::Lines::Known(lines)) => {
+                    for line in lines {
+                        let mut inner = shell.at(&folder);
+                        self.code(&line, &mut inner, true, false);
+                        // A line the parser gave up on was not read.
+                        if inner.gave_up {
+                            self.missing(String::new());
+                        }
+                    }
+                }
+                _ => self.missing(String::new()),
+            }
+            return;
+        }
+        // None here: a runner that looks in parent folders takes one there, which is not read.
+        let is_none_here = r.files.iter().all(|f| {
+            shell
+                .file(f)
+                .is_some_and(|p| self.recipes.get(&p) == Some(&RecipeFile::Absent))
+        });
+        if r.searches_up && is_none_here {
+            self.missing(String::new());
         }
     }
 
@@ -395,6 +465,7 @@ impl Policy for Facts {
             }
         }
         self.writers(program, args, &plain, shell);
+        self.runner(program, args, shell);
         match program {
             "source" | "." => {
                 if let Some(file) = args.first() {
@@ -426,12 +497,25 @@ impl Policy for Facts {
 /// a command over [`COMMAND_MAX`] characters and one that is nested too deep add one `Unresolved` entry: the checkers must
 /// know that something was not shown.
 pub fn plan(command: &str, cwd: &str, home: &str) -> Vec<Planned> {
+    plan_with(command, cwd, home, &BTreeMap::new())
+}
+
+/// [`plan`], with the recipe files the helper read (`recipe.rs`): what their targets run is found too.
+pub fn plan_with(
+    command: &str,
+    cwd: &str,
+    home: &str,
+    recipes: &BTreeMap<String, RecipeFile>,
+) -> Vec<Planned> {
     let unknown = Planned::unresolved();
     // A NUL cannot be in a command; here it stands for what is not known.
     if command.chars().count() > COMMAND_MAX || command.contains(U) {
         return vec![unknown];
     }
-    let mut facts = Facts::default();
+    let mut facts = Facts {
+        recipes: recipes.clone(),
+        ..Facts::default()
+    };
     let mut shell = Shell::new(home, cwd);
     // The parser calls itself for each `{` or `if` inside another.
     let is_read = thread::scope(|s| {
@@ -447,7 +531,8 @@ pub fn plan(command: &str, cwd: &str, home: &str) -> Vec<Planned> {
             None => found.push((path, is_stale)),
         }
     }
-    let mut shown = 0;
+    // Recipe files are counted apart: a runner looks for several names, and the ones that are not there take no place.
+    let (mut shown, mut recipes) = (0, 0);
     let mut out = Vec::new();
     if !is_read || facts.is_unresolved || shell.gave_up {
         out.push(unknown);
@@ -456,8 +541,13 @@ pub fn plan(command: &str, cwd: &str, home: &str) -> Vec<Planned> {
         let usage = if is_stale {
             Use::Stale
         } else {
-            shown += 1;
-            if shown <= FILES_MAX {
+            let count = if recipe::is_recipe_path(&path) {
+                &mut recipes
+            } else {
+                &mut shown
+            };
+            *count += 1;
+            if *count <= FILES_MAX {
                 Use::Read
             } else {
                 Use::Over

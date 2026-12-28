@@ -20,9 +20,10 @@ use steward_check::{
     case::{Answer, Case, Topic},
     decide::{Failed, Heard, Other, decide, unread_notes},
     files::{
-        self, CHECKER_BYTES_MAX, FILE_BYTES_MAX, FILES_MAX, Planned, Use, cut_file, is_source_path,
+        self, CHECKER_BYTES_MAX, FILE_BYTES_MAX, FILES_MAX, Planned, Use, cut_file, is_recipe_path,
+        is_source_path,
     },
-    job::{Checker, FirstLayer, Job, Llm, Read, Request},
+    job::{Checker, FirstLayer, Job, Llm, Read, RecipeFile, Request},
     layers::fallback,
 };
 use steward_core::{
@@ -47,6 +48,7 @@ pub struct Looking {
     advice: Mutex<HashMap<Session, Option<&'static str>>>,
 }
 
+#[derive(Clone)]
 struct Text {
     text: String,
     sha256: String,
@@ -71,7 +73,8 @@ pub fn read_file(path: &Path, max: u64) -> Option<Vec<u8>> {
 /// Reads one script. A link named `q.sql` may lead to a key: what the path leads to is what counts.
 fn read_script(path: &str) -> Option<Text> {
     let real = fs::canonicalize(path).ok()?;
-    if !is_source_path(real.to_str()?) {
+    let real_name = real.to_str()?;
+    if !is_source_path(real_name) && !is_recipe_path(real_name) {
         return None;
     }
     let bytes = read_file(&real, FILE_BYTES_MAX)?;
@@ -85,7 +88,12 @@ fn read_script(path: &str) -> Option<Text> {
 fn read_scripts(plan: &[Planned]) -> BTreeMap<String, Text> {
     let (send, read) = mpsc::channel();
     let mut count = 0;
-    for p in plan.iter().filter(|p| p.usage == Use::Read).take(FILES_MAX) {
+    // A recipe file is read once, while planning: the plan and the checks see the same text.
+    for p in plan
+        .iter()
+        .filter(|p| p.usage == Use::Read && !is_recipe_path(&p.path))
+        .take(FILES_MAX)
+    {
         count += 1;
         let (send, path) = (send.clone(), p.path.clone());
         thread::spawn(move || {
@@ -101,6 +109,51 @@ fn read_scripts(plan: &[Planned]) -> BTreeMap<String, Text> {
             break;
         };
         out.extend(text.map(|t| (path, t)));
+    }
+    out
+}
+
+/// A recipe file as it is on disk, and which file it is: the same file under a second name (`makefile` and `Makefile` on
+/// a disk that does not tell case, or a hard link) gets the same answer as the first.
+enum OnDisk {
+    Absent,
+    Unread,
+    Found((u64, u64), Option<Text>),
+}
+
+fn on_disk(path: &str) -> OnDisk {
+    use std::os::unix::fs::MetadataExt as _;
+    // The link itself first: a link that leads nowhere is there for the runner, which fails on it, so it is named, not
+    // skipped for the next name.
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OnDisk::Absent,
+        Err(_) => return OnDisk::Unread,
+        Ok(_) => {}
+    }
+    match fs::metadata(path) {
+        Ok(about) => OnDisk::Found((about.dev(), about.ino()), read_script(path)),
+        Err(_) => OnDisk::Unread,
+    }
+}
+
+/// Looks them up side by side, as the scripts are read: one on a disk that does not answer is not waited for.
+fn look_up(paths: &[String]) -> BTreeMap<String, OnDisk> {
+    let (send, read) = mpsc::channel();
+    for path in paths {
+        let (send, path) = (send.clone(), path.clone());
+        thread::spawn(move || {
+            let found = on_disk(&path);
+            let _ = send.send((path, found));
+        });
+    }
+    let end = Instant::now() + FILES_TIME;
+    let mut out = BTreeMap::new();
+    for _ in 0..paths.len() {
+        let Ok((path, found)) = read.recv_timeout(end.saturating_duration_since(Instant::now()))
+        else {
+            break;
+        };
+        out.insert(path, found);
     }
     out
 }
@@ -287,17 +340,69 @@ impl Looking {
         let home = host.home().to_string_lossy().into_owned();
         // The program that finds the scripts is not signed and can be stopped by another program: when it gives no
         // answer, what ran is unknown and nobody may clear the command (rule 6).
-        let Ok(plan) = host.plan(&Read {
+        let read = Read {
             command: command.clone(),
             folder: ask.folder.clone(),
             home: home.clone(),
-        }) else {
+            recipes: BTreeMap::new(),
+        };
+        // A task runner's recipe says what runs: each one named is read once, masked like a script, and the planner asked
+        // again with it.
+        let mut recipe_texts: BTreeMap<String, Text> = BTreeMap::new();
+        let mut by_file: Vec<((u64, u64), RecipeFile, Option<Text>)> = Vec::new();
+        let look = |paths: &[String]| {
+            let mut looked = look_up(paths);
+            let mut out = BTreeMap::new();
+            for path in paths {
+                let found = match looked.remove(path) {
+                    Some(OnDisk::Absent) => RecipeFile::Absent,
+                    // Late, or there but not to be read: the runner would take it, so it is named.
+                    None | Some(OnDisk::Unread) => RecipeFile::Unread,
+                    Some(OnDisk::Found(id, text)) => {
+                        let earlier = by_file.iter().find(|(f, _, _)| *f == id);
+                        let (found, text) = if let Some((_, found, text)) = earlier {
+                            (found.clone(), text.clone())
+                        } else {
+                            let masked = text.as_ref().and_then(|t| match mask(&t.text) {
+                                Ok((masked, true)) => Some(masked),
+                                _ => None,
+                            });
+                            let found = masked.map_or(RecipeFile::Unread, RecipeFile::Text);
+                            let text = text.filter(|_| found != RecipeFile::Unread);
+                            by_file.push((id, found.clone(), text.clone()));
+                            (found, text)
+                        };
+                        if let Some(t) = text {
+                            recipe_texts.insert(path.clone(), t);
+                        }
+                        found
+                    }
+                };
+                out.insert(path.clone(), found);
+            }
+            out
+        };
+        let asked = files::plan_with_recipes(
+            |recipes| {
+                host.plan(&Read {
+                    recipes: recipes.clone(),
+                    ..read.clone()
+                })
+            },
+            look,
+        );
+        let Ok(plan) = asked else {
             return nobody_looked("which scripts it runs could not be found.");
         };
         if let (Some(s), Some(note)) = (session, files::ending_note(&plan)) {
             self.advise(s, note);
         }
-        let texts = read_scripts(&plan);
+        let mut texts = read_scripts(&plan);
+        texts.extend(
+            recipe_texts
+                .into_iter()
+                .filter(|(path, _)| plan.iter().any(|p| p.usage == Use::Read && p.path == *path)),
+        );
         // Masked whole before the cut, or a value across the cut would leave its first part. A script stays out while a
         // secret is locked: a value of that secret could be in it.
         let shown: BTreeMap<String, String> = texts

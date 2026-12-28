@@ -36,6 +36,7 @@ Before you write a parser, a format, a protocol, a cipher, a matcher or anything
 - A breaking change to `docs/protocol.md` raises the protocol number on both sides in one commit.
 - Anything that changes what a person sees, types or chooses changes `plugin/guide/guide.md` in the same commit. A test compares the guide with the commands, options, levels, tools and limits; the commit hook asks for it on each `feat` and `fix`. When nothing changes for people, the message says so: `Guide: <why>`.
 - A change to what is protected, or to how the project is guarded (checks, CI, supply chain, setup, signing, sealing, masking), changes `docs/threat-model.md` or `SECURITY.md` in the same commit. The commit hook asks for it on the paths that guard the project; when no promise or practice changes, the message says so: `Security: <why>`.
+- A change to a check (a prompt, an example, a limit, the combining) is generic. It names a pattern: a way of starting a program, a kind of rule, a kind of output. It never names a command, tool, service or row from a bench set, and it is measured on the held-out sets nobody tuned it on. A change that only fixes the rows that failed is not a fix.
 - Comments carry invariants and reasons, not narration.
 
 ## Secrets and privacy
