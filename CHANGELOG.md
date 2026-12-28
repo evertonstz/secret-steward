@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/evertonstz/secret-steward/compare/v0.8.2...v0.9.0) (2026-12-28)
+
+
+### Features
+
+* the checks read a task runner's recipe file and what its target runs ([3c6a514](https://github.com/evertonstz/secret-steward/commit/3c6a514a865e4026e133e6e511c2280008799c7d))
+
 ## [0.8.2](https://github.com/evertonstz/secret-steward/compare/v0.8.1...v0.8.2) (2026-12-22)
 
 
