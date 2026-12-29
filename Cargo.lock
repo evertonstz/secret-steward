@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "secret-steward"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1531,7 +1531,7 @@ dependencies = [
 
 [[package]]
 name = "steward-check"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1541,7 +1541,7 @@ dependencies = [
 
 [[package]]
 name = "steward-checker"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "brush-parser",
  "serde",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "steward-core"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -1567,7 +1567,7 @@ dependencies = [
 
 [[package]]
 name = "steward-mac"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "base64",
  "serde",
@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "steward-paint"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "serde",
  "syntect",
@@ -1588,7 +1588,7 @@ dependencies = [
 
 [[package]]
 name = "steward-run"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "shlex",
  "steward-core",
@@ -1598,7 +1598,7 @@ dependencies = [
 
 [[package]]
 name = "steward-store"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "security-framework",
  "serde_json",
@@ -1608,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "steward-testkit"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "base64",
  "steward-core",
@@ -1616,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "steward-web"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "base64",
  "p256",
@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "steward-wire"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "serde",
  "serde_json",
