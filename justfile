@@ -74,7 +74,8 @@ ci: check-hooks lint test release-build deny plugin check-docs check-commits che
 page: page-rules
     @command -v rustup >/dev/null || { echo "page: rustup is not on PATH; the page's compiler comes from crates/steward-web-ui/rust-toolchain.toml" >&2; exit 1; }
     @[ "$(trunk --version 2>/dev/null)" = "trunk 0.22.3" ] || { echo "page: needs trunk 0.22.3 on PATH, found: $(trunk --version 2>&1 || true)" >&2; exit 1; }
-    cd crates/steward-web-ui && trunk build --release --locked
+    # Folder paths end up in the WebAssembly (panic locations): the same names on every machine keep its bytes the same.
+    cd crates/steward-web-ui && RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$(cd ../.. && pwd)=/repo" trunk build --release --locked
     find crates/steward-web/page -mindepth 1 -delete
     find crates/steward-web-ui/target/page -mindepth 1 -maxdepth 1 -type f ! -name '.trunk-lock' -exec cp {} crates/steward-web/page/ \;
     @wasm=crates/steward-web/page/steward-web-ui_bg.wasm; echo "page: $(wc -c < "$wasm" | tr -d ' ') bytes of WebAssembly, $(gzip -9c "$wasm" | wc -c | tr -d ' ') gzipped"
