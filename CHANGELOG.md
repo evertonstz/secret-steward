@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.10.0](https://github.com/evertonstz/secret-steward/compare/v0.9.0...v0.10.0) (2026-12-29)
+
+
+### Features
+
+* answer questions on a localhost page, here or on a phone through Rex ([1e21cc6](https://github.com/evertonstz/secret-steward/commit/1e21cc6e01aad8dda35c118e65a107472cbdc1f5))
+
+
+### Bug Fixes
+
+* build the page in the same folders on every Mac ([af7d138](https://github.com/evertonstz/secret-steward/commit/af7d1388c2d2391b923b7e8ff166de661471c8f9))
+* the page builds to the same bytes on every machine ([a2b5f81](https://github.com/evertonstz/secret-steward/commit/a2b5f81e7022d988e09333d45d36689f3608f8d3))
+
 ## [0.9.0](https://github.com/evertonstz/secret-steward/compare/v0.8.2...v0.9.0) (2026-12-28)
 
 
