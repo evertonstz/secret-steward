@@ -33,13 +33,12 @@ pub const PAIR_FAILED: &str =
     "Pairing did not work: the browser stopped, or the helper did not accept the proof.";
 pub const NO_PASSKEY: &str = "No passkey has been added for this page yet.";
 pub const ADD_PASSKEY: &str = "Add a passkey for this page";
-pub const APPROVE_AT_MAC: &str =
-    "The Mac now shows a code. Type it here, then add the passkey at the Mac.";
+pub const APPROVE_AT_MAC: &str = "The Mac now shows a code. Type it here and add the passkey at the Mac, in either order, within a minute.";
 pub const CODE_FIELD: &str = "Code from the Mac";
 pub const SEND_CODE: &str = "Send the code";
-pub const CODE_SENT: &str = "Code sent. Now add the passkey at the Mac.";
-pub const PASSKEY_FAILED: &str =
-    "No passkey was added: the browser stopped, or the helper refused it.";
+pub const CODE_SENT: &str = "Code sent. Add the passkey at the Mac, if you did not yet.";
+pub const PASSKEY_FAILED: &str = "No passkey was added: the browser made none, or stopped.";
+pub const PASSKEY_REFUSED: &str = "No passkey was added: you said no at the Mac, or the code typed here was wrong or came over a minute late.";
 pub const NO_TAB_KEY: &str =
     "This browser could not make the tab's key, so this tab can only say no.";
 pub const TRY_AGAIN: &str = "Try again";

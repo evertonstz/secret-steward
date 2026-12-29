@@ -622,7 +622,7 @@ pub fn add_checker(name: &str, path: &str) -> Question {
 /// the person to type into the page (D154): a program that offers a key of its own at the same moment cannot know it.
 pub fn add_page_passkey(made: &str, code: &str, count: usize) -> Question {
     Question {
-        note: "Type the code into the page you opened with /secret page, then add it here"
+        note: "Type the code into the page you opened with /secret page and add it here, in either order, within a minute"
             .to_owned(),
         facts: vec![
             Fact::new("Type on the page", code),

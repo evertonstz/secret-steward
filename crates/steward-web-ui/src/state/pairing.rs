@@ -189,8 +189,8 @@ impl PairStore {
         self.pair.set(Pair::Adding);
         spawn_local(async move {
             let (pair, code, sent, made) = (self.pair, self.code, self.code_sent, self.made);
-            // The helper answers this request only once the person has answered at the Mac, and the Mac shows a code
-            // that has to arrive while it waits (D154): the code field opens as soon as the browser made the passkey.
+            // The helper answers this request only once the person has answered at the Mac and the code the Mac shows
+            // came from this page, in either order (D154): the code field opens as soon as the browser made the passkey.
             let added = api::send_passkey(&token, asked, move |id| {
                 code.set(String::new());
                 sent.set(false);
@@ -202,7 +202,13 @@ impl PairStore {
             self.code.set(String::new());
             self.code_sent.set(false);
             if !added {
-                self.problem.set(Some(labels::PASSKEY_FAILED));
+                // Before the browser made the passkey, the browser stopped; after, the helper said no.
+                let asked_mac = self.pair.get_untracked() == Pair::Approve;
+                self.problem.set(Some(if asked_mac {
+                    labels::PASSKEY_REFUSED
+                } else {
+                    labels::PASSKEY_FAILED
+                }));
             }
             self.refresh().await;
         });

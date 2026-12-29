@@ -56,7 +56,7 @@ async function openPage($: $, url: string): Promise<string | undefined> {
     : 'The page is open in your browser.'
 }
 
-const PAGE_NEXT = 'Pair the tab with your passkey there: one Face ID or Touch ID, then questions a click can answer are a tap. The first time, the page offers to add a passkey: make it, type the code the Mac window then shows into the page, and only then approve at the Mac with your finger or Mac password.'
+const PAGE_NEXT = 'Pair the tab with your passkey there: one Face ID or Touch ID, then questions a click can answer are a tap. The first time, the page offers to add a passkey: make it, then type the code the Mac window shows into the page and approve at the Mac with your finger or Mac password, in either order.'
 
 /** `fromPerson`: the person pressed Enter on the command (D24). */
 async function runSecretCommand($: $, args: string, fromPerson: boolean): Promise<string> {

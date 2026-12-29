@@ -28,6 +28,7 @@ use steward_core::{
 };
 use steward_wire::{Asked, Choices, Event, Gone, PageAnswer, Paint, Taken, VERSION};
 
+pub use endpoints::CODE_SECONDS;
 pub use page::inline_hashes;
 pub use pair::{PasskeyKey, Passkeys, signed_yes};
 pub use reach::{Reach, is_loopback_host};

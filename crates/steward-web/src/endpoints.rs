@@ -1,6 +1,8 @@
 //! The pairing endpoints (D151, D152). They know nothing of HTTP: `serve.rs` hands them the link the guard found, the
 //! origin it is bound to, and the body; they hand back a status or a JSON body.
 
+use std::time::{Duration, Instant};
+
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
 use steward_wire::{
     NewPasskey, Pair, PairChallenge, PairStart, PairState, PasskeyChallenge, PasskeyCode, VERSION,
@@ -10,6 +12,9 @@ use crate::{
     LinkKey, Shared,
     pair::{self, Assertion, CHALLENGE_SECONDS},
 };
+
+/// How long after the person's yes at the Mac the code they type into the page may still come (D154).
+pub const CODE_SECONDS: u64 = 60;
 
 pub(crate) enum Reply {
     Code(u16),
@@ -50,9 +55,13 @@ impl Shared {
             return Reply::Code(400);
         }
         let now = self.now();
-        // Taken out first: a challenge counts once, whatever comes of it.
+        // Taken out first: a challenge counts once, whatever comes of it. A code left from an earlier try goes with it:
+        // the Mac shows this try's code only after this.
         let challenge = self
-            .with_link(link, |l| l.passkey_challenge.take())
+            .with_link(link, |l| {
+                l.typed_code = None;
+                l.passkey_challenge.take()
+            })
             .flatten();
         let Some((challenge, _)) = challenge.filter(|(_, until)| now <= *until) else {
             return Reply::Code(403);
@@ -67,12 +76,12 @@ impl Shared {
             return Reply::Code(403);
         }
         let made = format!("{} on {origin}", pair::plain_time(now));
-        // Read after the person's touch: the code they typed into this link's page while the Mac showed it. The code is
-        // new for each question, so one typed earlier never matches, and it is spent by this check.
-        let typed = |shown: &str| {
-            self.with_link(link, |l| l.typed_code.take())
-                .flatten()
-                .is_some_and(|(id, t)| id == new.cred_id && t == plain_code(shown))
+        // Read after the person's touch: the code they typed into this link's page while the Mac showed it, or typed
+        // within [`CODE_SECONDS`] after their yes, as the order is theirs. The code is new for each question, so one
+        // typed earlier never matches, and the first one that comes is spent by this check, right or wrong.
+        let typed = |shown: &str| match self.typed_code(link) {
+            Some((id, t)) => id == new.cred_id && t == plain_code(shown),
+            None => false,
         };
         match self
             .passkeys
@@ -93,8 +102,33 @@ impl Shared {
         }
         let code = (typed.cred_id.clone(), plain_code(&typed.code));
         match self.with_link(link, |l| l.typed_code = Some(code)) {
-            Some(()) => Reply::Code(204),
+            Some(()) => {
+                self.changed.notify_all();
+                Reply::Code(204)
+            }
             None => Reply::Code(403),
+        }
+    }
+
+    /// The code typed on this link's page, taken: the one there, or the first to come within [`CODE_SECONDS`]. Real
+    /// time bounds the wait too, in case the clock stands still.
+    fn typed_code(&self, link: &[u8; 32]) -> Option<(String, String)> {
+        let (started, since) = (Instant::now(), self.now());
+        let mut state = self.lock();
+        loop {
+            let l = state.links.iter_mut().find(|l| l.key == *link)?;
+            if let Some(code) = l.typed_code.take() {
+                return Some(code);
+            }
+            if self.now().saturating_sub(since) > CODE_SECONDS
+                || started.elapsed() > Duration::from_secs(CODE_SECONDS)
+            {
+                return None;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, crate::TICK)
+                .map_or_else(|e| e.into_inner().0, |(s, _)| s);
         }
     }
 

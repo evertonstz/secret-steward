@@ -353,6 +353,31 @@ fn a_paired_tabs_picks_are_checked_by_the_core() {
     assert!(nonce >= 8, "too few questions a click answers");
 }
 
+/// Posts a new passkey, and types `code` for `cred_id` while the Mac asks, as the page does (D154).
+fn add_typing(
+    keys: &FakePasskeys,
+    l: &steward_web::Link,
+    body: &str,
+    cred_id: &str,
+    code: &str,
+) -> u16 {
+    let asked = keys.added.lock().unwrap().len();
+    let adding = {
+        let (l, body) = (l.clone(), body.to_owned());
+        std::thread::spawn(move || post(&l, HOST, "/v1/passkey", &body).code)
+    };
+    let since = std::time::Instant::now();
+    while keys.added.lock().unwrap().len() == asked {
+        if adding.is_finished() {
+            return adding.join().unwrap();
+        }
+        assert!(since.elapsed().as_secs() < 10, "the Mac was never asked");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(common::type_code(l, HOST, cred_id, code), 204);
+    adding.join().unwrap()
+}
+
 fn made(challenge: &[u8], kind: &str, origin: &str) -> String {
     B64URL.encode(
         serde_json::json!({ "type": kind, "challenge": B64URL.encode(challenge), "origin": origin }).to_string(),
@@ -449,27 +474,26 @@ fn a_passkey_is_added_only_with_a_good_client_data_a_p256_key_and_the_persons_ye
     keys.person_says_no.store(false, Ordering::SeqCst);
     let challenge = passkey_start(&l);
     assert_eq!(
-        common::type_code(&l, HOST, &new.cred_id(), "0000-0000"),
-        204
+        add_typing(&keys, &l, &good(&challenge), &new.cred_id(), "0000-0000"),
+        403
     );
-    assert_eq!(post(&l, HOST, "/v1/passkey", &good(&challenge)).code, 403);
     assert_eq!(
         keys.keys.lock().unwrap().len(),
         1,
         "no new passkey with a wrong code"
     );
-    // No code typed at all: not added either.
-    let challenge = passkey_start(&l);
-    assert_eq!(post(&l, HOST, "/v1/passkey", &good(&challenge)).code, 403);
+    // No code at all: `the_code_may_come_after_the_yes_at_the_mac`.
 
     // The right code, typed in small letters without its dash; the challenge is spent with it.
     let challenge = passkey_start(&l);
-    assert_eq!(common::type_code(&l, HOST, &new.cred_id(), "abcd1234"), 204);
-    assert_eq!(post(&l, HOST, "/v1/passkey", &good(&challenge)).code, 204);
+    assert_eq!(
+        add_typing(&keys, &l, &good(&challenge), &new.cred_id(), "abcd1234"),
+        204
+    );
     assert_eq!(post(&l, HOST, "/v1/passkey", &good(&challenge)).code, 403);
     let added = keys.added.lock().unwrap();
-    assert_eq!(added.len(), 4);
-    let (id, public_key, said) = &added[3];
+    assert_eq!(added.len(), 3);
+    let (id, public_key, said) = &added[2];
     assert_eq!(
         (id.as_str(), public_key.as_str()),
         (new.cred_id().as_str(), spki.as_str())
@@ -554,10 +578,9 @@ fn tabs_hear_when_the_passkeys_change() {
         &B64URL.encode(new.spki()),
     );
     assert_eq!(
-        common::type_code(&l, HOST, &new.cred_id(), common::SHOWN),
+        add_typing(&keys, &l, &body, &new.cred_id(), common::SHOWN),
         204
     );
-    assert_eq!(post(&l, HOST, "/v1/passkey", &body).code, 204);
     assert_eq!(tab.next(), steward_wire::Event::Passkeys { v: 1, count: 2 });
     keys.keys.lock().unwrap().clear();
     place.passkeys_changed();
@@ -626,6 +649,88 @@ fn the_code_is_typed_while_the_mac_question_waits() {
     assert_eq!(keys.keys.lock().unwrap().len(), 2);
 }
 
+/// The other order (D154): the person says yes at the Mac first, and types the code into the page after. The helper
+/// waits for the code a while after the yes, so either order adds the passkey; a code that never comes adds nothing.
+#[test]
+fn the_code_may_come_after_the_yes_at_the_mac() {
+    let (clock, place, _, keys) = page();
+    let new = Authenticator::new(8);
+    let l = place.link().unwrap();
+    let challenge = passkey_start(&l);
+    let body = new_passkey(
+        &new,
+        &made(&challenge, "webauthn.create", ORIGIN),
+        &B64URL.encode(new.spki()),
+    );
+    let adding = {
+        let (l, body) = (l.clone(), body.clone());
+        std::thread::spawn(move || post(&l, HOST, "/v1/passkey", &body).code)
+    };
+    let since = std::time::Instant::now();
+    while keys.added.lock().unwrap().is_empty() {
+        assert!(since.elapsed().as_secs() < 10, "the Mac was never asked");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // The yes is given already (the fake answers at once); the code comes later.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        !adding.is_finished(),
+        "the helper did not wait for the code"
+    );
+    assert_eq!(
+        common::type_code(&l, HOST, &new.cred_id(), common::SHOWN),
+        204
+    );
+    assert_eq!(adding.join().unwrap(), 204);
+    assert_eq!(keys.keys.lock().unwrap().len(), 2);
+
+    // A code that never comes: once the wait is over, nothing is added.
+    let other = Authenticator::new(9);
+    let challenge = passkey_start(&l);
+    let body = new_passkey(
+        &other,
+        &made(&challenge, "webauthn.create", ORIGIN),
+        &B64URL.encode(other.spki()),
+    );
+    let adding = {
+        let l = l.clone();
+        std::thread::spawn(move || post(&l, HOST, "/v1/passkey", &body).code)
+    };
+    while keys.added.lock().unwrap().len() < 2 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    clock.advance(steward_web::CODE_SECONDS + 1);
+    assert_eq!(adding.join().unwrap(), 403);
+    assert_eq!(keys.keys.lock().unwrap().len(), 2);
+}
+
+/// A code left from an earlier try, where the person typed it and then said no, does not spoil the next one: the
+/// next try clears it, and the person may say yes first and type its own code after.
+#[test]
+fn a_code_from_an_earlier_try_is_not_taken_for_the_next() {
+    let (_, place, _, keys) = page();
+    let l = place.link().unwrap();
+    let new = Authenticator::new(6);
+    let body = |c: &[u8]| {
+        new_passkey(
+            &new,
+            &made(c, "webauthn.create", ORIGIN),
+            &B64URL.encode(new.spki()),
+        )
+    };
+    keys.person_says_no.store(true, Ordering::SeqCst);
+    let challenge = passkey_start(&l);
+    assert_eq!(post(&l, HOST, "/v1/passkey", &body(&challenge)).code, 403);
+    assert_eq!(common::type_code(&l, HOST, "AAAA", "0000-0000"), 204);
+    keys.person_says_no.store(false, Ordering::SeqCst);
+    let challenge = passkey_start(&l);
+    assert_eq!(
+        add_typing(&keys, &l, &body(&challenge), &new.cred_id(), common::SHOWN),
+        204
+    );
+}
+
 /// The code counts for the passkey the person's tab made, not for another posted on the same link (D154): a program
 /// that has the link and offers its own key first gets nothing from the code the person types.
 #[test]
@@ -642,10 +747,9 @@ fn a_typed_code_counts_only_for_the_passkey_its_tab_made() {
     );
     // The person types the Mac's code into their own tab, for their own passkey.
     assert_eq!(
-        common::type_code(&l, HOST, &mine.cred_id(), common::SHOWN),
-        204
+        add_typing(&keys, &l, &body, &mine.cred_id(), common::SHOWN),
+        403
     );
-    assert_eq!(post(&l, HOST, "/v1/passkey", &body).code, 403);
     assert_eq!(
         keys.keys.lock().unwrap().len(),
         1,

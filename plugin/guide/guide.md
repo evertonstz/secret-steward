@@ -61,7 +61,7 @@ A program of your own can check too: `/secret checker add <name> <path>`. It rea
 ### Answer from a browser or my phone
 `/secret page` opens a page where questions can be answered. In a Rex terminal it opens on the device Rex shows the terminal on, your phone for one; else, or when Rex cannot, in this Mac's browser. The link is not shown, and the page asks nothing until its tab is paired.
 
-The first time, the page offers to add a passkey. Make it in the browser; the Mac window then shows a code. Type it into the page and send it before you answer at the Mac, then add the passkey at the Mac with your finger or your Mac password. Only a page that got the code from you can add one, so type it only into the page `/secret page` opened. After that, each time you open the page, one Face ID or Touch ID with that passkey pairs the tab, and a question a click can answer is a tap there. A question that needs your touch, to open a protected secret for one, still comes to the Mac window.
+The first time, the page offers to add a passkey. Make it in the browser; the Mac window then shows a code. Type it into the page and send it, and add the passkey at the Mac with your finger or your Mac password, in either order, within a minute. Only a page that got the code from you can add one, so type it only into the page `/secret page` opened. After that, each time you open the page, one Face ID or Touch ID with that passkey pairs the tab, and a question a click can answer is a tap there. A question that needs your touch, to open a protected secret for one, still comes to the Mac window.
 
 `/secret place page` asks on the page first; `/secret place mac` asks in the Mac window again. The page answers only what a click may. A Mac with nobody at its screen cannot add a passkey yet: that comes in a later release.
 
@@ -92,7 +92,8 @@ Your secrets and the log stay, so that you can install it again with the same pa
 | `/secret` is missing after setup | A company policy for Claude Code hides the setting that turns the plugin on | `/status` in Claude Code shows which policy counts; ask your administrator |
 | "this session runs an older secret-steward plugin" | The helper was updated after this session began | `/reload-plugins` |
 | "Rex could not open the page, so it is open in this Mac's browser" | The Rex app does not take actions from this Mac | Use the page on this Mac, or turn on Remote Control in the Rex app's settings and `/secret page` again |
-| "No passkey was added" on the page | The code the Mac showed did not reach the page before you answered, or you said no | Add the passkey again: type the new code into the page and send it, then add it at the Mac |
+| "No passkey was added: the browser made none" | The browser was cancelled, or cannot make a passkey for this page | Try again, and finish the browser's Face ID or Touch ID |
+| "No passkey was added: you said no at the Mac, or the code…" | You said no, a code typed on the page was not the one the Mac showed, or none came within a minute of your yes | Add the passkey again, and type the new code the Mac shows |
 | The page says "Lost the helper" | The helper stopped after 10 minutes with nothing to do, so the link is gone | `/secret page` again, and pair the new tab |
 | On the page the yes stays off | The tab is not paired yet, or the question needs your touch | Pair it with your passkey; a touch question waits in the Mac window |
 
