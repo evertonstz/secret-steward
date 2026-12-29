@@ -34,6 +34,8 @@ pub struct FakePasskeys {
     /// Every call of `add`: id, public key, and what the person was told.
     pub added: std::sync::Mutex<Vec<(String, String, String)>>,
     pub person_says_no: std::sync::atomic::AtomicBool,
+    /// When set, the Mac question waits for this before the person's answer counts, as a real one waits for a hand.
+    pub answer_after: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 /// The code the fake Mac question shows, as the core would make one.
@@ -59,6 +61,10 @@ impl Passkeys for FakePasskeys {
             .load(std::sync::atomic::Ordering::SeqCst)
         {
             return Err("The person said no.".into());
+        }
+        let waits = self.answer_after.lock().unwrap().take();
+        if let Some(answered) = waits {
+            answered.recv().unwrap();
         }
         if !typed(SHOWN) {
             return Err("The code typed on the page was not the one the Mac showed.".into());

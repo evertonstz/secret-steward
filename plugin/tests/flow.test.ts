@@ -3,7 +3,7 @@ import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { HELPER, unwrapCommand } from '../hooks/lib/helper.js'
-import { AWS, bash, check, compose, DOWN_MODES, expectThin, FAKE, GH, HINT, judge, MAIN, monitor, notes, ops, ROOT, say, secret, slash, start, tool, world, type World } from './world.js'
+import { AWS, bash, check, compose, DOWN_MODES, expectThin, FAKE, GH, HINT, judge, MAIN, monitor, notes, ops, PAGE_URL, ROOT, say, secret, slash, start, tool, world, type World } from './world.js'
 
 const USE = `gh api user # $${GH}`
 
@@ -275,6 +275,33 @@ flow('/secret opens the window, and /secret log only says where the log is', {},
   expect(await slash($, '')).toBe('Your secrets are open in a window.')
   expect(await slash($, 'log')).toContain('secret-steward log')
   expect(ops(w)).toEqual(['window'])
+})
+
+flow('/secret page opens the page in this Mac\'s browser, and says the code comes from the Mac', {}, async ($, w) => {
+  const said = await slash($, 'page')
+  expect(w.opens).toEqual([['/usr/bin/open', PAGE_URL]])
+  expect(said).toContain('open in your browser')
+  expect(said).toContain('code')
+  expect(said).not.toContain(PAGE_URL)
+})
+
+flow('/secret page in Rex opens it through Rex, and in this Mac\'s browser when Rex cannot', { env: { REX_BLOCK: 'block:1' } }, async ($, w) => {
+  expect(await slash($, 'page')).toContain('the device Rex shows this terminal on')
+  expect(w.opens).toEqual([['rex', 'open', PAGE_URL]])
+  w.opens.length = 0
+  w.openFails.push('rex')
+  const said = await slash($, 'page')
+  expect(w.opens).toEqual([['rex', 'open', PAGE_URL], ['/usr/bin/open', PAGE_URL]])
+  expect(said).toContain("this Mac's browser")
+  expect(said).toContain('Remote Control')
+})
+
+flow('/secret page that cannot open anywhere says so, and tells no next step there', { env: { REX_BLOCK: 'block:1' } }, async ($, w) => {
+  w.openFails.push('rex', '/usr/bin/open')
+  const said = await slash($, 'page')
+  expect(said).toContain('could not be opened')
+  expect(said).not.toContain('Pair the tab')
+  expect(said).not.toContain(PAGE_URL)
 })
 
 flow('each command of the person is one request, and Claude gets one note', {}, async ($, w) => {

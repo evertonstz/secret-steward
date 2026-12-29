@@ -36,9 +36,16 @@ export type FakeHelper = {
   picks: { level?: Level; rules?: number[]; kind?: 'path' | 'repo' }
 }
 
+/** The link the fake helper gives to its page. */
+export const PAGE_URL = 'http://localhost:8000/#t=made-up'
+
 export type World = {
   helper: FakeHelper
   runs: { argv: readonly string[]; stdin?: string; timeoutMs?: number }[]
+  /** Programs other than the helper that the plugin started: only the openers of the page. */
+  opens: (readonly string[])[]
+  /** Openers that fail, by their program. */
+  openFails: string[]
   /** What the bottom of tool.run saw: the command after our rewrite. */
   bash: string[]
   monitors: string[]
@@ -85,6 +92,7 @@ function answerOf(h: FakeHelper, req: Req): unknown {
   if (req.op === 'list' && h.listFails !== undefined) return no('internal', h.listFails)
   if (req.op === 'list') return { ok: true, protocol: h.protocol, secrets: h.secrets, grants: h.grants, update: h.update }
   if (req.op === 'window') return { ok: true }
+  if (req.op === 'page') return { ok: true, url: PAGE_URL, place: 'mac' }
   if (req.op === 'checkers') return { ok: true, checkers: h.checkers }
   const name = String(req['name'] ?? '')
   const s = h.secrets.find(x => x.name === name)
@@ -180,6 +188,8 @@ export function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; env?
       picks: {},
     },
     runs: [],
+    opens: [],
+    openFails: [],
     bash: [],
     monitors: [],
     checked: [],
@@ -246,6 +256,10 @@ export function world(on: On, seed: { secrets?: Secret[]; grants?: Grant[]; env?
     return { ref: 1, result: { stdout: 'ok', stderr: '', interrupted: false } } as never
   })
   on('process.run', (_, e) => {
+    if (e.argv[0] !== HELPER) {
+      w.opens.push(e.argv)
+      return { value: { ...stdoutOf(null), stdout: '', exitCode: w.openFails.includes(String(e.argv[0])) ? 1 : 0 } }
+    }
     w.runs.push({ argv: e.argv, stdin: e.init?.stdin, timeoutMs: e.init?.timeoutMs })
     const { helper: h } = w
     const req = JSON.parse(String(e.init?.stdin)) as Req
@@ -285,5 +299,6 @@ export const ops = (w: World): string[] => w.helper.calls.map(c => c.op).filter(
 /** What has to hold after every test, whatever it did: the plugin asks nothing itself, and starts nothing but the installed helper. */
 export function expectThin(w: World): void {
   expect(w.asks).toBe(0)
+  expect(w.opens.every(a => a.length === (a[0] === 'rex' ? 3 : 2) && (a[0] === 'rex' ? a[1] === 'open' : a[0] === '/usr/bin/open') && a.at(-1) === PAGE_URL)).toBe(true)
   expect(w.runs.every(r => r.argv[0] === HELPER && r.argv[1] === 'call' && r.argv.length === 2)).toBe(true)
 }

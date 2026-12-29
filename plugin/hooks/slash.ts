@@ -37,22 +37,26 @@ const ONLY_PERSON = 'secret-steward: only the person can do this, by typing the 
 
 /**
  * Opens the page where the person is (D144): through Rex, which forwards the port to the device that shows this terminal,
- * or in this Mac's browser. The link is never printed: whoever holds it can see the questions, though only a tab paired
- * with a passkey can answer yes (D151).
+ * or in this Mac's browser, also when Rex cannot. The link is never printed: whoever holds it can see the questions,
+ * though only a tab paired with a passkey can answer yes (D151). Undefined: it opened nowhere.
  */
-async function openPage($: $, url: string): Promise<string> {
-  const inRex = (await $.env.get('REX_BLOCK')) !== undefined
-  const argv = inRex ? ['rex', 'open', url] : ['/usr/bin/open', url]
-  try {
-    const r = await $.process.run(argv, { timeoutMs: 40_000 })
-    if (r.exitCode === 0) return inRex ? 'The page is open on the device Rex shows this terminal on' : 'The page is open in your browser'
-  } catch {
-    // Said below, without the link.
+async function openPage($: $, url: string): Promise<string | undefined> {
+  const opens = async (argv: string[]): Promise<boolean> => {
+    try {
+      return (await $.process.run(argv, { timeoutMs: 40_000 })).exitCode === 0
+    } catch {
+      return false
+    }
   }
-  return inRex ? 'Rex could not open the page: turn on Remote Control in the Rex app, then run /secret page again' : 'The page could not be opened in your browser'
+  const inRex = (await $.env.get('REX_BLOCK')) !== undefined
+  if (inRex && (await opens(['rex', 'open', url]))) return 'The page is open on the device Rex shows this terminal on.'
+  if (!(await opens(['/usr/bin/open', url]))) return undefined
+  return inRex
+    ? "Rex could not open the page, so it is open in this Mac's browser. To have it on the device Rex shows this terminal on, turn on Remote Control in the Rex app on this Mac and run /secret page again."
+    : 'The page is open in your browser.'
 }
 
-const PAGE_NEXT = 'Pair the tab with your passkey there: one Face ID or Touch ID, then questions a click can answer are a tap. The first time, the page offers to add a passkey, and you approve that here with your finger or Mac password.'
+const PAGE_NEXT = 'Pair the tab with your passkey there: one Face ID or Touch ID, then questions a click can answer are a tap. The first time, the page offers to add a passkey: make it, type the code the Mac window then shows into the page, and only then approve at the Mac with your finger or Mac password.'
 
 /** `fromPerson`: the person pressed Enter on the command (D24). */
 async function runSecretCommand($: $, args: string, fromPerson: boolean): Promise<string> {
@@ -77,7 +81,9 @@ async function runSecretCommand($: $, args: string, fromPerson: boolean): Promis
       const url = typeof a['url'] === 'string' ? a['url'] : ''
       if (!url.startsWith('http://localhost:')) return 'The helper gave no link to its page.'
       const place = a['place'] === 'page' ? 'Questions a click can answer are asked there first.' : 'Questions are still asked in the Mac window first: /secret place page asks on the page first.'
-      return `${await openPage($, url)}. ${PAGE_NEXT} ${place}`
+      const opened = await openPage($, url)
+      if (opened === undefined) return 'The page could not be opened in a browser.'
+      return `${opened} ${PAGE_NEXT} ${place}`
     }
     case 'page-forget': {
       if (!fromPerson) return ONLY_PERSON

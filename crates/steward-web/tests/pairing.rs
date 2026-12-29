@@ -588,6 +588,44 @@ fn a_tab_paired_by_a_removed_passkey_is_not_paired_any_more() {
     ));
 }
 
+/// The order the page follows (D154): the passkey's request waits while the Mac shows its code, and the code the
+/// person types into the page arrives during that wait. A page that offers the code field only after that request
+/// comes back can never add a passkey.
+#[test]
+fn the_code_is_typed_while_the_mac_question_waits() {
+    let (_, place, _, keys) = page();
+    let (answer, answered) = std::sync::mpsc::channel();
+    *keys.answer_after.lock().unwrap() = Some(answered);
+    let new = Authenticator::new(8);
+    let l = place.link().unwrap();
+    let challenge = passkey_start(&l);
+    let body = new_passkey(
+        &new,
+        &made(&challenge, "webauthn.create", ORIGIN),
+        &B64URL.encode(new.spki()),
+    );
+    let adding = {
+        let l = l.clone();
+        std::thread::spawn(move || post(&l, HOST, "/v1/passkey", &body).code)
+    };
+    let since = std::time::Instant::now();
+    while keys.added.lock().unwrap().is_empty() {
+        assert!(since.elapsed().as_secs() < 10, "the Mac was never asked");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        !adding.is_finished(),
+        "the request did not wait for the Mac"
+    );
+    assert_eq!(
+        common::type_code(&l, HOST, &new.cred_id(), common::SHOWN),
+        204
+    );
+    answer.send(()).unwrap();
+    assert_eq!(adding.join().unwrap(), 204);
+    assert_eq!(keys.keys.lock().unwrap().len(), 2);
+}
+
 /// The code counts for the passkey the person's tab made, not for another posted on the same link (D154): a program
 /// that has the link and offers its own key first gets nothing from the code the person types.
 #[test]
