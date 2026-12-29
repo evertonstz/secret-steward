@@ -66,6 +66,9 @@ Request: `{"op": string, ...fields}`.
 | `checker_remove` | `name` | `checkers`. `jev` removes the key |
 | `log` | | `log`: the last commands, at most 200, each with its `outcome`: `ran`, `approved`, `refused`, `stopped` or `allowed_once`. Refused with `not_allowed` for a Claude Code session |
 | `lock_add`, `lock_remove` | `name, lock` | `secret`. This release has one lock, `mac` |
+| `page` | | `url`, `place`, `passkeys`: a new link to the localhost page, which starts if it does not run. The plugin opens it and never shows it |
+| `place` | `place: 'mac' \| 'page'` | `place`, `changed`. The page first needs a passkey; a question it cannot answer still goes to the Mac window |
+| `page_passkeys_remove` | | `removed`: false when there was none |
 
 **`protocol`** is in both answers, because `setup` can replace the helper while a session runs. A plugin that reads a higher number than its own asks for `/reload-plugins`, a lower one for `setup`, and starts nothing new with a secret until then. The number is compared at each `list`, not in `add` or `run`. `list` of a helper before 0.3.0 leaves it out: that is protocol 1.
 
@@ -74,6 +77,21 @@ Request: `{"op": string, ...fields}`.
 **`changed`** is in the answers of `edit`, `rule_kind`, `allow`, `checker_trust`, `lock_add` and `lock_remove`. False: it was like that already, and nobody was asked. An answer without it means true. `allow` without `only`, for a secret that works there already, is such a case; for all worktrees the request must name `repo`.
 
 **What a yes needs.** Nothing that a client sends says it. The core maps the effect of each question: a click where nothing gets less protected, a touch where a change opens, weakens or cannot be undone. `by` is only what the caller says; with `agent` the helper refuses a looser change with `not_allowed` before it asks.
+
+## The localhost page
+
+The page speaks HTTP on `127.0.0.1` and a port the helper picks, version 1 (`/v1/`, and `v: 1` in every message), with the types of `steward-wire`. Every `/v1/` request carries the link's key in `x-steward-token` (the event stream, which cannot send a header, in `?t=`). The key comes in the link after `#`, which a browser never sends. Host must be a loopback name with any port (a Rex forward comes on another one), Origin must be `http://<Host>`, and a link works only from the first origin that used it.
+
+| Path | Body | Answer |
+|---|---|---|
+| `GET /v1/events?t=` | | Server-sent events: `hello` with the open questions, then `asked` and `gone` |
+| `POST /v1/passkey/start` | | `challenge, rpId, userId`, to make a passkey |
+| `POST /v1/passkey` | `credId, publicKey, clientData` | 204 once the person typed the Mac's code here and allowed it with a touch at the Mac, else 403 |
+| `POST /v1/passkey/code` | `credId` of the passkey this tab made, and `code`: what the person typed from the Mac window while it asks. It counts for that passkey only | 204 |
+| `POST /v1/pair/start` | `tabKey`: the tab's P-256 public key, which never leaves the browser's memory | `challenge, rpId, credIds` |
+| `POST /v1/pair` | the passkey's `credId, authenticatorData, clientData, signature` | 204 once the tab is paired |
+| `GET /v1/pair/state` | | `paired, passkeys` |
+| `POST /v1/answers` | `id, yes`. A yes carries `sig`, the tab key's signature over `steward-yes/v1\0`, the request's hash and the JSON of its `picks` and `ticks`. A no may carry `words`, which count only with a `sig` over `steward-no/v1\0`, the hash and the words | `taken`, `unknown` or `tooWeak`. A yes from a tab that is not paired, or with a wrong signature, is `unknown` and counts as no; unsigned words are dropped and the no still counts |
 
 ## Running a command
 

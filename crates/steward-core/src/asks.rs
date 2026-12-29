@@ -616,6 +616,87 @@ pub fn add_checker(name: &str, path: &str) -> Question {
     }
 }
 
+// ---- the page ----
+
+/// A passkey that may pair the page's tabs (D149, D151). `made`: when the browser made it, in words. `code`: random, for
+/// the person to type into the page (D154): a program that offers a key of its own at the same moment cannot know it.
+pub fn add_page_passkey(made: &str, code: &str, count: usize) -> Question {
+    Question {
+        note: "Type the code into the page you opened with /secret page, then add it here"
+            .to_owned(),
+        facts: vec![
+            Fact::new("Type on the page", code),
+            Fact::new("Made", made),
+            Fact::new(
+                "After",
+                "a page tab paired with this passkey may answer questions a click can answer, also from your phone",
+            ),
+            Fact::new(
+                "Now",
+                match count {
+                    0 => "no passkey may pair the page".to_owned(),
+                    1 => "1 passkey may pair the page".to_owned(),
+                    n => format!("{n} passkeys may pair the page"),
+                },
+            ),
+        ],
+        ..blank(
+            Kind::Other,
+            Effect::Weakens,
+            "Let a passkey answer questions on the page?".to_owned(),
+            "Don't add it",
+            "Add the passkey",
+        )
+    }
+}
+
+pub fn remove_page_passkeys(count: usize) -> Question {
+    Question {
+        facts: vec![
+            Fact::new("Now", format!("{count} passkey(s) may pair the page")),
+            Fact::new(
+                "After",
+                "no tab can be paired until a passkey is added again",
+            ),
+        ],
+        ..blank(
+            Kind::Other,
+            Effect::Harmless,
+            "Remove the page's passkeys?".to_owned(),
+            "Keep them",
+            "Remove them",
+        )
+    }
+}
+
+/// Where questions are asked first (D148). The page is a new way to answer, so it takes a touch; back to the Mac window
+/// a click is enough.
+pub fn choose_place(to_page: bool) -> Question {
+    let (title, now, after, no, yes, effect) = if to_page {
+        (
+            "Ask on the page first?",
+            "questions are asked in this Mac's window",
+            "questions a click can answer are asked on the page, in a tab paired with a passkey. The rest stay here",
+            "Keep asking here",
+            "Ask on the page",
+            Effect::Weakens,
+        )
+    } else {
+        (
+            "Ask in the Mac window again?",
+            "questions a click can answer are asked on the page",
+            "every question is asked in this Mac's window",
+            "Keep the page",
+            "Ask here",
+            Effect::Harmless,
+        )
+    };
+    Question {
+        facts: vec![Fact::new("Now", now), Fact::new("After", after)],
+        ..blank(Kind::Other, effect, title.to_owned(), no, yes)
+    }
+}
+
 pub fn remove_checker(name: &str) -> Question {
     Question {
         facts: vec![
@@ -788,6 +869,13 @@ pub fn examples() -> Vec<(&'static str, Question)> {
         ("jev key", jev_key(false)),
         ("another jev key", jev_key(true)),
         ("read the log", read_log(200)),
+        (
+            "add a page passkey",
+            add_page_passkey("today at 14:02, in Safari on this Mac", "3F9A-07C2", 0),
+        ),
+        ("remove the page passkeys", remove_page_passkeys(2)),
+        ("ask on the page", choose_place(true)),
+        ("ask in the Mac window", choose_place(false)),
     ];
     let changes: [(&str, Meta, bool); 11] = [
         (
@@ -894,6 +982,8 @@ pub(crate) mod tests {
             "block instead of ask",
             "add an ask rule",
             "add a block rule",
+            "remove the page passkeys",
+            "ask in the Mac window",
         ];
         for (name, q) in examples() {
             let wanted = if clicks.contains(&name) {

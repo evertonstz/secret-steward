@@ -1,0 +1,19 @@
+.pair-panel {
+  container-type: inline-size;
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  border: 2px solid var(--warn);
+  background: var(--warn-bg);
+}
+.pair-panel--paired { border: 1px solid var(--line); background: var(--surface); }
+.pair-panel__title { margin: 0; font-size: var(--step--1); color: var(--ink-muted); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.pair-panel__text { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.pair-panel__problem { margin: 0; color: var(--bad); overflow-wrap: anywhere; }
+.pair-panel > .button { inline-size: 100%; }
+@container (inline-size > 34rem) {
+  .pair-panel > .button { inline-size: auto; }
+}
+.pair-panel__code { margin: 0; font-family: var(--mono); font-size: var(--step-1); font-weight: 700; letter-spacing: .08em; }

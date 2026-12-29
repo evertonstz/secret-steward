@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>secret-steward</title>
+  
+<script type="module">
+import init, * as bindings from '/steward-web-ui.js';
+
+window.wasmBindings = bindings;
+
+let wasm;
+try {
+
+    wasm = await init({ module_or_path: '/steward-web-ui_bg.wasm' });
+} catch (error) {
+    dispatchEvent(new CustomEvent("TrunkApplicationStartupFailed", {detail: {error}}));
+    throw error;
+}
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+  <link rel="stylesheet" href="/tokens.css" integrity="sha384-pbqRb/evQG6kUq2H3y8BmDXtEpDP1bN8ZPykiH+9hR4820bed8W7FPHULMm/8t3C"/>
+  <link rel="stylesheet" href="/base.css" integrity="sha384-TJ4QmzT5FcxQZm6vEXIPoNeZEFzq/Pd1jfAMmXAM9yN0wfN2oG24XXhX9/q1yZOB"/>
+  <link rel="stylesheet" href="/questions.css" integrity="sha384-g/6fTTHLa08sHtVm0JtDsnG/rc8hz/kHCxpZ58/py2kcwj6cztMzYvarkS3HGdT5"/>
+  <link rel="stylesheet" href="/question_card.css" integrity="sha384-/LSuODCcOL89ZKUQliu3rWMm1WlZXaHZxy7X1HE+fQvzJD8243q/eVgOMXb0DqAK"/>
+  <link rel="stylesheet" href="/sheet_view.css" integrity="sha384-6OZzQI5bI8tMMXT/HqQbahCSjzwzDeJMtVPo6yFLz8JmdlEKVA77gFGreO8ko381"/>
+  <link rel="stylesheet" href="/facts_list.css" integrity="sha384-qIhjcEXCoH38K19IKySq/OndmqAgjr+333oPCmBbK6e9pI1zIp4E2vGoGhahlZir"/>
+  <link rel="stylesheet" href="/parts_view.css" integrity="sha384-6nq7EVZXV6YaLGkbyxIHAUmxRO5LBidafB9ohBrrCJqOLfy4DcO4nKwA2sHrkG4F"/>
+  <link rel="stylesheet" href="/answer_buttons.css" integrity="sha384-JI+xFNGWsneHnRP/2URfursnBcXDNqOuGOLwJNHJDDHFGqawfFM8JN3CPv+gyOFf"/>
+  <link rel="stylesheet" href="/pair_panel.css" integrity="sha384-MstmJet4AspiNC5Ga73JvXIxQ17KZduQER02H6glHS1a1R5qbT6FbAJgdcqO+CLI"/>
+  <link rel="stylesheet" href="/button.css" integrity="sha384-tircz9kd769ijtFz1HM7YSQZumvLyRrKIyLWYzQaYk1qf4V+TrYYjz254UtPZ8Dm"/>
+<link rel="modulepreload" href="/steward-web-ui.js" crossorigin="anonymous" integrity="sha384-/ajJuZ2QmfedeJanyp0n1Z2adGMU6H5QWq3ylH+WBkkWvPcu3zWnzmz9aZsPiAnE"><link rel="preload" href="/steward-web-ui_bg.wasm" crossorigin="anonymous" integrity="sha384-c8wPy103jlnIedM4QbDGPzLMNzJ24dIanfsXZ9McTzTcd1LmUsjdO+L7WnrT4a69" as="fetch" type="application/wasm"></head>
+<body></body>
+</html>

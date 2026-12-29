@@ -28,6 +28,7 @@ use zeroize::Zeroizing;
 use crate::{
     host::{Host, Peer},
     looking::{Looking, fingerprint},
+    page::ServicePasskeys,
     update,
     wire::{self, Allowed, Body, Call, Line, PROTOCOL, RunMessage},
     workspace,
@@ -55,6 +56,7 @@ pub fn private_dir(dir: &Path) -> std::io::Result<()> {
 struct Agent {
     host: Arc<dyn Host>,
     service: Arc<Service>,
+    page: Option<Arc<steward_web::WebPlace>>,
     looking: Looking,
     busy: AtomicUsize,
     last: Mutex<Instant>,
@@ -103,10 +105,18 @@ pub fn run(host: &Arc<dyn Host>) -> std::io::Result<()> {
     forget_old_folders(&dir);
     let listener = UnixListener::bind(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    let service = Arc::new(Service::new(host.ports()));
+    let passkeys = Arc::new(ServicePasskeys::default());
+    let page = host.page(passkeys.clone());
+    let mut ports = host.ports();
+    ports.page = page
+        .clone()
+        .map(|p| p as Arc<dyn steward_core::plug::Approver>);
+    let service = Arc::new(Service::new(ports));
+    passkeys.join(&service);
     let agent = Arc::new(Agent {
         host: Arc::clone(host),
         service,
+        page,
         looking: Looking::default(),
         busy: AtomicUsize::new(0),
         last: Mutex::new(Instant::now()),
@@ -400,6 +410,31 @@ impl Agent {
             Call::Log => json!({ "log": s.read_log(peer.session)? }),
             Call::LockAdd { name, lock } => edited(s.set_lock(&name, &lock, true)?),
             Call::LockRemove { name, lock } => edited(s.set_lock(&name, &lock, false)?),
+            Call::Page => {
+                let page = self
+                    .page
+                    .as_ref()
+                    .ok_or_else(|| Fail::invalid("This helper has no page."))?;
+                let link = page.open().map_err(|e| {
+                    Fail::new(
+                        Code::Unavailable,
+                        format!("The page could not start: {e:?}."),
+                    )
+                })?;
+                let settings = s.page_settings()?;
+                json!({ "url": link.url(), "place": settings.place, "passkeys": settings.passkeys.len() })
+            }
+            Call::Place { place } => {
+                let changed = s.choose_place(place)?;
+                json!({ "place": s.page_settings()?.place, "changed": changed })
+            }
+            Call::PagePasskeysRemove => {
+                let removed = s.remove_page_passkeys()?;
+                if let Some(page) = &self.page {
+                    page.passkeys_changed();
+                }
+                json!({ "removed": removed })
+            }
         })
     }
 }

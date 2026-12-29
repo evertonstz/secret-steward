@@ -214,9 +214,41 @@ impl Checkers {
     }
 }
 
-/// The highest one this program reads. A store without checkers keeps the lower number, so that 0.4.0 still opens it.
-pub const STORE_VERSION: u32 = 2;
+/// The highest one this program reads. A store keeps the lowest number that holds what it has, so that an older helper
+/// still opens a store it understands and refuses one it would change without a word.
+pub const STORE_VERSION: u32 = 3;
+pub const STORE_VERSION_BEFORE_PAGE: u32 = 2;
 pub const STORE_VERSION_BEFORE_CHECKERS: u32 = 1;
+
+/// Where questions are asked first (D148). The person chooses; the core never guesses. A question that needs more than
+/// the chosen place can give still goes to one that can.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    #[default]
+    Mac,
+    Page,
+}
+
+/// A passkey that may pair a page's tab (D149, D151). Only its public key is kept: it is given once, when it is made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PagePasskey {
+    /// The credential id, base64url.
+    pub id: String,
+    /// SubjectPublicKeyInfo, base64url.
+    pub public_key: String,
+    pub added: u64,
+}
+
+/// The page's settings: which place asks first, and the passkeys that may pair its tabs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageSettings {
+    #[serde(default)]
+    pub place: Place,
+    #[serde(default)]
+    pub passkeys: Vec<PagePasskey>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Data {
@@ -227,6 +259,14 @@ pub struct Data {
     pub checkers: Checkers,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_key: Option<Key>,
+    #[serde(default, skip_serializing_if = "PageSettings::is_unset")]
+    pub page: PageSettings,
+}
+
+impl PageSettings {
+    pub fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Default for Data {
@@ -237,6 +277,7 @@ impl Default for Data {
             grants: Vec::new(),
             checkers: Checkers::default(),
             log_key: None,
+            page: PageSettings::default(),
         }
     }
 }

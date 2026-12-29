@@ -9,7 +9,8 @@ use steward_core::{
     asks,
     check::Verdict,
     model::{
-        Entry, Grant, GrantKind, Level, OutsideChecker, Rule, RuleKind, Session, Who, Workspace,
+        Entry, Grant, GrantKind, Level, OutsideChecker, PagePasskey, Place, Rule, RuleKind,
+        Session, Who, Workspace,
     },
     plug::{Answer, Approver, DeviceId, Lock, Proof, Transport, TransportError},
     question::{Needs, Part, Question},
@@ -219,7 +220,7 @@ fn at(root: &str) -> Workspace {
 
 /// Everything that needs a yes. A new operation that asks the person belongs here: a test compares the list with every
 /// question there is. Not those that take a value: one is typed on this Mac only.
-const ACTS: [Act; 22] = [
+const ACTS: [Act; 26] = [
     ("run", |s| {
         s.run(&run(&[NAME], "true"), Some(SESSION), clear, |_| None)
             .map(drop)
@@ -325,9 +326,21 @@ const ACTS: [Act; 22] = [
     }),
     ("remove a checker", |s| s.remove_checker("mine")),
     ("read the log", |s| s.read_log(None).map(drop)),
+    ("add a page passkey", |s| {
+        s.add_page_passkey("another-made-up-id", "AQID", "today", &|_| true)
+    }),
+    ("remove the page passkeys", |s| {
+        s.remove_page_passkeys().map(drop)
+    }),
+    ("ask on the page", |s| s.choose_place(Place::Page).map(drop)),
+    ("ask in the Mac window", |s| {
+        s.choose_place(Place::Mac).map(drop)
+    }),
 ];
 /// Those of [`ACTS`] where a click is enough.
-const CLICKS: [&str; 5] = [
+const CLICKS: [&str; 7] = [
+    "remove the page passkeys",
+    "ask in the Mac window",
     "describe",
     "add a rule for Claude",
     "block instead of ask",
@@ -358,6 +371,14 @@ fn fill(service: &Service, store: &MemoryStore, what: &str) {
             path: "/opt/mine".into(),
             trusted: None,
         });
+        data.page.passkeys.push(PagePasskey {
+            id: "made-up-id".into(),
+            public_key: "made-up-public-key".into(),
+            added: 0,
+        });
+        if what == "ask in the Mac window" {
+            data.page.place = Place::Page;
+        }
         data.grants.push(Grant {
             name: NAME.into(),
             key: "/granted".into(),

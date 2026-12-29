@@ -16,7 +16,7 @@ use crate::{
     log::{LogEntry, Outcome},
     model::{
         Checkers, Data, Entry, Grant, GrantKind, Key, Level, Meta, Rule, RuleKind, STORE_VERSION,
-        STORE_VERSION_BEFORE_CHECKERS, Session, View, Who, Workspace,
+        STORE_VERSION_BEFORE_CHECKERS, STORE_VERSION_BEFORE_PAGE, Session, View, Who, Workspace,
     },
     open::OpenValues,
     plain::{self, PlainCall},
@@ -28,6 +28,8 @@ use crate::{
 };
 
 mod extras;
+mod page;
+pub use page::PAGE_PASSKEYS_MAX;
 
 /// How a Claude Code session is named in a request.
 const CLAUDE: &str = "Claude Code session ";
@@ -43,6 +45,8 @@ pub struct Ports {
     pub log: Arc<dyn LogFile>,
     /// Where the person can be asked, the preferred one first (D81).
     pub places: Vec<Arc<dyn Approver>>,
+    /// The localhost page, asked first when the person chose it (D148). None: this helper has no page.
+    pub page: Option<Arc<dyn Approver>>,
     /// The first one protects new secrets.
     pub locks: Vec<Arc<dyn Lock>>,
 }
@@ -232,11 +236,13 @@ impl Service {
         let mut state = lock(&self.state);
         let mut data = self.loaded(&mut state)?.clone();
         let out = change(&mut data)?;
-        // A version from before the checkers would drop them without a word. It refuses a higher number instead.
-        data.version = if data.checkers == Checkers::default() {
-            STORE_VERSION_BEFORE_CHECKERS
-        } else {
+        // An older version would drop what it does not know without a word. It refuses a higher number instead.
+        data.version = if !data.page.is_unset() {
             STORE_VERSION
+        } else if data.checkers != Checkers::default() {
+            STORE_VERSION_BEFORE_PAGE
+        } else {
+            STORE_VERSION_BEFORE_CHECKERS
         };
         self.ports
             .store
@@ -253,10 +259,19 @@ impl Service {
     /// Asks the person, at the first place that can give the yes this question needs (D81). The caller holds `asking`.
     fn ask(&self, question: Question) -> Result<(Request, Given, Filled), Fail> {
         let needs = question.needs();
-        let place = self
-            .ports
-            .places
+        let settings = self.data()?.page;
+        // The page, when the person chose it and a passkey may pair its tabs. A value is typed at this Mac only.
+        let takes_a_value = question
+            .parts
             .iter()
+            .any(|p| matches!(p, crate::question::Part::Value { .. }));
+        let page = self.ports.page.iter().filter(|_| {
+            settings.place == crate::model::Place::Page
+                && !settings.passkeys.is_empty()
+                && !takes_a_value
+        });
+        let place = page
+            .chain(self.ports.places.iter())
             .find(|p| p.strongest() >= needs)
             .ok_or_else(|| {
                 Fail::new(

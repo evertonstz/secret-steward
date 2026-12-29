@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use steward_core::{
     Fail,
-    model::{GrantKind, Level, RuleKind, Who, Workspace},
+    model::{GrantKind, Level, Place, RuleKind, Who, Workspace},
 };
 
 pub const PROTOCOL: u32 = 2;
@@ -133,6 +133,15 @@ pub enum Call {
         name: String,
         lock: String,
     },
+    /// Opens the localhost page: a new link, for the plugin to open where the person is (D144). The link alone answers
+    /// nothing: a yes counts only from a tab paired with a passkey (D151).
+    Page,
+    /// Where questions are asked first (D148).
+    Place {
+        place: Place,
+    },
+    /// Removes every passkey that may pair the page.
+    PagePasskeysRemove,
 }
 
 /// A command to run, from `secret-steward run`.

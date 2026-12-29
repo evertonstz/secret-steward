@@ -1,0 +1,38 @@
+/* The only file with colours, spacing and type steps (rules 11 and 12). Fluid: they grow with the space. */
+:root {
+  color-scheme: light dark;
+  --bg: #f5f3ee; --surface: #fffdf9; --ink: #1c1a16; --ink-muted: #5c564b; --line: #d8d1c3;
+  --accent: #a8401b; --on-accent: #fffdf9; --code-bg: #efe9dd;
+  --ok: #2f7a3f; --warn: #8a5a00; --warn-bg: #f6e8c6; --bad: #9b1c1c; --bad-bg: #f8dddd; --note-bg: #ece7dc;
+  --shadow: 0 1px 0 #e6dfcf, 0 10px 30px -20px #5c564b66;
+  --ink-faint: #8f877a;
+  /* Command colours: the Mac window's hues, darkened to read on a light ground. */
+  --paint-program: #1f5fae; --paint-flag: #6b3fb5; --paint-text: #2d7a24; --paint-variable: #11747a;
+  --paint-operator: #b3261e; --paint-comment: #5e5a52; --paint-secret: #9a6200;
+
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --step--1: clamp(.82rem, .78rem + .2vw, .9rem);
+  --step-0: clamp(.95rem, .9rem + .25vw, 1.06rem);
+  --step-1: clamp(1.1rem, 1rem + .6vw, 1.4rem);
+  --space-1: clamp(.25rem, .2rem + .2vw, .35rem);
+  --space-2: clamp(.45rem, .4rem + .3vw, .65rem);
+  --space-3: clamp(.65rem, .55rem + .45vw, .95rem);
+  --space-4: clamp(.9rem, .75rem + .7vw, 1.4rem);
+  --space-5: clamp(1.2rem, 1rem + 1vw, 2rem);
+  --gutter: clamp(.75rem, 4vw, 2rem);
+  --radius: .5rem; --radius-lg: .85rem;
+  --touch: 2.75rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14130f; --surface: #1d1b16; --ink: #eee7d8; --ink-muted: #b0a791; --line: #39342a;
+    --accent: #ee8a5c; --on-accent: #1a120d; --code-bg: #25211a;
+    --ok: #8fd19b; --warn: #f0c060; --warn-bg: #3a2e12; --bad: #ff9c9c; --bad-bg: #3d1a1a; --note-bg: #26231c;
+    --shadow: 0 0 0 1px #2b271e;
+    --ink-faint: #7a725f;
+    /* The Mac window's own colours: bright on a dark ground. */
+    --paint-program: #78bfff; --paint-flag: #ccadff; --paint-text: #9edb8f; --paint-variable: #8cdbdb;
+    --paint-operator: #ff8c85; --paint-comment: #c7c7c7; --paint-secret: #ffcc4d;
+  }
+}

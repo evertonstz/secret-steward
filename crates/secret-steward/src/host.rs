@@ -1,4 +1,4 @@
-use std::{fmt::Debug, os::unix::net::UnixStream, path::PathBuf, process::Command};
+use std::{fmt::Debug, os::unix::net::UnixStream, path::PathBuf, process::Command, sync::Arc};
 
 use steward_check::{
     files::Planned,
@@ -19,6 +19,11 @@ pub struct Peer {
 /// What the program needs from the machine. One real (`mac.rs`), one fake for tests (`examples/fake-steward.rs`).
 pub trait Host: Send + Sync + Debug + 'static {
     fn ports(&self) -> Ports;
+    /// The localhost page, if this helper has one. It reaches the store's passkeys through `passkeys`.
+    fn page(&self, passkeys: Arc<dyn steward_web::Passkeys>) -> Option<Arc<steward_web::WebPlace>> {
+        let _ = passkeys;
+        None
+    }
     /// `None`: the other side is not this program, so nothing is sent or answered.
     fn peer(&self, socket: &UnixStream) -> Option<Peer>;
     fn is_alive(&self, session: Session) -> bool;

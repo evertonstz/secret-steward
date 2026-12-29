@@ -307,6 +307,7 @@ pub fn ports(clock: &Arc<FakeClock>, approver: Arc<dyn Approver>) -> (Ports, Arc
         random: Arc::new(FakeRandom::default()),
         store: store.clone(),
         log: Arc::new(MemoryLog::default()),
+        page: Some(approver.clone()),
         places: vec![approver],
         locks: vec![
             Arc::new(FakeLock::new("mac")),

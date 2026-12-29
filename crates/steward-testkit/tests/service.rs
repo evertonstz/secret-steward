@@ -699,6 +699,7 @@ fn an_old_text_with_a_hidden_character_stays_and_a_new_one_is_refused() {
             store: w.store.clone(),
             log: Arc::new(MemoryLog::default()),
             places: vec![w.approver.clone()],
+            page: None,
             locks: vec![Arc::new(FakeLock::new("mac"))],
         }),
         ..w
@@ -1193,6 +1194,7 @@ fn a_question_goes_to_a_place_that_can_answer_it() {
         store: w.store.clone(),
         log: Arc::new(MemoryLog::default()),
         places: vec![page.clone(), w.approver.clone()],
+        page: None,
         locks: vec![Arc::new(FakeLock::new("mac"))],
     });
     let _ = new_value(&service, Who::Agent);
@@ -1241,4 +1243,155 @@ fn a_limit_set_while_a_command_waits_stops_it() {
         assert!(run.is_err(), "{what}");
     }
     assert!(go(&World::with(Level::Open), None).is_ok());
+}
+
+/// The page (D148, D149, D151): asked only when the person chose it, which needs a passkey added with a touch.
+mod page {
+    use super::*;
+    use steward_core::model::{Place, STORE_VERSION};
+
+    const ID: &str = "made-up-credential-id_1";
+    const KEY: &str = "AQIDBA";
+
+    fn with_page() -> (World, Service, Arc<steward_testkit::fakes::FakeApprover>) {
+        let page = Arc::new(steward_testkit::fakes::FakeApprover {
+            strongest: Needs::Click,
+            ..Default::default()
+        });
+        let w = World::with(Level::Open);
+        let service = Service::new(Ports {
+            clock: w.clock.clone(),
+            random: Arc::new(FakeRandom::default()),
+            store: w.store.clone(),
+            log: Arc::new(MemoryLog::default()),
+            places: vec![w.approver.clone()],
+            page: Some(page.clone()),
+            locks: vec![Arc::new(FakeLock::new("mac"))],
+        });
+        (w, service, page)
+    }
+
+    #[test]
+    fn the_page_is_not_asked_until_the_person_chooses_it() {
+        let (w, service, page) = with_page();
+        w.approver.then([Yes]);
+        let _ = new_value(&service, Who::Agent);
+        assert_eq!((page.asked(), w.approver.asked()), (0, 1));
+    }
+
+    #[test]
+    fn choosing_the_page_needs_a_passkey_first_and_asks_nobody_without_one() {
+        let (w, service, page) = with_page();
+        let refused = service.choose_place(Place::Page).unwrap_err();
+        assert_eq!(refused.code, Code::Invalid, "{}", refused.message);
+        assert_eq!((page.asked(), w.approver.asked()), (0, 0));
+        assert_eq!(service.page_settings().unwrap().place, Place::Mac);
+    }
+
+    #[test]
+    fn a_passkey_is_added_only_with_a_touch_at_the_mac() {
+        let (w, service, page) = with_page();
+        w.approver.then([No]);
+        assert!(
+            service
+                .add_page_passkey(ID, KEY, "today", &|_| true)
+                .is_err()
+        );
+        assert_eq!(service.page_settings().unwrap().passkeys, vec![]);
+        w.approver.then([Click]);
+        assert!(
+            service
+                .add_page_passkey(ID, KEY, "today", &|_| true)
+                .is_err(),
+            "a click is not a touch"
+        );
+        assert_eq!(service.page_settings().unwrap().passkeys, vec![]);
+        w.approver.then([Yes]);
+        service
+            .add_page_passkey(ID, KEY, "today", &|_| true)
+            .unwrap();
+        let keys = service.page_settings().unwrap().passkeys;
+        assert_eq!(
+            (keys.len(), keys[0].id.as_str(), keys[0].public_key.as_str()),
+            (1, ID, KEY)
+        );
+        assert_eq!(page.asked(), 0, "the page never approves its own passkey");
+        w.approver.then([Yes]);
+        assert!(
+            service
+                .add_page_passkey(ID, KEY, "today", &|_| true)
+                .is_err(),
+            "the same passkey twice"
+        );
+        assert!(
+            service
+                .add_page_passkey("not base64url!", KEY, "today", &|_| true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn once_chosen_a_click_question_goes_to_the_page_and_a_touch_one_to_the_mac() {
+        let (w, service, page) = with_page();
+        w.approver.then([Yes, Yes]);
+        service
+            .add_page_passkey(ID, KEY, "today", &|_| true)
+            .unwrap();
+        assert!(service.choose_place(Place::Page).unwrap());
+        assert_eq!(w.store.data.lock().unwrap().version, STORE_VERSION);
+        // A new value needs a click with this level, but it is typed at this Mac: the Mac window.
+        let before = w.approver.asked();
+        w.approver.then([Yes]);
+        let _ = new_value(&service, Who::Agent);
+        assert_eq!((page.asked(), w.approver.asked()), (0, before + 1));
+        // A new description needs a click and takes no value: the page.
+        page.then([Yes]);
+        let edit = Edit {
+            description: Some("another".into()),
+            ..Edit::default()
+        };
+        let _ = service.edit(DB, Who::Agent, edit);
+        assert_eq!(page.asked(), 1);
+        // Removing the secret needs a touch: the Mac.
+        let asked = w.approver.asked();
+        w.approver.then([Yes]);
+        let _ = service.remove(DB, Who::Person);
+        assert_eq!((page.asked(), w.approver.asked()), (1, asked + 1));
+        // Back to the Mac window is a click, asked at the page as the chosen place.
+        page.then([Yes]);
+        assert!(service.choose_place(Place::Mac).unwrap());
+        assert_eq!(service.page_settings().unwrap().place, Place::Mac);
+    }
+
+    /// The code the Mac shows must come back from the page (D154): a key offered by a program that did not see it is
+    /// refused, also after the person's touch.
+    #[test]
+    fn a_passkey_whose_page_did_not_type_the_macs_code_is_not_added() {
+        let (w, service, _) = with_page();
+        w.approver.then([Yes]);
+        let shown = std::sync::Mutex::new(String::new());
+        let refused = service
+            .add_page_passkey(ID, KEY, "today", &|code| {
+                code.clone_into(&mut shown.lock().unwrap());
+                false
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, Code::Declined, "{}", refused.message);
+        assert_eq!(service.page_settings().unwrap().passkeys, vec![]);
+        let code = shown.lock().unwrap().clone();
+        assert_eq!(code.len(), 9, "{code}");
+        let seen = w.approver.seen.lock().unwrap();
+        assert!(
+            seen.last().unwrap().contains(&code),
+            "the question shows the code"
+        );
+    }
+
+    #[test]
+    fn a_store_without_page_settings_keeps_a_number_older_helpers_read() {
+        let (w, service, _) = with_page();
+        w.approver.then([Yes]);
+        let _ = new_value(&service, Who::Agent);
+        assert!(w.store.data.lock().unwrap().version < STORE_VERSION);
+    }
 }

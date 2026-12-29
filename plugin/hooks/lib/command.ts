@@ -15,6 +15,9 @@ type Parsed =
   | { kind: 'edit'; name: string; description: string }
   | { kind: 'set'; name: string }
   | { kind: 'window' }
+  | { kind: 'page' }
+  | { kind: 'page-forget' }
+  | { kind: 'place'; place: 'mac' | 'page' | undefined }
   | { kind: 'log' }
   | { kind: 'checkers' }
   | { kind: 'checker-key' }
@@ -83,6 +86,14 @@ export const COMMANDS: { group: string; commands: Command[] }[] = [
     commands: [
       { usage: '/secret grant <NAME> [repo]', does: 'allow it in this folder, or in all worktrees of this repo' },
       { usage: '/secret revoke <NAME>', does: 'stop allowing it in this folder' },
+    ],
+  },
+  {
+    group: 'Answer from a browser or your phone',
+    commands: [
+      { usage: '/secret page', does: 'open the page where questions can be answered, here or on the device Rex shows this terminal on' },
+      { usage: '/secret place mac|page', does: 'where questions are asked first; the page answers only what a click may' },
+      { usage: '/secret page forget', does: 'remove the passkeys that may pair the page' },
     ],
   },
   { group: 'After a refusal', commands: [{ usage: '/secret allow-refused', does: 'let the last refused command run one time, unchanged, within 10 minutes; the rule stays' }] },
@@ -226,6 +237,15 @@ export function parseCommand(args: string): Parsed {
       return { kind: 'checkers' }
     case 'checker':
       return parseChecker(rest)
+    case 'page':
+      if (rest.length === 0) return { kind: 'page' }
+      if (rest.length === 1 && rest[0] === 'forget') return { kind: 'page-forget' }
+      return { kind: 'error', error: 'usage: /secret page, or /secret page forget' }
+    case 'place': {
+      const [where, ...more] = rest
+      if (more.length > 0 || (where !== undefined && where !== 'mac' && where !== 'page')) return { kind: 'error', error: 'usage: /secret place mac|page' }
+      return { kind: 'place', place: where }
+    }
     case '':
       return { kind: 'window' }
     default:

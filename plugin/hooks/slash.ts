@@ -35,6 +35,25 @@ function goOn($: $, note: string): void {
 export let lastAnswer: string | undefined
 const ONLY_PERSON = 'secret-steward: only the person can do this, by typing the command in the prompt. Claude cannot change, loosen or allow around a rule.'
 
+/**
+ * Opens the page where the person is (D144): through Rex, which forwards the port to the device that shows this terminal,
+ * or in this Mac's browser. The link is never printed: whoever holds it can see the questions, though only a tab paired
+ * with a passkey can answer yes (D151).
+ */
+async function openPage($: $, url: string): Promise<string> {
+  const inRex = (await $.env.get('REX_BLOCK')) !== undefined
+  const argv = inRex ? ['rex', 'open', url] : ['/usr/bin/open', url]
+  try {
+    const r = await $.process.run(argv, { timeoutMs: 40_000 })
+    if (r.exitCode === 0) return inRex ? 'The page is open on the device Rex shows this terminal on' : 'The page is open in your browser'
+  } catch {
+    // Said below, without the link.
+  }
+  return inRex ? 'Rex could not open the page: turn on Remote Control in the Rex app, then run /secret page again' : 'The page could not be opened in your browser'
+}
+
+const PAGE_NEXT = 'Pair the tab with your passkey there: one Face ID or Touch ID, then questions a click can answer are a tap. The first time, the page offers to add a passkey, and you approve that here with your finger or Mac password.'
+
 /** `fromPerson`: the person pressed Enter on the command (D24). */
 async function runSecretCommand($: $, args: string, fromPerson: boolean): Promise<string> {
   const cmd = parseCommand(args)
@@ -50,6 +69,29 @@ async function runSecretCommand($: $, args: string, fromPerson: boolean): Promis
       if (!fromPerson) return HELP
       const a = await call($, { op: 'window' })
       return a.ok ? 'Your secrets are open in a window.' : failureText(a, who)
+    }
+    case 'page': {
+      if (!fromPerson) return ONLY_PERSON
+      const a = await call($, { op: 'page' })
+      if (!a.ok) return failureText(a, who)
+      const url = typeof a['url'] === 'string' ? a['url'] : ''
+      if (!url.startsWith('http://localhost:')) return 'The helper gave no link to its page.'
+      const place = a['place'] === 'page' ? 'Questions a click can answer are asked there first.' : 'Questions are still asked in the Mac window first: /secret place page asks on the page first.'
+      return `${await openPage($, url)}. ${PAGE_NEXT} ${place}`
+    }
+    case 'page-forget': {
+      if (!fromPerson) return ONLY_PERSON
+      const r = await change($, { op: 'page_passkeys_remove' }, who)
+      if (!r.ok) return r.text
+      return r.answer['removed'] === true ? 'The page has no passkeys now: no tab can be paired until you add one again.' : 'The page had no passkeys: nothing changed.'
+    }
+    case 'place': {
+      if (!fromPerson) return ONLY_PERSON
+      if (cmd.place === undefined) return ['Where questions are asked first:', '  /secret place mac: every question in the Mac window', '  /secret place page: questions a click can answer on the page, in a tab paired with your passkey; the rest stay in the Mac window'].join('\n')
+      const r = await change($, { op: 'place', place: cmd.place }, who)
+      if (!r.ok) return r.text
+      const now = r.answer['place'] === 'page' ? 'on the page first' : 'in the Mac window'
+      return r.answer['changed'] === true ? `Questions are asked ${now} now.` : `Questions were asked ${now} already: nothing changed.`
     }
     case 'allow': {
       if (!fromPerson) return ONLY_PERSON

@@ -1,0 +1,12 @@
+# Fixed file names: the helper embeds each file by name (crates/steward-web/src/page.rs).
+# Trunk builds into this crate's target folder; `just page` copies the result to crates/steward-web/page.
+[build]
+target = "index.html"
+dist = "target/page"
+filehash = false
+release = true
+
+# Pinned: other versions write other bytes. wasm-bindgen's must match Cargo.lock.
+[tools]
+wasm_bindgen = "0.2.131"
+wasm_opt = "version_131"

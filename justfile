@@ -31,6 +31,7 @@ layers:
 
 deny:
     cargo deny check
+    cargo deny --manifest-path crates/steward-web-ui/Cargo.toml check
 
 # The plugin as Claude Code reads it, what it can reach, what nothing in it uses, and its hook tests. Not strict, a type
 # error is a warning.
@@ -66,6 +67,25 @@ formula-audit:
 
 # The gate. Nothing in it is skipped when a tool is missing: install what it names.
 ci: check-hooks lint test release-build deny plugin check-docs check-commits check-guard actionlint
+
+# The browser page (D143): built to WebAssembly by Trunk with the page's own pinned compiler
+# (crates/steward-web-ui/rust-toolchain.toml), then copied into crates/steward-web/page, which the helper embeds. Needs
+# rustup and trunk 0.22.3 on PATH; Homebrew's cargo has no WebAssembly target.
+page: page-rules
+    @command -v rustup >/dev/null || { echo "page: rustup is not on PATH; the page's compiler comes from crates/steward-web-ui/rust-toolchain.toml" >&2; exit 1; }
+    @[ "$(trunk --version 2>/dev/null)" = "trunk 0.22.3" ] || { echo "page: needs trunk 0.22.3 on PATH, found: $(trunk --version 2>&1 || true)" >&2; exit 1; }
+    cd crates/steward-web-ui && trunk build --release --locked
+    find crates/steward-web/page -mindepth 1 -delete
+    find crates/steward-web-ui/target/page -mindepth 1 -maxdepth 1 -type f ! -name '.trunk-lock' -exec cp {} crates/steward-web/page/ \;
+    @wasm=crates/steward-web/page/steward-web-ui_bg.wasm; echo "page: $(wc -c < "$wasm" | tr -d ' ') bytes of WebAssembly, $(gzip -9c "$wasm" | wc -c | tr -d ' ') gzipped"
+
+# The page's rules: layers, words, sizes, colours, nothing from outside.
+page-rules:
+    scripts/page-rules.sh
+
+# The page built again from source must be the page in git, byte for byte: what the helper embeds is what the source says.
+page-check: page
+    @changed="$(git status --porcelain --untracked-files=all -- crates/steward-web/page)"; if [ -n "$changed" ]; then echo "page-check: crates/steward-web/page differs from git after a build from source:" >&2; echo "$changed" >&2; git --no-pager diff --stat -- crates/steward-web/page >&2; exit 1; fi; echo "page-check: the built page is the one in git"
 
 # Opens the real window with a fake secret and a fake command. Needs a finger or the Mac password.
 try-window:

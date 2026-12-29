@@ -11,4 +11,5 @@ call tool.register
 call ui.log
 call ui.resolve
 call vcs.detect
+env read REX_BLOCK
 env read SECRET_STEWARD_CHECK

@@ -1,0 +1,56 @@
+.sheet-view { margin: 0; display: grid; gap: var(--space-1); min-inline-size: 0; }
+.sheet-view__detail { font-size: var(--step--1); color: var(--ink-muted); }
+.sheet-view__body {
+  overflow-y: auto;
+  overflow-x: hidden;
+  max-block-size: min(55dvh, 28rem);
+  padding-block: var(--space-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: var(--step--1);
+  line-height: 1.5;
+}
+.sheet-view__body:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sheet-view__lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: line;
+  /* The number column grows with the count: 62 lines take two digits, 1,000 take four. */
+  --digits: 3ch;
+}
+.sheet-view__line {
+  counter-increment: line;
+  display: grid;
+  grid-template-columns: var(--digits) minmax(0, 1fr);
+  column-gap: var(--space-3);
+  padding-inline: var(--space-2) var(--space-3);
+}
+.sheet-view__line::before {
+  content: counter(line);
+  text-align: end;
+  color: var(--ink-faint);
+  user-select: none;
+}
+.sheet-view__line code {
+  font: inherit;
+  /* Forced left to right: a Hebrew or Arabic letter must not turn a line around. */
+  direction: ltr;
+  unicode-bidi: bidi-override;
+  /* Long lines wrap under themselves, beside their number. Nothing scrolls sideways and nothing is cut. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}
+.sheet-view__hint { margin: 0; font-size: var(--step--1); color: var(--warn); }
+
+/* The helper's highlighter names the kind; the colour is this page's. Bright enough everywhere: a comment too. */
+.paint--program { color: var(--paint-program); font-weight: 700; }
+.paint--flag { color: var(--paint-flag); }
+.paint--text { color: var(--paint-text); }
+.paint--variable { color: var(--paint-variable); }
+.paint--operator { color: var(--paint-operator); }
+.paint--comment { color: var(--paint-comment); }
+.paint--secret { color: var(--paint-secret); font-weight: 700; }

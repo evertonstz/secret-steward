@@ -1,0 +1,20 @@
+.button {
+  font: inherit;
+  font-weight: 600;
+  padding-block: var(--space-2);
+  padding-inline: var(--space-4);
+  min-block-size: var(--touch);
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+.button:hover:not(:disabled) { border-color: var(--ink-muted); }
+.button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.button--strong { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.button:disabled { opacity: .45; cursor: not-allowed; }
+
+.status-line { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--ink-muted); font-size: var(--step--1); }
+.status-line__dot { inline-size: .6em; block-size: .6em; border-radius: 50%; background: var(--ok); }
+.status-line--warn .status-line__dot { background: var(--warn); }

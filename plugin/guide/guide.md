@@ -58,6 +58,13 @@ Claude checks through your own Claude Code, with nothing to set up. `/secret che
 
 A program of your own can check too: `/secret checker add <name> <path>`. It reads one command as JSON and answers with JSON. At first it can only make the window ask you. With `/secret checker trust <name>` it can also clear a command that the built-in checks are not sure about, until its file changes. It never clears one that they call risky.
 
+### Answer from a browser or my phone
+`/secret page` opens a page where questions can be answered. In a Rex terminal it opens on the device Rex shows the terminal on, your phone for one; else in this Mac's browser. The link is not shown, and the page asks nothing until its tab is paired.
+
+The first time, the page offers to add a passkey. The Mac window then shows a code: type it into the page, then add the passkey at the Mac with your finger or your Mac password. Only a page that got the code from you can add one, so type it only into the page `/secret page` opened. After that, each time you open the page, one Face ID or Touch ID with that passkey pairs the tab, and a question a click can answer is a tap there. A question that needs your touch, to open a protected secret for one, still comes to the Mac window.
+
+`/secret place page` asks on the page first; `/secret place mac` asks in the Mac window again. The page answers only what a click may. A Mac with nobody at its screen cannot add a passkey yet: that comes in a later release.
+
 ### See what ran
 Type `secret-steward log` in a terminal outside Claude Code, and touch. It prints the last 20 commands that used a secret, what was found and what you answered, and which ones you allowed after a refusal. A long command shows its first 6 lines; `secret-steward log --full` shows all that is kept of it, at most 2,000 characters, and `secret-steward log 200` all commands that are kept. At most 200 are kept, encrypted and with the values hidden. One value it cannot hide: that of a secret that stayed locked, as after a no, when somebody typed it straight into the command. No window and no chat shows it.
 
@@ -84,6 +91,9 @@ Your secrets and the log stay, so that you can install it again with the same pa
 | "the secret helper is missing, too old, not set up or not signed" | The program on the Mac does not answer | `secret-steward setup` in a terminal |
 | `/secret` is missing after setup | A company policy for Claude Code hides the setting that turns the plugin on | `/status` in Claude Code shows which policy counts; ask your administrator |
 | "this session runs an older secret-steward plugin" | The helper was updated after this session began | `/reload-plugins` |
+| "Rex could not open the page" | The Rex app does not take actions from this Mac | Turn on Remote Control in the Rex app's settings, then `/secret page` again |
+| The page says "Lost the helper" | The helper stopped after 10 minutes with nothing to do, so the link is gone | `/secret page` again, and pair the new tab |
+| On the page the yes stays off | The tab is not paired yet, or the question needs your touch | Pair it with your passkey; a touch question waits in the Mac window |
 
 A window closes by itself 1 minute after you last did something in it, and 9 minutes after it opened in any case. That is a no. When several questions wait, they come one after the other, and the window says how many are left.
 
@@ -152,6 +162,9 @@ What is checked leaves your Mac: it goes to Anthropic through your Claude Code, 
 | `/secret checker add <name> <path>` | Adds a program of yours as a checker |
 | `/secret checker trust <name>` | Lets it clear a command too, until its file changes |
 | `/secret checker rm <name>` | Removes it; `jev` removes the key |
+| `/secret page` | Opens the page where questions can be answered, here or on the device Rex shows this terminal on |
+| `/secret place mac\|page` | Where questions are asked first. With nothing after it: what each choice does |
+| `/secret page forget` | Removes the passkeys that may pair the page |
 
 Older names still work: `edit` is now `describe`, `set` is `value`, `run-once` and `allow` are `allow-refused`.
 
@@ -190,6 +203,10 @@ The first option changes nothing. Escape picks it.
 | Remove the checker? | "Keep the checker" · "Remove the checker" | A touch |
 | Use Jev with this key? | "Keep it as it is" · "Use this key" | A touch |
 | Show the log of commands? | "Don't show it" · "Show it" | A touch |
+| Let a passkey answer questions on the page? It shows a code to type into the page | "Don't add it" · "Add the passkey" | A touch |
+| Remove the page's passkeys? | "Keep them" · "Remove them" | A click |
+| Ask on the page first? | "Keep asking here" · "Ask on the page" | A touch |
+| Ask in the Mac window again? | "Keep the page" · "Ask here" | A click |
 | Add or remove a lock? No command does this yet | "Keep the locks as they are" · "Add the lock" · "Keep the lock" · "Remove the lock" | A touch |
 
 ### What Claude can do

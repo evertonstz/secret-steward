@@ -10,6 +10,7 @@
 - **A request is changed on the way.** The text that is shown is the text that runs. An answer is bound to its hash, works once and expires, and a lock has to open with it, also for a change. Characters that hide, reorder or imitate a blank are shown as `\u{..}`, and the window draws right-to-left letters from left to right.
 - **Another program clicks for the person.** Where a click is enough, only one from a mouse or trackpad counts: macOS says which events a program posted, and then the window asks for a touch. No key says yes.
 - **A touch meant for something else.** Touch ID turns on only after the whole card was in plain sight for a second, and turns off while another program's window lies over it or ours is not in front. A command that does not fit is read to its end first.
+- **A program that gets the page's link answers for the person.** Any program of the user, Claude's Bash among them, can ask the helper for a link to the localhost page. A link only shows questions and lets them be refused: a yes counts only from a tab paired with a passkey that was added with a touch at the Mac, and is signed by a key that only that tab holds, over the hash of that request (D149, D151). The page listens on `127.0.0.1` only, refuses a host name that is not a loopback one (DNS rebinding), refuses another origin, binds each link to the first origin that uses it, and serves a strict content policy with nothing from outside the helper.
 - **A program from before an update.** It carries the same signature, so each side of the socket also checks that the other runs from the same file, which only an administrator can write.
 
 ## What it does not protect against
@@ -44,6 +45,13 @@
 - **Letters that look alike.** A Cyrillic `е` is drawn as it is, in every window.
 - **The person's own command hooks.** Claude Code's `PreToolUse` hooks see the wrapped command, in which the original is one quoted argument. A hook that looks only at the start of a command does not match it. Permission rules are asked about the original.
 - **What the checks read leaves the Mac.** A command that uses a secret, its rules and the texts of the scripts and recipe files it runs (a Makefile may hold a token of its own, which goes along) go to Anthropic through the person's Claude Code, to TypeSafe where a key for it is set, and to an outside checker. Values the helper can open are masked first. While a secret is locked its scripts are not sent, but the command is: a value that Claude wrote into it by hand would go along.
+- **A page that looks like ours.** A passkey for `localhost` works from any port, so a program can serve a copy of the page on a port of its own and ask the person for Face ID there, or for the Mac's code when a passkey is added (D154). Whoever gives it either pairs that program's tab, which can then answer what a click may. Open the page only with `/secret page`, and type the Mac's code only into that one.
+- **A program that clicks for the person, on the page too.** Where a click is enough (D153), a program with the Accessibility permission can tap yes in a paired tab, as it can click in the Mac window. It cannot touch: a question that needs a touch never goes to the page.
+- **A program that drives the browser.** A script that controls the person's browser (its debugging port, AppleScript with JavaScript from Apple Events turned on) can press yes in a paired tab. Both need a setting the person turns on. It cannot pair a tab without the person's Face ID or Touch ID.
+- **The page's link in an argument list.** `/secret page` hands the link to `open` or `rex open`, where another program of the same user can read it with `ps` while they run. It can then watch the questions and say no; a passkey it offers on that link does not count for the code the person types, which is tied to the passkey their own tab made (D154).
+- **The `rex` program.** It lives in the user's own Application Support folder, so another program of the user can replace it and see the page's link when `/secret page` opens it. A link alone only shows questions and says no.
+- **The device a page is answered on.** Through a Rex forward the question is shown and answered on another device, through Rex's connection and the Rex app there (D144). Whoever unlocks that device and its passkey can answer what a click may answer.
+- **A headless Mac.** Adding the page's passkey needs a touch at the Mac in this release, and touch questions still go to the Mac window. A Mac with nobody at its screen can use the page only after a passkey was added in person (D150).
 - **A window that lies, or a person who does not read.** Tests cannot check either.
 
 ## Who each plug trusts
@@ -52,4 +60,5 @@
 | Mac window (approver) | macOS LocalAuthentication, this program's signature |
 | Enclave lock (lock) | The Secure Enclave of this Mac |
 | Checker | Nothing, until the person trusts an outside one by its fingerprint. The built-in ones can clear a command; `claude` must be signed by Anthropic |
+| Localhost page (approver) | The person's browser and the device it runs on, the passkey added with a touch at the Mac, WebCrypto keeping a tab's key in memory, and Rex where the page is opened through it. Gives no more than a click |
 | Transport | None ships in this release. Whatever is added is never trusted: it can lose a request, never approve one |

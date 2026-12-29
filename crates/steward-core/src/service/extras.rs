@@ -34,7 +34,10 @@ impl Service {
     }
 
     /// A touch for something that is about no secret: any lock of this Mac proves it.
-    fn confirm_other(&self, question: Question) -> Result<crate::question::Filled, Fail> {
+    pub(super) fn confirm_other(
+        &self,
+        question: Question,
+    ) -> Result<crate::question::Filled, Fail> {
         let _one = self.turn();
         let (_, approval, filled) = self.ask_touch(question)?;
         self.prove_with_any("", approval)?;

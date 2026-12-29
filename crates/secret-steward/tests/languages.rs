@@ -105,6 +105,7 @@ fn sample(kind: &str) -> Value {
         "Level" => json!("always"),
         "Rule['kind']" => json!("block"),
         "Grant['kind']" => json!("repo"),
+        "'mac' | 'page'" => json!("page"),
         "Workspace" => {
             let types = file("plugin/hooks/lib/registry.ts");
             sample(between(&types, "export type Workspace = ", "\n"))

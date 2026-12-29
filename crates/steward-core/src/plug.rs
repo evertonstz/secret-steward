@@ -13,8 +13,9 @@ use crate::{
 /// What stands behind a yes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Proof {
-    /// The person clicked in a window of this very program. Nothing that came over a transport may say this: whoever
-    /// carries a message could have made it up.
+    /// The person clicked in a place this very program checked: a window of its own, or a page tab whose signature over
+    /// this request and its choices the page verified with a key that a passkey paired (D151). Nothing a transport
+    /// carries may say this by itself: whoever carries a message could have made it up.
     Click,
     /// What the lock of this name opens with.
     Lock { lock: String, proof: Vec<u8> },

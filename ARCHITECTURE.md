@@ -12,9 +12,27 @@ One pure core holds every rule. Where the person is asked (a place, D81), how by
 | `steward-checker` | The program that finds the scripts of a command (`brush-parser` reads the shell text, D102), and what a task runner's recipe file runs (`recipe.rs`) and asks one checker: it reads text that others wrote, uses the network and starts other programs. It never decides |
 | `steward-store` | One item in the login Keychain that only this signed program can read |
 | `steward-run` | Runs the command in a shell, or a plain call without one, and streams masked output |
+| `steward-paint` | The colours of a command (D70), the same spans for every place; each place picks its own colour per kind |
+| `steward-wire` | The versioned messages every place shares (D145). Plain types; the page's WebAssembly uses them too |
+| `steward-web` | The localhost page as a place (D142-D152): a small HTTP server on `127.0.0.1` with its guards, the embedded page, pairing a tab with a passkey, and checking each yes against the tab's key. Gives no more than a click |
+| `steward-web-ui` | The page itself, in Rust compiled to WebAssembly (Leptos). Built apart (`just page`); the result is committed in `steward-web/page/` and CI rebuilds it byte for byte |
 | `steward-mac` | The window that asks and its colours, the window with the secrets, the Secure Enclave lock, signature checks. Swift in its `swift/` folder |
 | `secret-steward` | Command line, background agent and setup. The only place parts are connected |
 | `steward-testkit` | Fakes and the shared tests. Never shipped |
+
+## Places follow the levels (D153)
+A secret's level says what a yes needs, and every place keeps to that, whatever it is: the Mac window, the page, a phone.
+
+| What the question needs | Comes from | A place gives it with |
+|---|---|---|
+| A touch | An `always ask` secret, a `once per session` one that is locked, or a change that weakens a limit | A lock's own proof: Touch ID or the Mac password today, a passkey lock later. Never a click, whatever the place |
+| A click | A `no prompt` secret, an open one, or a change that weakens nothing | A press that the place itself checked: a hardware click in the Mac window, a tap in a page tab that a passkey paired, signed for this request and its choices |
+
+- **A place says the strongest yes it can give** (`Approver::strongest`), and the core never offers it a question that needs more. A new place does not invent a third kind of yes, or a yes stronger than its proof.
+- **A click is the same in every place.** A program with the Accessibility permission can click in the Mac window and tap on the page (threat model); that is why a click only ever covers what weakens nothing.
+- **A link, a socket or a transport is never a yes.** Whoever can reach a place can see its questions and say no; a yes needs what the table says.
+- **A value is typed at this Mac.** A question that takes one never goes to another place.
+- **What adds a way in needs a touch at a place that already has one** (D149): a passkey for the page, a lock, a checker's trust.
 
 ## Processes
 - **The command** (`secret-steward call`, `run`, `cwd`) lives for one request. The plugin or Claude's Bash starts it.

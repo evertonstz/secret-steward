@@ -12,6 +12,7 @@ steward-core.workspace = true
 steward-check.workspace = true
 steward-store.workspace = true
 steward-run.workspace = true
+steward-web.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

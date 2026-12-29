@@ -11,6 +11,7 @@ Think as the attacker: another program of the same user, a script Claude started
 - Can something run, open or change without the person's yes, or after a no, a timeout or an error?
 - Can the person be shown something other than what runs? Think of hidden and right-to-left characters, blanks that are no space, line breaks, long lines, a window over ours, a finger that was already on the sensor.
 - Does a yes count without a lock opening with it?
+- Does a place give more than the levels allow (`ARCHITECTURE.md`, "Places follow the levels")? A click only for a press the place checked itself, a touch only with a lock's proof, nothing for a link, socket or transport alone, and a value typed at this Mac only.
 - Does the caller decide something it should not: `HOME`, `TMPDIR`, `PATH`, the current folder, a path with `..` or a link, a Keychain of its own?
 - Can a file change between the check and the use, above all in setup, where root reads the user's files?
 - Can text from a command, a file, a description or a rule speak to a model as if it were ours?

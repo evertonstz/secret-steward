@@ -1,0 +1,32 @@
+# cargo-deny config of the page (WebAssembly), which is not in the root workspace. The same policy as /deny.toml, with
+# what this crate's dependencies need besides, each with its reason.
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+  # A proc-macro that Leptos uses at build time to generate code; it has no known hole and runs nothing in the page.
+  # Remove this when Leptos drops it.
+  { id = "RUSTSEC-2024-0436", reason = "build-time macro of Leptos, no known hole" },
+]
+
+[licenses]
+version = 2
+unused-allowed-license = "deny"
+allow = [
+  "MIT", "Apache-2.0", "Unicode-3.0", "Zlib",
+  # base16 (CC0-1.0) and xxhash-rust (BSL-1.0), both through Leptos: public-domain-like and permissive.
+  "CC0-1.0", "BSL-1.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

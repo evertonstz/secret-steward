@@ -167,6 +167,7 @@ impl Host for Fake {
             store: Arc::new(Fake),
             log: Arc::new(SealedLog(dir().join("log"))),
             places: vec![Arc::new(Fake)],
+            page: None,
             locks: vec![
                 Arc::new(FakeLock::new("mac")),
                 Arc::new(FakeLock::new("passkey")),

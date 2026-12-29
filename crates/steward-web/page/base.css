@@ -1,0 +1,5 @@
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 400 var(--step-0)/1.5 var(--sans); }
+code { font-family: var(--mono); font-size: .92em; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

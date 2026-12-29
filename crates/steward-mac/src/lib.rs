@@ -27,7 +27,6 @@ const IDLE: f64 = approval::IDLE_SECONDS as f64;
 const MOST: f64 = approval::ASK_SECONDS as f64;
 
 mod browser;
-mod paint;
 
 mod ffi {
     unsafe extern "C" {
@@ -147,7 +146,7 @@ fn text_of(request: &Request, more: usize) -> Option<Vec<u8>> {
     let colors = sheet
         .body
         .as_deref()
-        .map(|b| paint::paint(b, &sheet.secret))
+        .map(|b| steward_paint::paint(b, &sheet.secret))
         .unwrap_or_default();
     let hint = match sheet.act {
         Act::Once => "Touch ID to run once",

@@ -11,6 +11,7 @@ pub mod looking;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod macho;
+pub mod page;
 pub mod setup;
 pub mod signing;
 pub mod typing;

@@ -1,4 +1,5 @@
-//! Colours for a command (D70). They help to read it and decide nothing: where anything goes wrong there are none, and the
+//! Colours for a command (D70), the same for every place that shows one: the Mac window and the page get the same spans
+//! and only choose the colour of each kind. They help to read it and decide nothing: where anything goes wrong there are none, and the
 //! command is shown as it is.
 
 use std::{

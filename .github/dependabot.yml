@@ -9,6 +9,17 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+  # The page (WebAssembly), outside the root workspace. A new version changes its bytes, so its bundle is built again in
+  # the same pull request (`just page`), or `page-check` fails.
+  - package-ecosystem: cargo
+    directory: /crates/steward-web-ui
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      page:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

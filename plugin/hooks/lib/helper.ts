@@ -29,6 +29,10 @@ export type Request =
   | { op: 'checker_add'; name: string; path: string }
   | { op: 'checker_trust'; name: string }
   | { op: 'checker_remove'; name: string }
+  /** Opens the localhost page and answers with a new link to it. */
+  | { op: 'page' }
+  | { op: 'place'; place: 'mac' | 'page' }
+  | { op: 'page_passkeys_remove' }
 
 /** An answer: the fields of an `ok` one, or the error. `message` is one plain sentence for the person and the model. `dead`: the plugin got no answer at all (the program is missing, silent or printed no JSON). */
 export type Answer = ({ ok: true } & Record<string, unknown>) | { ok: false; error: ErrorCode; message: string; dead?: true }

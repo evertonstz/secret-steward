@@ -65,8 +65,18 @@ impl Host for MacHost {
             store: Arc::new(store()),
             log: Arc::new(SealedLog(self.data_dir().join("log"))),
             places: vec![Arc::new(MacWindow)],
+            page: None,
             locks: vec![Arc::new(EnclaveLock)],
         }
+    }
+
+    fn page(&self, passkeys: Arc<dyn steward_web::Passkeys>) -> Option<Arc<steward_web::WebPlace>> {
+        Some(Arc::new(steward_web::WebPlace::new(
+            steward_web::Reach::LOOPBACK,
+            Arc::new(SystemClock),
+            Arc::new(SystemRandom),
+            passkeys,
+        )))
     }
 
     fn peer(&self, socket: &UnixStream) -> Option<Peer> {
