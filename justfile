@@ -74,10 +74,15 @@ ci: check-hooks lint test release-build deny plugin check-docs check-commits che
 page: page-rules
     @command -v rustup >/dev/null || { echo "page: rustup is not on PATH; the page's compiler comes from crates/steward-web-ui/rust-toolchain.toml" >&2; exit 1; }
     @[ "$(trunk --version 2>/dev/null)" = "trunk 0.22.3" ] || { echo "page: needs trunk 0.22.3 on PATH, found: $(trunk --version 2>&1 || true)" >&2; exit 1; }
-    # Folder paths end up in the WebAssembly (panic locations): the same names on every machine keep its bytes the same.
-    cd crates/steward-web-ui && RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$(cd ../.. && pwd)=/repo" trunk build --release --locked
+    # Folder paths end up in the WebAssembly (panic locations, and crate hashes through any flag that names them), so
+    # the page is built in the same folders on every Mac: a copy of its sources and a Cargo home of its own under
+    # /private/tmp. With no flags, the same sources give the same bytes.
+    rm -rf /private/tmp/steward-page/src && mkdir -p /private/tmp/steward-page/src/crates
+    cp Cargo.toml /private/tmp/steward-page/src/
+    rsync -a --exclude target crates/steward-wire crates/steward-web-ui /private/tmp/steward-page/src/crates/
+    cd /private/tmp/steward-page/src/crates/steward-web-ui && CARGO_HOME=/private/tmp/steward-page/cargo RUSTFLAGS= trunk build --release --locked
     find crates/steward-web/page -mindepth 1 -delete
-    find crates/steward-web-ui/target/page -mindepth 1 -maxdepth 1 -type f ! -name '.trunk-lock' -exec cp {} crates/steward-web/page/ \;
+    find /private/tmp/steward-page/src/crates/steward-web-ui/target/page -mindepth 1 -maxdepth 1 -type f ! -name '.trunk-lock' -exec cp {} crates/steward-web/page/ \;
     @wasm=crates/steward-web/page/steward-web-ui_bg.wasm; echo "page: $(wc -c < "$wasm" | tr -d ' ') bytes of WebAssembly, $(gzip -9c "$wasm" | wc -c | tr -d ' ') gzipped"
 
 # The page's rules: layers, words, sizes, colours, nothing from outside.
