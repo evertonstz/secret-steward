@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.2](https://github.com/evertonstz/secret-steward/compare/v0.10.1...v0.10.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* a passkey is added whether the person types the Mac's code before or after their yes ([fe82d63](https://github.com/evertonstz/secret-steward/commit/fe82d63f03d4e140d037f73e73db4e840f0682db))
+
 ## [0.10.1](https://github.com/evertonstz/secret-steward/compare/v0.10.0...v0.10.1) (2026-12-29)
 
 

@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["crates/steward-web-ui"]
 
 [workspace.package]
-version = "0.10.1" # bumped by release-please (release-please-config.json)
+version = "0.10.2" # bumped by release-please (release-please-config.json)
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
