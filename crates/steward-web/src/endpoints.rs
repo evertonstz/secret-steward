@@ -148,8 +148,14 @@ impl Shared {
         };
         let challenge = pair::pair_challenge(&raw, &fresh);
         let until = self.now() + CHALLENGE_SECONDS;
+        // A new tab key on this link is a reloaded or another tab: the old tab's pairing ends, so the page is not
+        // counted as watched by a paired tab that cannot say yes (D158). Whoever can start a pairing could say no.
         if self
-            .with_link(link, |l| l.pair_challenge = Some((challenge, tab, until)))
+            .with_link(link, |l| {
+                l.pair_challenge = Some((challenge, tab, until));
+                l.tab = None;
+                l.paired_by = None;
+            })
             .is_none()
         {
             return Reply::Code(403);

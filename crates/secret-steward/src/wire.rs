@@ -134,8 +134,12 @@ pub enum Call {
         lock: String,
     },
     /// Opens the localhost page: a new link, for the plugin to open where the person is (D144). The link alone answers
-    /// nothing: a yes counts only from a tab paired with a passkey (D151).
-    Page,
+    /// nothing: a yes counts only from a tab paired with a passkey (D151). None while a paired tab has the page open,
+    /// unless `new`: each new tab pairs again (D161).
+    Page {
+        #[serde(default)]
+        new: bool,
+    },
     /// Where questions are asked first (D148).
     Place {
         place: Place,

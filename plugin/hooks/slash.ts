@@ -76,11 +76,12 @@ async function runSecretCommand($: $, args: string, fromPerson: boolean): Promis
     }
     case 'page': {
       if (!fromPerson) return ONLY_PERSON
-      const a = await call($, { op: 'page' })
+      const a = await call($, cmd.new ? { op: 'page', new: true } : { op: 'page' })
       if (!a.ok) return failureText(a, who)
+      const place = a['place'] === 'page' ? 'Questions a click can answer are asked there first.' : 'Questions are still asked in the Mac window first: /secret place page asks on the page first.'
+      if (a['watched'] === true) return `The page is already open in a paired tab, so no other was opened. /secret page new opens another, which pairs with one Face ID or Touch ID. ${place}`
       const url = typeof a['url'] === 'string' ? a['url'] : ''
       if (!url.startsWith('http://localhost:')) return 'The helper gave no link to its page.'
-      const place = a['place'] === 'page' ? 'Questions a click can answer are asked there first.' : 'Questions are still asked in the Mac window first: /secret place page asks on the page first.'
       const opened = await openPage($, url)
       if (opened === undefined) return 'The page could not be opened in a browser.'
       return `${opened} ${PAGE_NEXT} ${place}`

@@ -30,7 +30,7 @@ export type Request =
   | { op: 'checker_trust'; name: string }
   | { op: 'checker_remove'; name: string }
   /** Opens the localhost page and answers with a new link to it. */
-  | { op: 'page' }
+  | { op: 'page'; new?: boolean }
   | { op: 'place'; place: 'mac' | 'page' }
   | { op: 'page_passkeys_remove' }
 

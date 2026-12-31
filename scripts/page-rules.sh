@@ -18,8 +18,10 @@ out=$(grep -rnE 'api::|state::|web_sys::|js_sys::|use_context|gloo_net|EventSour
 out=$(grep -rnE 'api::|web_sys::|gloo_net|spawn_local' src/pages) && bad "a page reaches past its stores" "$out"
 # Only api.rs talks to the network, to WebCrypto and to passkeys.
 out=$(grep -rnlE 'gloo_net|EventSource|fetch\(|SubtleCrypto|subtle\(|credentials\(|CredentialsContainer' src | grep -v '^src/api.rs$') && bad "network, crypto or passkeys outside api.rs" "$out"
-# The tab key lives in memory only: no storage of the browser.
-out=$(grep -rnE 'IndexedDb|indexed_db|indexedDB|local_storage|localStorage|session_storage|sessionStorage|[Cc]ookie' src) && bad "browser storage (the tab key lives in memory only)" "$out"
+# The tab key lives in memory only (D161): Zen writes a stored WebCrypto key to disk in the clear. The one thing kept is
+# the link key, in this tab's session storage, by api.rs, so a reload keeps its link and pairs again.
+out=$(grep -rnE 'IndexedDb|indexed_db|indexedDB|Idb[A-Z]|local_storage|localStorage|[Cc]ookie' src) && bad "browser storage (the tab key lives in memory only)" "$out"
+out=$(grep -rnlE 'session_storage|sessionStorage' src | grep -v '^src/api.rs$') && bad "session storage outside api.rs" "$out"
 # The page's own words live in labels.rs; a sentence in a view is a sign of text the core should have written.
 out=$(grep -rnE '"[A-Z][a-z]+ [a-z]+[^"]*"' src/components src/pages src/state) && bad "a sentence outside labels.rs" "$out"
 # Sizes are not hard-coded: no px but 1px/2px lines, no screen-width media queries, no fixed width or height.

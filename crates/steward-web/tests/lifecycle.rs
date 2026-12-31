@@ -1,4 +1,4 @@
-//! When the server runs: from `/secret page` or a question, while a tab watches or a question waits, until idle.
+//! When the server runs: from `/secret page` or a question, until the Mac sleeps (D157), on a port of each start (D160).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
@@ -26,8 +26,9 @@ fn stops(place: &steward_web::WebPlace) -> bool {
     false
 }
 
+/// Once started, the page stays up while idle and holds its port (D157), until the Mac sleeps.
 #[test]
-fn opening_the_page_starts_it_with_no_question_and_idle_stops_it() {
+fn opening_the_page_starts_it_and_only_the_mac_sleeping_stops_it() {
     let clock = FakeClock::at(1_000);
     let place = place(&clock);
     assert_eq!(place.port(), None);
@@ -36,13 +37,31 @@ fn opening_the_page_starts_it_with_no_question_and_idle_stops_it() {
     assert!(l.url().contains("/#t="));
     assert_eq!(place.port(), Some(port(&l)));
     assert!(!paired(&l, "localhost:8000"));
-    thread::sleep(Duration::from_millis(400));
-    assert_eq!(place.port(), Some(port(&l)), "stopped before it was idle");
-    clock.advance(IDLE_SECONDS + 1);
-    assert!(stops(&place), "an idle page kept running");
+    clock.advance(IDLE_SECONDS * 1_000);
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(place.port(), Some(port(&l)), "an idle page stopped");
+    place.slept();
+    assert!(stops(&place));
     assert!(place.link().is_none());
     thread::sleep(Duration::from_millis(300));
     assert!(TcpStream::connect(("127.0.0.1", port(&l))).is_err());
+}
+
+/// Each start takes a port of its own (D160): a program that holds the last one, or any it guessed, gets no page
+/// there.
+#[test]
+fn each_start_takes_a_port_of_its_own() {
+    let clock = FakeClock::at(1_000);
+    let place = place(&clock);
+    let first = port(&place.open().unwrap());
+    place.slept();
+    assert!(stops(&place));
+    thread::sleep(Duration::from_millis(300));
+    let squatter = std::net::TcpListener::bind(("127.0.0.1", first)).unwrap();
+    let again = port(&place.open().unwrap());
+    assert_ne!(again, first);
+    drop(squatter);
+    place.slept();
 }
 
 #[test]
@@ -73,7 +92,7 @@ fn a_watching_tab_keeps_the_page_and_its_link_between_questions() {
 }
 
 #[test]
-fn a_question_starts_the_page_and_it_stays_until_idle() {
+fn a_question_starts_the_page_and_it_stays_after() {
     let clock = FakeClock::at(1_000);
     let place = place(&clock);
     let req = request(CLICK, &clock, 3);
@@ -82,8 +101,9 @@ fn a_question_starts_the_page_and_it_stays_until_idle() {
     let no = format!(r#"{{"v":1,"id":"{}","yes":false}}"#, hex(&req.hash()));
     assert_eq!(answer(&l, "localhost:8000", &no).body, "\"taken\"");
     asking.join().unwrap().unwrap();
-    thread::sleep(Duration::from_millis(400));
-    assert_eq!(place.port(), Some(port(&l)));
     clock.advance(IDLE_SECONDS + 1);
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(place.port(), Some(port(&l)));
+    place.slept();
     assert!(stops(&place));
 }

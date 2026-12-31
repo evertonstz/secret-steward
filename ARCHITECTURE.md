@@ -36,7 +36,7 @@ A secret's level says what a yes needs, and every place keeps to that, whatever 
 
 ## Processes
 - **The command** (`secret-steward call`, `run`, `cwd`) lives for one request. The plugin or Claude's Bash starts it.
-- **The agent** (`secret-steward agent`) starts on demand, one per user. It alone reads the store, shows windows and holds open values. It ends after ten idle minutes with nothing open.
+- **The agent** (`secret-steward agent`) starts on demand, one per user. It alone reads the store, shows windows and holds open values. It ends after ten idle minutes with nothing open, and never while the localhost page runs, which is until the Mac sleeps.
 - They talk over a Unix socket in `~/Library/Application Support/secret-steward`, with the home folder from the system's user database, never `HOME`. Each checks, from the socket's audit token, that the other is the same signed program, from the same file, before a byte is sent or read.
 - **The checking program** (`steward-checker`) lives for one request. The agent starts it from its own folder, with no environment, and ends it when it is late: one hostile line can keep a parser busy for ever.
 - A Claude Code session is the nearest process above the command that carries Anthropic's signature, with its start time.

@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
@@ -38,6 +38,14 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// With nothing open and nobody calling, the agent ends after this long.
 const IDLE: Duration = Duration::from_mins(10);
 const SWEEP: Duration = Duration::from_secs(5);
+/// The wall clock ran this much further than the uptime clock between two sweeps: the Mac slept.
+const SLEPT: Duration = Duration::from_secs(30);
+
+/// Whether the Mac slept between two looks. On macOS `Instant` counts only time awake (`CLOCK_UPTIME_RAW`) and the wall
+/// clock counts it all; a wall clock set forward by hand reads as a sleep too, which only costs the page's pairings.
+fn slept(wall: Duration, awake: Duration) -> bool {
+    wall.saturating_sub(awake) > SLEPT
+}
 
 pub fn socket_path(dir: &Path) -> PathBuf {
     dir.join("agent.sock")
@@ -205,12 +213,25 @@ impl Drop for Busy<'_> {
 
 impl Agent {
     fn sweep(&self, path: &Path) {
+        let mut looked = (SystemTime::now(), Instant::now());
         loop {
             thread::sleep(SWEEP);
+            let now = (SystemTime::now(), Instant::now());
+            let wall = now.0.duration_since(looked.0).unwrap_or_default();
+            if slept(wall, now.1.duration_since(looked.1))
+                && let Some(page) = &self.page
+            {
+                // The page stops with the Mac's sleep, and forgets its pairings (D156, D157).
+                page.slept();
+            }
+            looked = now;
             let is_empty = self.service.sweep(|s| self.host.is_alive(s));
+            // While the page runs it holds its port for the person's tabs: the agent stays (D157).
+            let page_runs = self.page.as_ref().is_some_and(|p| p.port().is_some());
             if is_empty
                 && self.busy.load(Ordering::SeqCst) == 0
                 && !self.host.is_showing_secrets()
+                && !page_runs
                 && lock(&self.last).elapsed() > IDLE
             {
                 quit(path);
@@ -410,11 +431,17 @@ impl Agent {
             Call::Log => json!({ "log": s.read_log(peer.session)? }),
             Call::LockAdd { name, lock } => edited(s.set_lock(&name, &lock, true)?),
             Call::LockRemove { name, lock } => edited(s.set_lock(&name, &lock, false)?),
-            Call::Page => {
+            Call::Page { new } => {
                 let page = self
                     .page
                     .as_ref()
                     .ok_or_else(|| Fail::invalid("This helper has no page."))?;
+                if !new && page.watched() {
+                    let settings = s.page_settings()?;
+                    return Ok(
+                        json!({ "watched": true, "place": settings.place, "passkeys": settings.passkeys.len() }),
+                    );
+                }
                 let link = page.open().map_err(|e| {
                     Fail::new(
                         Code::Unavailable,
@@ -442,4 +469,21 @@ impl Agent {
 /// The answer of `status`, which needs no agent.
 pub fn local_status(host: &dyn Host) -> Value {
     json!({ "ok": true, "version": VERSION, "protocol": PROTOCOL, "signed": host.is_signed(), "update": update::ready(host, VERSION) })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::slept;
+
+    #[test]
+    fn a_sleep_is_wall_time_the_mac_was_not_awake_for() {
+        let s = Duration::from_secs;
+        assert!(!slept(s(5), s(5)), "awake all along");
+        assert!(!slept(s(40), s(40)), "a long sweep, awake");
+        assert!(!slept(s(30), s(5)), "a small clock change");
+        assert!(slept(s(3_605), s(5)), "an hour asleep");
+        assert!(!slept(s(0), s(5)), "a clock set back is no sleep");
+    }
 }

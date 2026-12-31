@@ -34,6 +34,8 @@ export type FakeHelper = {
   listFails?: string
   /** What the person picked in the next window. */
   picks: { level?: Level; rules?: number[]; kind?: 'path' | 'repo' }
+  /** A paired tab has the page open. */
+  pageWatched?: boolean
 }
 
 /** The link the fake helper gives to its page. */
@@ -92,6 +94,7 @@ function answerOf(h: FakeHelper, req: Req): unknown {
   if (req.op === 'list' && h.listFails !== undefined) return no('internal', h.listFails)
   if (req.op === 'list') return { ok: true, protocol: h.protocol, secrets: h.secrets, grants: h.grants, update: h.update }
   if (req.op === 'window') return { ok: true }
+  if (req.op === 'page' && h.pageWatched === true && req['new'] !== true) return { ok: true, watched: true, place: 'mac' }
   if (req.op === 'page') return { ok: true, url: PAGE_URL, place: 'mac' }
   if (req.op === 'checkers') return { ok: true, checkers: h.checkers }
   const name = String(req['name'] ?? '')

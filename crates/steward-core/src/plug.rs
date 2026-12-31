@@ -49,6 +49,11 @@ pub trait Approver: Send + Sync + Debug {
     fn ask(&self, request: &Request, more: usize) -> Result<Answer, AskError>;
     /// The strongest yes it can give. It is never offered a question that needs more.
     fn strongest(&self) -> Needs;
+    /// Whether someone can see a question there now. A page no paired tab watches is not, and its question goes to the
+    /// next place (D158). A window is always there.
+    fn present(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

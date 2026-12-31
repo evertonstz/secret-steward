@@ -756,3 +756,103 @@ fn a_typed_code_counts_only_for_the_passkey_its_tab_made() {
         "their passkey was not added"
     );
 }
+
+/// After the Mac slept, every link and pairing is gone (D156): a new link pairs again with the passkey.
+#[test]
+fn after_the_mac_slept_a_tab_pairs_again() {
+    let (_, place, passkey, _) = page();
+    let tab = TabKey(key(1));
+    let l = place.link().unwrap();
+    assert_eq!(pair(&l, HOST, &passkey, &tab), 204);
+    place.slept();
+    assert_eq!(place.port(), None);
+    let again = place.open().unwrap();
+    assert!(!paired(&again, HOST));
+    assert_eq!(pair(&again, HOST, &passkey, &tab), 204);
+}
+
+/// Someone can see a question on the page only while a paired tab watches it (D158). Until then the core asks at the
+/// Mac.
+#[test]
+fn the_page_is_present_only_while_a_paired_tab_watches() {
+    use steward_core::plug::Approver as _;
+    let (_, place, passkey, _) = page();
+    assert!(!place.present(), "nobody watches");
+    let l = place.link().unwrap();
+    let mut watching = common::Stream::of(&l, HOST);
+    let _hello = watching.next();
+    assert!(!place.present(), "a tab watches, but it is not paired");
+    assert_eq!(pair(&l, HOST, &passkey, &TabKey(key(1))), 204);
+    assert!(place.present());
+    drop(watching);
+    let started = std::time::Instant::now();
+    while place.present() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "a closed tab still counts"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Links are kept up to a limit while the server runs; asking for many never pushes out a paired tab's link.
+#[test]
+fn asking_for_many_links_never_pushes_out_a_paired_one() {
+    let (_, place, passkey, _) = page();
+    let mine = place.link().unwrap();
+    assert_eq!(pair(&mine, HOST, &passkey, &TabKey(key(1))), 204);
+    for _ in 0..100 {
+        let _ = place.link().unwrap();
+    }
+    assert!(paired(&mine, HOST));
+}
+
+/// A reloaded tab has a new key: starting to pair on its link ends the old pairing, so the page does not count as
+/// watched by a paired tab while that tab cannot say yes.
+#[test]
+fn starting_to_pair_again_ends_the_links_old_pairing() {
+    use steward_core::plug::Approver as _;
+    let (_, place, passkey, _) = page();
+    let l = place.link().unwrap();
+    assert_eq!(pair(&l, HOST, &passkey, &TabKey(key(1))), 204);
+    let mut watching = common::Stream::of(&l, HOST);
+    let _hello = watching.next();
+    assert!(place.present());
+    let _ = pair_start(&l, HOST, &TabKey(key(2)));
+    assert!(!paired(&l, HOST));
+    assert!(!place.present());
+}
+
+/// Asking for many links drops one no tab has opened before the person's, even while theirs is not paired yet.
+#[test]
+fn asking_for_many_links_never_pushes_out_one_a_tab_opened() {
+    let (_, place, _, _) = page();
+    let mine = place.link().unwrap();
+    let _ = pair_start(&mine, HOST, &TabKey(key(1)));
+    for _ in 0..100 {
+        let _ = place.link().unwrap();
+    }
+    assert!(!paired(&mine, HOST), "still answers: the link is kept");
+}
+
+/// A question waiting on the page ends when the Mac sleeps: a tab paired after the wake never sees it.
+#[test]
+fn the_mac_sleeping_ends_a_question_waiting_on_the_page() {
+    let (clock, place, _, _) = page();
+    let req = request(CLICK, &clock, 90);
+    let asking = ask(&place, &req);
+    let _ = link(&place);
+    place.slept();
+    let started = std::time::Instant::now();
+    while !asking.is_finished() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the question outlived the sleep"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(matches!(
+        asking.join().unwrap(),
+        Ok(Answer::No { words: None })
+    ));
+}

@@ -61,9 +61,9 @@ A program of your own can check too: `/secret checker add <name> <path>`. It rea
 ### Answer from a browser or my phone
 `/secret page` opens a page where questions can be answered. In a Rex terminal it opens on the device Rex shows the terminal on, your phone for one; else, or when Rex cannot, in this Mac's browser. The link is not shown, and the page asks nothing until its tab is paired.
 
-The first time, the page offers to add a passkey. Make it in the browser; the Mac window then shows a code. Type it into the page and send it, and add the passkey at the Mac with your finger or your Mac password, in either order, within a minute. Only a page that got the code from you can add one, so type it only into the page `/secret page` opened. After that, each time you open the page, one Face ID or Touch ID with that passkey pairs the tab, and a question a click can answer is a tap there. A question that needs your touch, to open a protected secret for one, still comes to the Mac window.
+The first time, the page offers to add a passkey. Make it in the browser; the Mac window then shows a code. Type it into the page and send it, and add the passkey at the Mac with your finger or your Mac password, in either order, within a minute. Only a page that got the code from you can add one, so type it only into the page `/secret page` opened. After that, each new tab, and a reload, pairs with one Face ID or Touch ID with that passkey, and a question a click can answer is a tap there. While a paired tab has the page open, `/secret page` opens no other one; `/secret page new` does. The page keeps running until the Mac sleeps; after that, `/secret page` again. A question that needs your touch, to open a protected secret for one, still comes to the Mac window.
 
-`/secret place page` asks on the page first; `/secret place mac` asks in the Mac window again. The page answers only what a click may. A Mac with nobody at its screen cannot add a passkey yet: that comes in a later release.
+`/secret place page` asks on the page first; `/secret place mac` asks in the Mac window again. The page answers only what a click may. When no paired tab has the page open, a question comes to the Mac window instead. A Mac with nobody at its screen cannot add a passkey yet: that comes in a later release.
 
 ### See what ran
 Type `secret-steward log` in a terminal outside Claude Code, and touch. It prints the last 20 commands that used a secret, what was found and what you answered, and which ones you allowed after a refusal. A long command shows its first 6 lines; `secret-steward log --full` shows all that is kept of it, at most 2,000 characters, and `secret-steward log 200` all commands that are kept. At most 200 are kept, encrypted and with the values hidden. One value it cannot hide: that of a secret that stayed locked, as after a no, when somebody typed it straight into the command. No window and no chat shows it.
@@ -94,7 +94,8 @@ Your secrets and the log stay, so that you can install it again with the same pa
 | "Rex could not open the page, so it is open in this Mac's browser" | The Rex app does not take actions from this Mac | Use the page on this Mac, or turn on Remote Control in the Rex app's settings and `/secret page` again |
 | "No passkey was added: the browser made none" | The browser was cancelled, or cannot make a passkey for this page | Try again, and finish the browser's Face ID or Touch ID |
 | "No passkey was added: you said no at the Mac, or the code…" | You said no, a code typed on the page was not the one the Mac showed, or none came within a minute of your yes | Add the passkey again, and type the new code the Mac shows |
-| The page says "Lost the helper" | The helper stopped after 10 minutes with nothing to do, so the link is gone | `/secret page` again, and pair the new tab |
+| The page says "Lost the helper" | The Mac slept, or the helper was updated or stopped, so the link is gone | `/secret page` again, and pair the new tab |
+| `/secret page` opened nothing | A paired tab has the page open already, maybe on another device | Use that tab, or `/secret page new` |
 | On the page the yes stays off | The tab is not paired yet, or the question needs your touch | Pair it with your passkey; a touch question waits in the Mac window |
 
 A window closes by itself 1 minute after you last did something in it, and 9 minutes after it opened in any case. That is a no. When several questions wait, they come one after the other, and the window says how many are left.
@@ -164,7 +165,8 @@ What is checked leaves your Mac: it goes to Anthropic through your Claude Code, 
 | `/secret checker add <name> <path>` | Adds a program of yours as a checker |
 | `/secret checker trust <name>` | Lets it clear a command too, until its file changes |
 | `/secret checker rm <name>` | Removes it; `jev` removes the key |
-| `/secret page` | Opens the page where questions can be answered, here or on the device Rex shows this terminal on |
+| `/secret page` | Opens the page where questions can be answered, here or on the device Rex shows this terminal on. None while a paired tab has it open |
+| `/secret page new` | Opens the page in another tab, also while a paired one has it open |
 | `/secret place mac\|page` | Where questions are asked first. With nothing after it: what each choice does |
 | `/secret page forget` | Removes the passkeys that may pair the page |
 

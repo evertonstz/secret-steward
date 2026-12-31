@@ -1,9 +1,9 @@
 //! The localhost page as a place (D81, D143): questions are shown in a browser tab, and answered there.
 //!
-//! The server listens on loopback, on a port the system picks. It starts when the person opens the page or a question
-//! waits for it, and stops when nothing waits, no tab watches, and nothing happened for [`IDLE_SECONDS`]. A request
-//! reaches the page only through the guards in `serve.rs`. A no counts from any tab of a link; a yes only from a tab a
-//! passkey paired, signed by that tab's own key (`pair.rs`).
+//! The server listens on loopback, on a port the system picks at each start and keeps while it runs (D160). It starts
+//! when the person opens the page or a question waits for it, and runs until the Mac sleeps (D157). A request reaches
+//! the page only through the guards in `serve.rs`. A no counts from any tab of a link; a yes only from a tab a passkey
+//! paired, signed by that tab's own key, which lives in the tab's memory only (`pair.rs`, D161).
 
 mod endpoints;
 mod page;
@@ -35,6 +35,8 @@ pub use reach::{Reach, is_loopback_host};
 
 /// How often a waiting question looks at the clock.
 const TICK: Duration = Duration::from_millis(200);
+/// Links kept while the server runs. Each `/secret page` makes one; an unpaired one goes first.
+const LINKS_MAX: usize = 32;
 
 /// A link to the page. Its key works from the first origin that uses it, and as long as the server runs.
 #[derive(Clone)]
@@ -117,6 +119,8 @@ pub(crate) struct LinkKey {
     pub(crate) tab: Option<VerifyingKey>,
     /// The id of the passkey that paired it: once that passkey is removed, the tab is not paired any more.
     pub(crate) paired_by: Option<Vec<u8>>,
+    /// Event streams open on this link.
+    pub(crate) watching: usize,
     /// The code the person typed while the Mac asked about a new passkey (D154), as letters and digits, with the id of
     /// the passkey the tab made: it counts for that passkey only.
     pub(crate) typed_code: Option<(String, String)>,
@@ -131,6 +135,7 @@ impl LinkKey {
             pair_challenge: None,
             tab: None,
             paired_by: None,
+            watching: 0,
             typed_code: None,
         }
     }
@@ -221,6 +226,12 @@ impl WebPlace {
         self.shared.random.fill(&mut key).ok()?;
         let mut state = self.shared.lock();
         let port = state.running.as_ref()?.port;
+        if state.links.len() >= LINKS_MAX {
+            // Asking for links never pushes out one a tab opened while another was never used.
+            let unused = state.links.iter().position(|l| l.origin.is_none());
+            let unpaired = state.links.iter().position(|l| l.tab.is_none());
+            state.links.remove(unused.or(unpaired).unwrap_or(0));
+        }
         state.links.push(LinkKey::new(key));
         Some(Link {
             base: self.shared.reach.base(port),
@@ -242,6 +253,26 @@ impl WebPlace {
     /// The port the server listens on, while it runs.
     pub fn port(&self) -> Option<u16> {
         self.shared.lock().running.as_ref().map(|r| r.port)
+    }
+
+    /// Whether a paired tab has the page open: `/secret page` then opens no other one (D161).
+    pub fn watched(&self) -> bool {
+        self.shared.present()
+    }
+
+    /// The Mac slept (D157): the server stops, and its links and their pairings are forgotten (D156). A question still
+    /// waiting ends as no answer.
+    pub fn slept(&self) {
+        let mut state = self.shared.lock();
+        if let Some(running) = state.running.take() {
+            running.stop();
+        }
+        state.links.clear();
+        for waiting in &mut state.open {
+            waiting.outcome.get_or_insert(Outcome::No(None));
+        }
+        drop(state);
+        self.shared.changed.notify_all();
     }
 }
 
@@ -275,6 +306,28 @@ impl Shared {
         serve::send(&mut state, &Event::Passkeys { v: VERSION, count });
     }
 
+    /// A stream on this link opened or ended.
+    pub(crate) fn watch(&self, link: &[u8; 32], opened: bool) {
+        let mut state = self.lock();
+        if let Some(l) = state.links.iter_mut().find(|l| l.key == *link) {
+            l.watching = if opened {
+                l.watching.saturating_add(1)
+            } else {
+                l.watching.saturating_sub(1)
+            };
+        }
+    }
+
+    /// Someone sees the page: a paired tab has its event stream open (D158).
+    fn present(&self) -> bool {
+        let state = self.lock();
+        state.running.is_some()
+            && state
+                .links
+                .iter()
+                .any(|l| l.watching > 0 && l.tab.is_some())
+    }
+
     pub(crate) fn random<const N: usize>(&self) -> Option<[u8; N]> {
         let mut out = [0u8; N];
         self.random.fill(&mut out).ok()?;
@@ -289,22 +342,6 @@ impl Shared {
             state.running = Some(running);
         }
         Ok(())
-    }
-
-    /// Stops the server when no question waits, no tab watches and nothing happened for [`IDLE_SECONDS`]. The links
-    /// die with it: the next server has another port, so another origin.
-    pub(crate) fn stop_if_idle(&self) -> bool {
-        let mut state = self.lock();
-        let now = self.now();
-        let watched = state.running.as_ref().is_some_and(serve::Running::watched);
-        if !state.open.is_empty() || watched || now.saturating_sub(state.active) <= IDLE_SECONDS {
-            return false;
-        }
-        if let Some(running) = state.running.take() {
-            running.stop();
-        }
-        state.links.clear();
-        true
     }
 
     /// Records a tab's answer. What a tab cannot prove is a no.
@@ -422,7 +459,7 @@ impl Shared {
                 why,
             },
         );
-        // The server stays for the tab; it stops once idle (`stop_if_idle`).
+        // The server stays until the Mac sleeps (D157).
         state.active = self.now();
         drop(state);
         match outcome? {
@@ -479,5 +516,9 @@ impl Approver for WebPlace {
     /// A click, from a paired tab only. The page never gives a touch: a passkey vouches for a tab, it opens no lock.
     fn strongest(&self) -> Needs {
         Needs::Click
+    }
+
+    fn present(&self) -> bool {
+        self.shared.present()
     }
 }

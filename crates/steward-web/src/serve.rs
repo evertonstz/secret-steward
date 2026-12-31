@@ -32,8 +32,9 @@ const STREAMS_MAX: usize = 8;
 const BEHIND_MAX: usize = 64;
 /// The largest answer: the words for Claude are cut to 500 characters by the core anyway.
 const BODY_MAX: u64 = 16 * 1024;
-/// A comment line on an idle stream, so a dead connection is noticed.
-const KEEP_ALIVE: Duration = Duration::from_secs(15);
+/// A comment line on an idle stream, so a dead connection is noticed: a closed tab stops counting as someone who sees
+/// the page within a few of these (D158).
+const KEEP_ALIVE: Duration = Duration::from_secs(2);
 const ACCEPT_TICK: Duration = Duration::from_millis(200);
 
 pub(crate) struct Running {
@@ -106,6 +107,28 @@ struct Ctx {
     watching: Arc<AtomicUsize>,
 }
 
+/// Counts a stream on its link, and out when it ends: a link a paired tab watches is someone seeing the page (D158).
+struct Watched<'a> {
+    shared: &'a Shared,
+    link: [u8; 32],
+}
+
+impl<'a> Watched<'a> {
+    fn new(shared: &'a Shared, link: &[u8; 32]) -> Self {
+        shared.watch(link, true);
+        Self {
+            shared,
+            link: *link,
+        }
+    }
+}
+
+impl Drop for Watched<'_> {
+    fn drop(&mut self) {
+        self.shared.watch(&self.link, false);
+    }
+}
+
 /// Counts a thread in, and out when it is dropped.
 struct Count(Arc<AtomicUsize>);
 
@@ -120,10 +143,8 @@ fn accept(server: &Server, stop: &AtomicBool, ctx: &Ctx) {
         let request = match server.recv_timeout(ACCEPT_TICK) {
             Ok(Some(request)) => request,
             Ok(None) => {
-                // This server's own flag first: a stopped server never stops the next one.
-                if stop.load(Ordering::SeqCst)
-                    || ctx.shared.upgrade().is_none_or(|s| s.stop_if_idle())
-                {
+                // This server's own flag: a stopped server never stops the next one. It stops when the Mac sleeps (D157).
+                if stop.load(Ordering::SeqCst) || ctx.shared.upgrade().is_none() {
                     return;
                 }
                 continue;
@@ -281,7 +302,7 @@ fn handle(shared: &Shared, ctx: &Ctx, mut request: Request) {
         return;
     };
     if (seen.post, seen.path.as_str()) == (false, "/v1/events") {
-        events(shared, ctx, request);
+        events(shared, ctx, &link, request);
         return;
     }
     let reply = if seen.post {
@@ -378,7 +399,7 @@ fn respond(
 }
 
 /// Server-sent events: `Hello` with the open questions, then each `Asked` and `Gone`, until the server stops.
-fn events(shared: &Shared, ctx: &Ctx, request: Request) {
+fn events(shared: &Shared, ctx: &Ctx, link: &[u8; 32], request: Request) {
     let policy = &shared.policy;
     if ctx.watching.fetch_add(1, Ordering::SeqCst) >= STREAMS_MAX {
         ctx.watching.fetch_sub(1, Ordering::SeqCst);
@@ -386,6 +407,7 @@ fn events(shared: &Shared, ctx: &Ctx, request: Request) {
         return;
     }
     let _watching = Count(ctx.watching.clone());
+    let _link_watched = Watched::new(shared, link);
     let (tx, rx) = sync_channel::<String>(BEHIND_MAX);
     {
         let mut state = shared.lock();

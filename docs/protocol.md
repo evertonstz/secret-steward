@@ -66,7 +66,7 @@ Request: `{"op": string, ...fields}`.
 | `checker_remove` | `name` | `checkers`. `jev` removes the key |
 | `log` | | `log`: the last commands, at most 200, each with its `outcome`: `ran`, `approved`, `refused`, `stopped` or `allowed_once`. Refused with `not_allowed` for a Claude Code session |
 | `lock_add`, `lock_remove` | `name, lock` | `secret`. This release has one lock, `mac` |
-| `page` | | `url`, `place`, `passkeys`: a new link to the localhost page, which starts if it does not run. The plugin opens it and never shows it |
+| `page` | `new?` | `url`, `place`, `passkeys`: a new link to the localhost page, which starts if it does not run. The plugin opens it and never shows it. While a paired tab has the page open and `new` is not set: `watched: true`, `place`, `passkeys` and no link |
 | `place` | `place: 'mac' \| 'page'` | `place`, `changed`. The page first needs a passkey; a question it cannot answer still goes to the Mac window |
 | `page_passkeys_remove` | | `removed`: false when there was none |
 
@@ -80,7 +80,7 @@ Request: `{"op": string, ...fields}`.
 
 ## The localhost page
 
-The page speaks HTTP on `127.0.0.1` and a port the helper picks, version 1 (`/v1/`, and `v: 1` in every message), with the types of `steward-wire`. Every `/v1/` request carries the link's key in `x-steward-token` (the event stream, which cannot send a header, in `?t=`). The key comes in the link after `#`, which a browser never sends. Host must be a loopback name with any port (a Rex forward comes on another one), Origin must be `http://<Host>`, and a link works only from the first origin that used it.
+The page speaks HTTP on `127.0.0.1` and a port the system picks at each start, kept until the Mac sleeps, version 1 (`/v1/`, and `v: 1` in every message), with the types of `steward-wire`. Every `/v1/` request carries the link's key in `x-steward-token` (the event stream, which cannot send a header, in `?t=`). The key comes in the link after `#`, which a browser never sends. Host must be a loopback name with any port (a Rex forward comes on another one), Origin must be `http://<Host>`, and a link works only from the first origin that used it.
 
 | Path | Body | Answer |
 |---|---|---|

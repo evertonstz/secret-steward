@@ -296,6 +296,17 @@ flow('/secret page in Rex opens it through Rex, and in this Mac\'s browser when 
   expect(said).toContain('Remote Control')
 })
 
+flow('/secret page opens no second tab while a paired one has the page; /secret page new does', {}, async ($, w) => {
+  w.helper.pageWatched = true
+  const said = await slash($, 'page')
+  expect(w.opens).toEqual([])
+  expect(said).toContain('already open')
+  expect(said).toContain('/secret page new')
+  expect(await slash($, 'page new')).toContain('open in your browser')
+  expect(w.opens).toEqual([['/usr/bin/open', PAGE_URL]])
+  expect(w.helper.calls.filter(c => c.op === 'page').map(c => c['new'])).toEqual([undefined, true])
+})
+
 flow('/secret page that cannot open anywhere says so, and tells no next step there', { env: { REX_BLOCK: 'block:1' } }, async ($, w) => {
   w.openFails.push('rex', '/usr/bin/open')
   const said = await slash($, 'page')

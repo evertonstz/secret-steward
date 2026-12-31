@@ -260,7 +260,8 @@ impl Service {
     fn ask(&self, question: Question) -> Result<(Request, Given, Filled), Fail> {
         let needs = question.needs();
         let settings = self.data()?.page;
-        // The page, when the person chose it and a passkey may pair its tabs. A value is typed at this Mac only.
+        // The page, when the person chose it, a passkey may pair its tabs and a paired tab watches it (D158). A value
+        // is typed at this Mac only.
         let takes_a_value = question
             .parts
             .iter()
@@ -270,6 +271,7 @@ impl Service {
                 && !settings.passkeys.is_empty()
                 && !takes_a_value
         });
+        let page = page.filter(|p| p.present());
         let place = page
             .chain(self.ports.places.iter())
             .find(|p| p.strongest() >= needs)

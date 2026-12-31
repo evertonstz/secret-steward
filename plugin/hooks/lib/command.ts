@@ -15,7 +15,7 @@ type Parsed =
   | { kind: 'edit'; name: string; description: string }
   | { kind: 'set'; name: string }
   | { kind: 'window' }
-  | { kind: 'page' }
+  | { kind: 'page'; new: boolean }
   | { kind: 'page-forget' }
   | { kind: 'place'; place: 'mac' | 'page' | undefined }
   | { kind: 'log' }
@@ -91,7 +91,8 @@ export const COMMANDS: { group: string; commands: Command[] }[] = [
   {
     group: 'Answer from a browser or your phone',
     commands: [
-      { usage: '/secret page', does: 'open the page where questions can be answered, here or on the device Rex shows this terminal on' },
+      { usage: '/secret page', does: 'open the page where questions can be answered, here or on the device Rex shows this terminal on; none while a paired tab has it open' },
+      { usage: '/secret page new', does: 'open the page in another tab, also while a paired one has it open' },
       { usage: '/secret place mac|page', does: 'where questions are asked first; the page answers only what a click may' },
       { usage: '/secret page forget', does: 'remove the passkeys that may pair the page' },
     ],
@@ -238,9 +239,10 @@ export function parseCommand(args: string): Parsed {
     case 'checker':
       return parseChecker(rest)
     case 'page':
-      if (rest.length === 0) return { kind: 'page' }
+      if (rest.length === 0) return { kind: 'page', new: false }
+      if (rest.length === 1 && rest[0] === 'new') return { kind: 'page', new: true }
       if (rest.length === 1 && rest[0] === 'forget') return { kind: 'page-forget' }
-      return { kind: 'error', error: 'usage: /secret page, or /secret page forget' }
+      return { kind: 'error', error: 'usage: /secret page, /secret page new, or /secret page forget' }
     case 'place': {
       const [where, ...more] = rest
       if (more.length > 0 || (where !== undefined && where !== 'mac' && where !== 'page')) return { kind: 'error', error: 'usage: /secret place mac|page' }

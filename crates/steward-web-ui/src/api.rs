@@ -1,8 +1,8 @@
 //! The only code that talks to the helper, to WebCrypto and to the browser's passkeys. Every path is relative, so the
 //! page works at whatever address a forward gives it (D144). The link key comes in the URL fragment, which a browser
-//! never sends, and lives in memory only. So does the tab's own key (D151): made when the page starts, never
-//! extractable, never stored. Firefox cannot keep such a key in IndexedDB, and a tab that is reloaded is a new tab
-//! that pairs again.
+//! never sends; this tab keeps it in its session storage, so a reload keeps its link. The tab's own key (D151, D161)
+//! lives in memory only: made when the page starts, never extractable, never stored. Zen writes a stored WebCrypto key
+//! to its profile in the clear, where any program of the user can read it. A reload is a new tab that pairs again.
 //!
 //! Any failure here is `None`, and the state layer shows it as a no: nothing is retried with less.
 
@@ -33,18 +33,29 @@ struct TabKey {
     public_raw: Vec<u8>,
 }
 
-/// Read once, then removed from the address bar.
+/// Where this tab keeps its link key between reloads.
+const LINK_SLOT: &str = "steward-link";
+
+/// Read once, then removed from the address bar and kept in this tab's session storage: a reload finds it there.
 pub fn token() -> Option<String> {
     TOKEN.with(|t| {
         t.get_or_init(|| {
             let window = web_sys::window()?;
-            let hash = window.location().hash().ok()?;
-            let token = hash
-                .strip_prefix("#t=")
-                .filter(|t| !t.is_empty())?
-                .to_owned();
+            let session = window.session_storage().ok().flatten();
+            let from_link = window
+                .location()
+                .hash()
+                .ok()
+                .and_then(|h| h.strip_prefix("#t=").map(str::to_owned))
+                .filter(|t| !t.is_empty());
+            let Some(token) = from_link else {
+                return session?.get_item(LINK_SLOT).ok().flatten();
+            };
             if let (Ok(history), Ok(path)) = (window.history(), window.location().pathname()) {
                 let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+            }
+            if let Some(session) = session {
+                let _ = session.set_item(LINK_SLOT, &token);
             }
             Some(token)
         })

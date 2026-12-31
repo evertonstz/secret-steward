@@ -196,6 +196,8 @@ pub struct FakeApprover {
     /// What the person types where a value is asked for.
     pub types: Mutex<Secret>,
     pub strongest: Needs,
+    /// Nobody is there to see a question: a page with no paired tab watching.
+    pub away: std::sync::atomic::AtomicBool,
 }
 
 impl Default for FakeApprover {
@@ -205,6 +207,7 @@ impl Default for FakeApprover {
             seen: Mutex::default(),
             types: Mutex::new(value()),
             strongest: Needs::Touch,
+            away: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -259,6 +262,9 @@ impl Approver for FakeApprover {
     }
     fn strongest(&self) -> Needs {
         self.strongest
+    }
+    fn present(&self) -> bool {
+        !self.away.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 

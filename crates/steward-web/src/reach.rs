@@ -1,7 +1,9 @@
 //! Where the page is reached (D147). The one replaceable part: a Tailscale HTTPS name would be another `Reach`. Nothing
 //! else in this crate names a scheme, a host or a passkey site.
 
-/// The address the server listens on: loopback, a port the system picks.
+/// The address the server listens on: loopback, a port the system picks at each start, kept while the server runs
+/// (D160). A fixed one would let a program hold it while the page is off and be the page's origin when a browser opens
+/// it.
 pub(crate) const LISTEN: &str = "127.0.0.1:0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

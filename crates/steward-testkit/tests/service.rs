@@ -1363,6 +1363,36 @@ mod page {
         assert_eq!(service.page_settings().unwrap().place, Place::Mac);
     }
 
+    /// With nobody watching the page, its question goes to the Mac window at once (D158), not to a page that waits
+    /// unseen and fails a minute later.
+    #[test]
+    fn a_page_nobody_watches_leaves_its_question_to_the_mac() {
+        let (w, service, page) = with_page();
+        w.approver.then([Yes, Yes]);
+        service
+            .add_page_passkey(ID, KEY, "today", &|_| true)
+            .unwrap();
+        assert!(service.choose_place(Place::Page).unwrap());
+        page.away.store(true, std::sync::atomic::Ordering::SeqCst);
+        let asked = w.approver.asked();
+        w.approver.then([Yes]);
+        let edit = Edit {
+            description: Some("another".into()),
+            ..Edit::default()
+        };
+        service.edit(DB, Who::Agent, edit).unwrap();
+        assert_eq!((page.asked(), w.approver.asked()), (0, asked + 1));
+        // Watched again: the page.
+        page.away.store(false, std::sync::atomic::Ordering::SeqCst);
+        page.then([Yes]);
+        let edit = Edit {
+            description: Some("a third".into()),
+            ..Edit::default()
+        };
+        service.edit(DB, Who::Agent, edit).unwrap();
+        assert_eq!((page.asked(), w.approver.asked()), (1, asked + 1));
+    }
+
     /// The code the Mac shows must come back from the page (D154): a key offered by a program that did not see it is
     /// refused, also after the person's touch.
     #[test]
