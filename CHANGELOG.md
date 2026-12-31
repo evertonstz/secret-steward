@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/evertonstz/secret-steward/compare/v0.10.2...v0.11.0) (2026-12-31)
+
+
+### Features
+
+* the page stays until the Mac sleeps, and a question nobody watches goes to the Mac ([4db9005](https://github.com/evertonstz/secret-steward/commit/4db900529024ebf6bbf995d0fafab5c85cfc83ac))
+
 ## [0.10.2](https://github.com/evertonstz/secret-steward/compare/v0.10.1...v0.10.2) (2026-12-29)
 
 
